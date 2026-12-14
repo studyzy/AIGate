@@ -18,6 +18,7 @@ package preset
 // 用来在数据被打包或转换出错时立刻失败，而不是等到运行期少匹配几条模式。
 
 import (
+	"fmt"
 	"io/fs"
 	"regexp"
 	"strings"
@@ -61,13 +62,16 @@ func TestEmbeddedPatternCounts(t *testing.T) {
 		t.Fatalf("patterns = %d, want 85", len(patterns))
 	}
 
-	var keywordPatterns, allowWordNumbers, withAction, withHoldback int
+	var keywordPatterns, allowWordNumbersKey, allowWordNumbersTrue, withAction, withHoldback int
 	for _, p := range patterns {
 		if p.KeywordPattern != "" {
 			keywordPatterns++
 		}
-		if p.AllowWordNumbers {
-			allowWordNumbers++
+		if p.AllowWordNumbers != nil {
+			allowWordNumbersKey++
+			if *p.AllowWordNumbers {
+				allowWordNumbersTrue++
+			}
 		}
 		if p.Action != "" {
 			withAction++
@@ -80,10 +84,22 @@ func TestEmbeddedPatternCounts(t *testing.T) {
 	if keywordPatterns != 21 {
 		t.Errorf("keyword_pattern = %d, want 21", keywordPatterns)
 	}
-	// allow_word_numbers 键出现在同一批 21 条上，但上游只有 nl_bsn_contextual 一个为 true；
-	// 其余 20 条显式写 false。这里断言「值为 true」的条数，避免把字段存在数当行为开关。
-	if allowWordNumbers != 1 {
-		t.Errorf("allow_word_numbers=true = %d, want 1", allowWordNumbers)
+	// allow_word_numbers 有两个不同的数，必须分开断言：
+	//   - 键出现 21 条（与 keyword_pattern 同一批）；
+	//   - 值为 true 只有 1 条（nl_bsn_contextual），其余 20 条显式写 false。
+	// 设计文档原先写「allow_word_numbers 21 条」把这两件事合并了，实际行为由布尔值决定。
+	if allowWordNumbersKey != 21 {
+		t.Errorf("allow_word_numbers 键出现 = %d, want 21", allowWordNumbersKey)
+	}
+	if allowWordNumbersTrue != 1 {
+		t.Errorf("allow_word_numbers=true = %d, want 1", allowWordNumbersTrue)
+	}
+	// 键出现的 21 条必须恰好是带 keyword_pattern 的 21 条。
+	for _, p := range patterns {
+		if (p.AllowWordNumbers != nil) != (p.KeywordPattern != "") {
+			t.Errorf("%s: allow_word_numbers 键出现=%v 与 keyword_pattern 存在=%v 不一致",
+				p.Name, p.AllowWordNumbers != nil, p.KeywordPattern != "")
+		}
 	}
 	if withAction != 9 {
 		t.Errorf("patterns with action = %d, want 9", withAction)
@@ -122,6 +138,60 @@ func TestEmbeddedPatternCounts(t *testing.T) {
 	}
 	if pure != 56 {
 		t.Errorf("pure regex patterns = %d, want 56", pure)
+	}
+}
+
+// TestExpectationCorpusSensitivity 断言期望值语料对三类已知语义缺陷有分辨力。
+//
+// 这是 I3 审查要求的核心验证：早期 229 条语料对「去掉 IGNORECASE / 退化为 ASCII
+// \b\w\s / 间隔数字只认 0-9」三种退化完全不敏感（重算 0 差异），等于无法证明任何事。
+// 现在语料里补了对应的判别用例，并且 data/convert.py 提供可复跑的注入式自检：
+//
+//	python3 internal/guardrail/preset/data/convert.py --verify-sensitivity
+//
+// Go 侧在这里守住「语料确实包含那些判别用例」的最低门槛（Python 不可用时也能发现回退）。
+func TestExpectationCorpusSensitivity(t *testing.T) {
+	exp := loadExpectations(t)
+
+	// 每类缺陷至少要有若干条「能把它照出来」的用例。这里按模式名 + 特征粗筛，
+	// 精确的注入验证由 convert.py --verify-sensitivity 完成。
+	byName := make(map[string][]string, len(exp.Patterns))
+	for _, block := range exp.Patterns {
+		for _, c := range block.Cases {
+			byName[block.Name] = append(byName[block.Name], c.Text)
+		}
+	}
+	contains := func(name, substr string) bool {
+		for _, text := range byName[name] {
+			if strings.Contains(text, substr) {
+				return true
+			}
+		}
+		return false
+	}
+
+	// ① IGNORECASE：小写/大写变体必须出现在判别性模式的语料里。
+	if !contains("passport_germany", "wlcmhzxyf") {
+		t.Error("缺少 IGNORECASE 判别用例：passport_germany 的小写值")
+	}
+	if !contains("uoft_utorid", "ABC123") {
+		t.Error("缺少 IGNORECASE 判别用例：uoft_utorid 的大写值")
+	}
+	if !contains("aws_access_key", "akiaiosfodnn7example") {
+		t.Error("缺少 IGNORECASE 判别用例：aws_access_key 的小写值")
+	}
+	// ② Unicode 边界：非 ASCII 字母紧贴值时必须出现在语料里。
+	if !contains("us_ssn", "café123-45-6789") {
+		t.Error("缺少 Unicode 边界判别用例：us_ssn 的 café 前缀")
+	}
+	if !contains("au_tfn", "TFN １２３４５６７８") {
+		t.Error("缺少 Unicode \\d 判别用例：au_tfn 的全角数字值")
+	}
+	// ③ 间隔数字判定：非 ASCII 数字出现在关键词与值之间。
+	for _, probe := range []string{"TFN ①", "TFN ²", "TFN １", "TFN ٣"} {
+		if !contains("au_tfn", probe) {
+			t.Errorf("缺少非 ASCII 间隔数字判别用例：%q", probe)
+		}
 	}
 }
 
@@ -184,6 +254,7 @@ func TestEmbeddedTemplateCounts(t *testing.T) {
 		prebuiltRefs       = map[string]bool{}
 		customRegexes      int
 		blockedWordsBlocks int
+		redactionFormats   int
 		categoryRefs       []categoryRef
 	)
 	for _, tmpl := range templates {
@@ -221,6 +292,9 @@ func TestEmbeddedTemplateCounts(t *testing.T) {
 			if def.GuardrailParams.BlockedWords != nil {
 				blockedWordsBlocks++
 			}
+			if def.GuardrailParams.PatternRedactionFormat != "" {
+				redactionFormats++
+			}
 			categoryRefs = append(categoryRefs, def.GuardrailParams.Categories...)
 		}
 	}
@@ -243,8 +317,40 @@ func TestEmbeddedTemplateCounts(t *testing.T) {
 	if blockedWordsBlocks != 14 {
 		t.Errorf("blocked_words 出现 = %d, want 14", blockedWordsBlocks)
 	}
+	if redactionFormats != 31 {
+		t.Errorf("pattern_redaction_format 出现 = %d, want 31", redactionFormats)
+	}
 	if len(categoryRefs) != 46 {
 		t.Errorf("categories 引用 = %d, want 46", len(categoryRefs))
+	}
+
+	// category_file 的三项计数：29 处引用带该字段，其中 24 处指向 policy_categories/、
+	// 5 处指向 categories/。分开断言是必要的：5 条指向 categories/ 的引用即使丢掉
+	// category_file 也会经「按分类名去 categories/ 找同名文件」的回退路径解析成功，
+	// 只看「能否解析」发现不了 29→24 的退化。
+	var categoryFileTotal, categoryFilePolicy, categoryFileCategories int
+	for _, ref := range categoryRefs {
+		if ref.CategoryFile == "" {
+			continue
+		}
+		categoryFileTotal++
+		switch {
+		case strings.HasPrefix(ref.CategoryFile, policyCategoriesDir+"/"):
+			categoryFilePolicy++
+		case strings.HasPrefix(ref.CategoryFile, categoriesDir+"/"):
+			categoryFileCategories++
+		default:
+			t.Errorf("分类 %q 的 category_file 前缀不是已知目录: %q", ref.Category, ref.CategoryFile)
+		}
+	}
+	if categoryFileTotal != 29 {
+		t.Errorf("category_file 总数 = %d, want 29", categoryFileTotal)
+	}
+	if categoryFilePolicy != 24 {
+		t.Errorf("指向 %s/ 的 category_file = %d, want 24", policyCategoriesDir, categoryFilePolicy)
+	}
+	if categoryFileCategories != 5 {
+		t.Errorf("指向 %s/ 的 category_file = %d, want 5", categoriesDir, categoryFileCategories)
 	}
 
 	// 73 个 prebuilt 名必须全部存在于 patterns.json。
@@ -305,8 +411,23 @@ func TestEmbeddedCategoryDataCounts(t *testing.T) {
 	}
 }
 
+// embeddedDataPathOK 判断一个嵌入路径是否属于允许的数据集。
+// 抽成纯函数是为了可测：testdata/ 与 convert.py 本来就不在 embed 里，若把判定直接写进
+// WalkDir 回调，那些排除分支永远走不到、也就无法验证（审查 M1 指出的不可达断言）。
+func embeddedDataPathOK(p string) error {
+	if !strings.HasSuffix(p, ".json") {
+		return fmt.Errorf("意外的嵌入文件（应为 JSON）: %q", p)
+	}
+	// 注意嵌入 FS 内的路径带 data/ 前缀，因此这里必须匹配 data/testdata/。
+	if strings.HasPrefix(p, dataDir+"/testdata/") {
+		return fmt.Errorf("测试数据被打进 embed: %q", p)
+	}
+	return nil
+}
+
 // TestEmbeddedSetExcludesNonDataFiles 断言 go:embed 的精确模式没有把脚本、许可与测试数据带进二进制。
 func TestEmbeddedSetExcludesNonDataFiles(t *testing.T) {
+	found := map[string]bool{}
 	for _, root := range []fs.FS{presetData, categoryData} {
 		err := fs.WalkDir(root, ".", func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
@@ -315,19 +436,57 @@ func TestEmbeddedSetExcludesNonDataFiles(t *testing.T) {
 			if d.IsDir() {
 				return nil
 			}
-			switch {
-			case strings.HasSuffix(p, ".json"):
-				return nil
-			case strings.HasSuffix(p, ".py"), strings.HasSuffix(p, ".md"),
-				strings.HasPrefix(d.Name(), "LICENSE"), strings.HasPrefix(p, "testdata/"):
-				t.Errorf("非数据文件被打进 embed: %q", p)
-			default:
-				t.Errorf("意外的嵌入文件（应为 JSON）: %q", p)
+			found[p] = true
+			if err := embeddedDataPathOK(p); err != nil {
+				t.Error(err)
 			}
 			return nil
 		})
 		if err != nil {
 			t.Fatalf("遍历嵌入数据失败: %v", err)
+		}
+	}
+
+	// 逐项断言：应当被嵌入的都在，且已知的非数据文件都不在。
+	for _, want := range []string{"data/patterns.json", "data/policy_templates.json"} {
+		if !found[want] {
+			t.Errorf("嵌入数据缺少 %q", want)
+		}
+	}
+	for _, unwanted := range []string{
+		"data/convert.py", "data/LICENSE.third-party-data", "data/README.md",
+		"data/testdata/preset_expectations.json",
+	} {
+		if found[unwanted] {
+			t.Errorf("非数据文件被打进 embed: %q", unwanted)
+		}
+	}
+	if want := 2 + 32 + 28; len(found) != want {
+		t.Errorf("嵌入文件数 = %d, want %d", len(found), want)
+	}
+}
+
+// TestEmbeddedDataPathPredicate 验证排除判据本身（那些分支在真实 embed 集合里走不到）。
+func TestEmbeddedDataPathPredicate(t *testing.T) {
+	for _, p := range []string{
+		"data/patterns.json",
+		"data/policy_templates.json",
+		"data/categories/harm_toxic_abuse.json",
+		"data/policy_categories/sg_pdpa_data_transfer.json",
+	} {
+		if err := embeddedDataPathOK(p); err != nil {
+			t.Errorf("%q 应被接受，却报错: %v", p, err)
+		}
+	}
+	for _, p := range []string{
+		"data/convert.py",
+		"data/LICENSE.third-party-data",
+		"data/README.md",
+		"data/testdata/preset_expectations.json",
+		"data/categories/notes.txt",
+	} {
+		if err := embeddedDataPathOK(p); err == nil {
+			t.Errorf("%q 应被拒绝，却通过了", p)
 		}
 	}
 }

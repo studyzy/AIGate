@@ -99,7 +99,7 @@ func newContextualMatcher(e patternEntry) (Matcher, error) {
 			re:            newBoundaryPattern(e.Name, e.Pattern),
 		},
 		keywordRe:        newBoundaryPattern(e.Name+" keyword_pattern", e.KeywordPattern),
-		allowWordNumbers: e.AllowWordNumbers,
+		allowWordNumbers: e.AllowWordNumbers != nil && *e.AllowWordNumbers,
 	}, nil
 }
 

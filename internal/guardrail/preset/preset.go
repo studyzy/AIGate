@@ -154,15 +154,19 @@ var re2IncompatibleNames = []string{
 // patternEntry 是 patterns.json 里的一条模式定义。
 // 这里只声明数据校验与统计用得到的字段；Matcher 的构造见 re2.go / context.go / lookaround.go。
 type patternEntry struct {
-	Name             string `json:"name"`
-	DisplayName      string `json:"display_name"`
-	Pattern          string `json:"pattern"`
-	Category         string `json:"category"`
-	Description      string `json:"description"`
-	Action           string `json:"action"`
-	KeywordPattern   string `json:"keyword_pattern"`
-	AllowWordNumbers bool   `json:"allow_word_numbers"`
-	HoldbackChars    int    `json:"streaming_holdback_chars"`
+	Name           string `json:"name"`
+	DisplayName    string `json:"display_name"`
+	Pattern        string `json:"pattern"`
+	Category       string `json:"category"`
+	Description    string `json:"description"`
+	Action         string `json:"action"`
+	KeywordPattern string `json:"keyword_pattern"`
+	// AllowWordNumbers 用指针区分「键缺失」与「显式 false」：
+	// 上游 21 条上下文型都写了这个键，但只有 nl_bsn_contextual 为 true，其余 20 条
+	// 显式写 false。数据完整性测试要能同时断言「键出现 21」与「值为 true 的 1 条」，
+	// 用 bool 会把两者混为一谈。nil 表示键缺失。
+	AllowWordNumbers *bool `json:"allow_word_numbers"`
+	HoldbackChars    int   `json:"streaming_holdback_chars"`
 }
 
 // patternsFile 是 patterns.json 的顶层结构。
@@ -191,11 +195,12 @@ type guardrailDefinition struct {
 
 // guardrailParams 是护栏定义的参数块，只声明数据校验与统计需要的键。
 type guardrailParams struct {
-	Guardrail    string          `json:"guardrail"`
-	Mode         string          `json:"mode"`
-	Patterns     []patternRef    `json:"patterns"`
-	Categories   []categoryRef   `json:"categories"`
-	BlockedWords json.RawMessage `json:"blocked_words"`
+	Guardrail              string          `json:"guardrail"`
+	Mode                   string          `json:"mode"`
+	Patterns               []patternRef    `json:"patterns"`
+	Categories             []categoryRef   `json:"categories"`
+	BlockedWords           json.RawMessage `json:"blocked_words"`
+	PatternRedactionFormat string          `json:"pattern_redaction_format"`
 }
 
 // patternRef 是模板里对模式的一次引用：prebuilt 引用预置名，regex 是自定义正则。

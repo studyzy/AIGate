@@ -46,6 +46,14 @@
           ]
         },
         {
+          "text": "café123-45-6789",
+          "spans": []
+        },
+        {
+          "text": "à123-45-6789",
+          "spans": []
+        },
+        {
           "text": "no SSN here: 123-456-789",
           "spans": []
         }
@@ -126,6 +134,14 @@
           ]
         },
         {
+          "text": "a@b.comcafé",
+          "spans": []
+        },
+        {
+          "text": "caféa@b.com",
+          "spans": []
+        },
+        {
           "text": "not an email: alice at example dot com",
           "spans": []
         }
@@ -180,6 +196,10 @@
               24
             ]
           ]
+        },
+        {
+          "text": "café4111111111111111",
+          "spans": []
         },
         {
           "text": "card 4111 1111 1111 (too short)",
@@ -273,6 +293,15 @@
       "cases": [
         {
           "text": "key AKIAIOSFODNN7EXAMPLE here",
+          "spans": [
+            [
+              4,
+              24
+            ]
+          ]
+        },
+        {
+          "text": "key akiaiosfodnn7example here",
           "spans": [
             [
               4,
@@ -616,6 +645,15 @@
           ]
         },
         {
+          "text": "passport wlcmhzxyf",
+          "spans": [
+            [
+              9,
+              18
+            ]
+          ]
+        },
+        {
           "text": "passport C01X00T4 here",
           "spans": []
         }
@@ -656,6 +694,15 @@
         {
           "text": "passport AB123456 here",
           "spans": []
+        },
+        {
+          "text": "passport ab1234567",
+          "spans": [
+            [
+              9,
+              18
+            ]
+          ]
         }
       ]
     },
@@ -1300,7 +1347,32 @@
           ]
         },
         {
+          "text": "TFN １２３４５６７８",
+          "spans": [
+            [
+              4,
+              28
+            ]
+          ]
+        },
+        {
           "text": "TFN 1 234567890",
+          "spans": []
+        },
+        {
+          "text": "TFN ① 123456789",
+          "spans": []
+        },
+        {
+          "text": "TFN ² 123456789",
+          "spans": []
+        },
+        {
+          "text": "TFN １ 234567890",
+          "spans": []
+        },
+        {
+          "text": "TFN ٣ 123456789",
           "spans": []
         },
         {
@@ -1560,6 +1632,14 @@
           ]
         },
         {
+          "text": "PNR ① ABCDEF",
+          "spans": []
+        },
+        {
+          "text": "PNR booking was created ABCDEF",
+          "spans": []
+        },
+        {
           "text": "PNR is pending",
           "spans": []
         },
@@ -1687,6 +1767,15 @@
         {
           "text": "NRIC S123456D",
           "spans": []
+        },
+        {
+          "text": "nric s1234567d",
+          "spans": [
+            [
+              5,
+              14
+            ]
+          ]
         }
       ]
     },
@@ -1824,6 +1913,14 @@
           ]
         },
         {
+          "text": "SIN ① 123-456-789",
+          "spans": []
+        },
+        {
+          "text": "SIN 中文 中文 123-456-789",
+          "spans": []
+        },
+        {
           "text": "SIN application pending, id 123-456-789",
           "spans": []
         },
@@ -1945,6 +2042,15 @@
         {
           "text": "K1A 0B1",
           "spans": []
+        },
+        {
+          "text": "postal code k1a 0b1",
+          "spans": [
+            [
+              12,
+              19
+            ]
+          ]
         }
       ]
     },
@@ -1991,6 +2097,15 @@
         {
           "text": "abc12345",
           "spans": []
+        },
+        {
+          "text": "UTORID ABC123",
+          "spans": [
+            [
+              7,
+              13
+            ]
+          ]
         }
       ]
     },

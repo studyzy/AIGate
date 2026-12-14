@@ -44,7 +44,7 @@
    实现见 `../../lookaround.go`。**这两个数据文件里的正则保持上游原文不动**，
    改写只发生在代码里，便于对照上游；`testdata/preset_expectations.json` 中的期望值由
    上游正则（Python `re` 的完整语法，含断言）算出，是这些改写的等价性证据。
-3. **`category_path` 归一化**。上游模板里的 `category_file` 是相对仓库根的路径（29 处：
+3. **`category_file` 归一化**。上游模板里的 `category_file` 是相对仓库根的路径（29 处：
    24 处指向 `content_filter_data/policy_templates/X.yaml`、5 处指向
    `content_filter_data/categories/Y.yaml`）。本仓库在数据打包时把它们改写成
    `policy_categories/X.json` 与 `categories/Y.json`，这样运行时直接按嵌入路径读取，
@@ -59,8 +59,12 @@ python3 internal/guardrail/preset/data/convert.py
 # 数据源在别处时用环境变量指定
 _SRC=/path/to/python3 internal/guardrail/preset/data/convert.py
 
-# 只重新计算期望值并与已提交的 testdata/preset_expectations.json 比对（审计用，不写文件）
-python3 internal/guardrail/preset/data/convert.py --check-expectations
+# 只读比对：把源数据重新算成内存中的目标内容，与已提交的数据文件逐字节比较；
+# 全程不写任何文件，不一致时退出码非零（审计用）
+python3 internal/guardrail/preset/data/convert.py --check
+
+# 语料分辨力自检：把已知的退化方向注入复刻逻辑，验证语料确实能抓到它们（只读）
+python3 internal/guardrail/preset/data/convert.py --verify-sensitivity
 ```
 
 脚本依赖 `pyyaml`（仅转换分类数据时需要），不依赖包本身：`patterns.json` 的匹配
@@ -101,5 +105,13 @@ python3 internal/guardrail/preset/data/convert.py --check-expectations
   直接失败）；
 - `spans` 是 **UTF-8 字节偏移、左闭右开**，与 Go 的 `Span` 一致（含非 ASCII 前缀的样例
   就是为验证这一点）；
-- 21 条上下文型各有负例覆盖三类否决分支：关键词缺失、间隔词数 > 1、间隔含数字；
+- 21 条上下文型的负例覆盖情况（实测，**不是每条都覆盖三类**）：关键词缺失/值不完整
+  21/21；间隔词数 > 1 共 21/21（含 `airline_pnr`）；间隔含数字 4/21
+  （`nl_bsn_contextual`、`au_tfn`、`airline_pnr`、`ca_sin`）。其余上下文型的关键词很具体，
+  间隔里插入数字的用例不具备额外判别力，故未逐条铺满；
+- **语料分辨力有机器验证**：`--verify-sensitivity` 会把三个已知退化方向（去掉
+  `re.IGNORECASE`、用 `re.ASCII` 把 `\b`/`\w`/`\s` 退化成 ASCII、把间隔数字判定退化成
+  只认 `'0'-'9'`）分别注入复刻逻辑并重算全部语料，要求每个方向都至少产生 1 条不一致。
+  早期 229 条语料对这三个方向**全部失明**（0 差异），补入大小写变体、非 ASCII 边界、
+  全角/阿拉伯数字与 `①`/`²` 间隔用例后才具备分辨力；
 - 8 条断言型各有负例覆盖断言拒绝分支（前/后贴同类字符）。
