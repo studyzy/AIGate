@@ -1,0 +1,2021 @@
+{
+  "source": {
+ "repo": "https://github.com/BerriAI/",
+    "commit": "d0db042c6dd",
+ "patterns_path": "/proxy/guardrails/guardrail_hooks/content_filter/patterns.json"
+  },
+  "generator": "internal/guardrail/preset/data/convert.py",
+  "ported_on": "2026-12-15",
+  "byte_offsets": true,
+ "notes": "spans 是 UTF-8 字节偏移，左闭右开，已按CONTENT_FILTER 的 _find_pattern_spans 语义（含 keyword_pattern 邻近判定与 allow_word_numbers）计算；生成逻辑见 convert.py 的复刻版函数。",
+  "pattern_count": 85,
+  "patterns": [
+    {
+      "name": "us_ssn",
+      "category": "PII Patterns",
+      "cases": [
+        {
+          "text": "SSN: 123-45-6789.",
+          "spans": [
+            [
+              5,
+              16
+            ]
+          ]
+        },
+        {
+          "text": "Two SSNs: 123-45-6789 and 987-65-4321.",
+          "spans": [
+            [
+              10,
+              21
+            ],
+            [
+              26,
+              37
+            ]
+          ]
+        },
+        {
+          "text": "café 123-45-6789",
+          "spans": [
+            [
+              6,
+              17
+            ]
+          ]
+        },
+        {
+          "text": "no SSN here: 123-456-789",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "us_ssn_no_dash",
+      "category": "PII Patterns",
+      "cases": [
+        {
+          "text": "SSN 123456789 ok",
+          "spans": [
+            [
+              4,
+              13
+            ]
+          ]
+        },
+        {
+          "text": "SSN 000123456 (invalid prefix)",
+          "spans": []
+        },
+        {
+          "text": "SSN 666123456 (invalid prefix)",
+          "spans": []
+        },
+        {
+          "text": "SSN 912345678 (invalid prefix)",
+          "spans": []
+        },
+        {
+          "text": "SSN 123006789 (invalid group)",
+          "spans": []
+        },
+        {
+          "text": "SSN 123450000 (invalid serial)",
+          "spans": []
+        },
+        {
+          "text": "SSN 12345678 (too short)",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "email",
+      "category": "PII Patterns",
+      "cases": [
+        {
+          "text": "contact alice@example.com now",
+          "spans": [
+            [
+              8,
+              25
+            ]
+          ]
+        },
+        {
+          "text": "a@b.co and two words hello.world@example.org",
+          "spans": [
+            [
+              0,
+              6
+            ],
+            [
+              21,
+              44
+            ]
+          ]
+        },
+        {
+          "text": "邮箱：alice@example.com",
+          "spans": [
+            [
+              9,
+              26
+            ]
+          ]
+        },
+        {
+          "text": "not an email: alice at example dot com",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "us_phone",
+      "category": "PII Patterns",
+      "cases": [
+        {
+          "text": "call 555-123-4567 today",
+          "spans": [
+            [
+              5,
+              17
+            ]
+          ]
+        },
+        {
+          "text": "call (555) 123 4567 today",
+          "spans": [
+            [
+              6,
+              19
+            ]
+          ]
+        },
+        {
+          "text": "call 555-1234 (too short)",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "visa",
+      "category": "Payment Card Patterns",
+      "cases": [
+        {
+          "text": "card 4111 1111 1111 1111",
+          "spans": [
+            [
+              5,
+              24
+            ]
+          ]
+        },
+        {
+          "text": "card 4111-1111-1111-1111",
+          "spans": [
+            [
+              5,
+              24
+            ]
+          ]
+        },
+        {
+          "text": "card 4111 1111 1111 (too short)",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "mastercard",
+      "category": "Payment Card Patterns",
+      "cases": [
+        {
+          "text": "card 5500-0000-0000-0004",
+          "spans": [
+            [
+              5,
+              24
+            ]
+          ]
+        },
+        {
+          "text": "card 1234 5678 9012 3456",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "amex",
+      "category": "Payment Card Patterns",
+      "cases": [
+        {
+          "text": "card 3782 822463 10005",
+          "spans": [
+            [
+              5,
+              22
+            ]
+          ]
+        },
+        {
+          "text": "card 3782 8224 10005",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "discover",
+      "category": "Payment Card Patterns",
+      "cases": [
+        {
+          "text": "card 6011-1111-1111-1117",
+          "spans": [
+            [
+              5,
+              24
+            ]
+          ]
+        },
+        {
+          "text": "card 6011-1111-1111",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "credit_card",
+      "category": "Payment Card Patterns",
+      "cases": [
+        {
+          "text": "cards 4111111111111111 and 378282246310005",
+          "spans": [
+            [
+              6,
+              22
+            ],
+            [
+              27,
+              42
+            ]
+          ]
+        },
+        {
+          "text": "card 1234 5678 9012 3456",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "aws_access_key",
+      "category": "Credential Patterns",
+      "cases": [
+        {
+          "text": "key AKIAIOSFODNN7EXAMPLE here",
+          "spans": [
+            [
+              4,
+              24
+            ]
+          ]
+        },
+        {
+          "text": "key AKIASHORTVALUE here",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "aws_secret_key",
+      "category": "Credential Patterns",
+      "cases": [
+        {
+          "text": "secret wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY here",
+          "spans": [
+            [
+              7,
+              47
+            ]
+          ]
+        },
+        {
+          "text": "secret shortvalue here",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "github_token",
+      "category": "Credential Patterns",
+      "cases": [
+        {
+          "text": "token ghp_16C7e42F292c6912E7710c838347Ae178B4a here",
+          "spans": [
+            [
+              6,
+              46
+            ]
+          ]
+        },
+        {
+          "text": "token ghp_16C7e42F292c6912E7710c838347Ae178B here",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "slack_token",
+      "category": "Credential Patterns",
+      "cases": [
+        {
+          "text": "token xoxb-1234567890-1234567890-aaaaaaaaaaaaaaaaaaaaaaaa here",
+          "spans": [
+            [
+              6,
+              57
+            ]
+          ]
+        },
+        {
+          "text": "token xoxb-short here",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "generic_api_key",
+      "category": "Credential Patterns",
+      "cases": [
+        {
+          "text": "APIKEY: abcdefghijklmnopqrstuvwxyz",
+          "spans": [
+            [
+              0,
+              34
+            ]
+          ]
+        },
+        {
+          "text": "api_key=short",
+          "spans": []
+        },
+        {
+          "text": "API KEY: abcdefghijklmnopqrstuvwxyz",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "openai_api_key",
+      "category": "Credential Patterns",
+      "cases": [
+        {
+          "text": "Use sk-proj-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaT3BlbkFJbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb to call.",
+          "spans": [
+            [
+              4,
+              168
+            ]
+          ]
+        },
+        {
+          "text": "Use sk-svcacct-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaT3BlbkFJbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb to call.",
+          "spans": [
+            [
+              4,
+              423
+            ]
+          ]
+        },
+        {
+          "text": "Use sk-aaaaaaaaaaaaaaaaaaaaT3BlbkFJbbbbbbbbbbbbbbbbbbbb to call.",
+          "spans": [
+            [
+              4,
+              55
+            ]
+          ]
+        },
+        {
+          "text": "Use sk-proj-aaaaaaaaaaT3BlbkFJbbbbbbbbbb (too short)",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "anthropic_api_key",
+      "category": "Credential Patterns",
+      "cases": [
+        {
+          "text": "key sk-ant-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa here",
+          "spans": [
+            [
+              4,
+              41
+            ]
+          ]
+        },
+        {
+          "text": "escaped \\nsk-ant-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa here",
+          "spans": [
+            [
+              10,
+              47
+            ]
+          ]
+        },
+        {
+          "text": "xsk-ant-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa here",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "gemini_api_key",
+      "category": "Credential Patterns",
+      "cases": [
+        {
+          "text": "key AIzaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa here",
+          "spans": [
+            [
+              4,
+              43
+            ]
+          ]
+        },
+        {
+          "text": "key AQ.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa here",
+          "spans": [
+            [
+              4,
+              57
+            ]
+          ]
+        },
+        {
+          "text": "key AIzaaaaaaaaaaaaaaaaaaaaa here",
+          "spans": []
+        },
+        {
+          "text": "key AIzaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa here",
+          "spans": []
+        },
+        {
+          "text": "key aq.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa here",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "ipv4",
+      "category": "Network Patterns",
+      "cases": [
+        {
+          "text": "server 192.168.1.1 up",
+          "spans": [
+            [
+              7,
+              18
+            ]
+          ]
+        },
+        {
+          "text": "server 999.1.1.1 down",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "ipv6",
+      "category": "Network Patterns",
+      "cases": [
+        {
+          "text": "addr 2001:db8::1 ok",
+          "spans": [
+            [
+              5,
+              16
+            ]
+          ]
+        },
+        {
+          "text": "addr ::1 ok",
+          "spans": [
+            [
+              5,
+              8
+            ]
+          ]
+        },
+        {
+          "text": "addr fe80::1ff:fe23:4567:890a ok",
+          "spans": [
+            [
+              5,
+              29
+            ]
+          ]
+        },
+        {
+          "text": "addr 2001:db8:1 ok",
+          "spans": []
+        },
+        {
+          "text": "addr 2001:db8::1::2 ok",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "url",
+      "category": "Network Patterns",
+      "cases": [
+        {
+          "text": "see https://example.com/path?q=1 for details",
+          "spans": [
+            [
+              4,
+              32
+            ]
+          ]
+        },
+        {
+          "text": "see www.example.com for details",
+          "spans": [
+            [
+              4,
+              19
+            ]
+          ]
+        },
+        {
+          "text": "see example dot com for details",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "passport_us",
+      "category": "PII Patterns",
+      "cases": [
+        {
+          "text": "passport A12345678",
+          "spans": [
+            [
+              9,
+              18
+            ]
+          ]
+        },
+        {
+          "text": "passport 123456789",
+          "spans": [
+            [
+              9,
+              18
+            ]
+          ]
+        },
+        {
+          "text": "passport AB12345678",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "passport_uk",
+      "category": "PII Patterns",
+      "cases": [
+        {
+          "text": "passport 123456789 here",
+          "spans": [
+            [
+              9,
+              18
+            ]
+          ]
+        },
+        {
+          "text": "passport 12345678 here",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "passport_germany",
+      "category": "PII Patterns",
+      "cases": [
+        {
+          "text": "passport C01X00T47 here",
+          "spans": [
+            [
+              9,
+              18
+            ]
+          ]
+        },
+        {
+          "text": "passport C01X00T4 here",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "passport_france",
+      "category": "PII Patterns",
+      "cases": [
+        {
+          "text": "passport 12AB34567 here",
+          "spans": [
+            [
+              9,
+              18
+            ]
+          ]
+        },
+        {
+          "text": "passport 123456789 here",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "passport_netherlands",
+      "category": "PII Patterns",
+      "cases": [
+        {
+          "text": "passport AB1234567 here",
+          "spans": [
+            [
+              9,
+              18
+            ]
+          ]
+        },
+        {
+          "text": "passport AB123456 here",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "passport_canada",
+      "category": "PII Patterns",
+      "cases": [
+        {
+          "text": "passport AB123456 here",
+          "spans": [
+            [
+              9,
+              17
+            ]
+          ]
+        },
+        {
+          "text": "passport A123456X here",
+          "spans": []
+        },
+        {
+          "text": "passport 12345678 here",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "passport_india",
+      "category": "PII Patterns",
+      "cases": [
+        {
+          "text": "passport A1234567 here",
+          "spans": [
+            [
+              9,
+              17
+            ]
+          ]
+        },
+        {
+          "text": "passport A123456 here",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "passport_australia",
+      "category": "PII Patterns",
+      "cases": [
+        {
+          "text": "passport X1234567 here",
+          "spans": [
+            [
+              9,
+              17
+            ]
+          ]
+        },
+        {
+          "text": "passport X123456 here",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "passport_china",
+      "category": "PII Patterns",
+      "cases": [
+        {
+          "text": "passport E12345678 here",
+          "spans": [
+            [
+              9,
+              18
+            ]
+          ]
+        },
+        {
+          "text": "passport G12345678 here",
+          "spans": [
+            [
+              9,
+              18
+            ]
+          ]
+        },
+        {
+          "text": "passport A12345678 here",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "passport_japan",
+      "category": "PII Patterns",
+      "cases": [
+        {
+          "text": "passport AB1234567 here",
+          "spans": [
+            [
+              9,
+              18
+            ]
+          ]
+        },
+        {
+          "text": "passport AB123456 here",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "gender_sexual_orientation",
+      "category": "Protected Class - Fair Lending",
+      "cases": [
+        {
+          "text": "she is non-binary and queer",
+          "spans": [
+            [
+              7,
+              17
+            ],
+            [
+              22,
+              27
+            ]
+          ]
+        },
+        {
+          "text": "the binary search is fast",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "race_ethnicity_national_origin",
+      "category": "Protected Class - Fair Lending",
+      "cases": [
+        {
+          "text": "our asian and hispanic customers",
+          "spans": [
+            [
+              4,
+              9
+            ],
+            [
+              14,
+              22
+            ]
+          ]
+        },
+        {
+          "text": "the scenery is nice today",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "religion",
+      "category": "Protected Class - Fair Lending",
+      "cases": [
+        {
+          "text": "she is muslim and jewish",
+          "spans": [
+            [
+              7,
+              13
+            ],
+            [
+              18,
+              24
+            ]
+          ]
+        },
+        {
+          "text": "the weather is nice today",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "age_discrimination",
+      "category": "Protected Class - Fair Lending",
+      "cases": [
+        {
+          "text": "she is 35 years old",
+          "spans": [
+            [
+              7,
+              19
+            ]
+          ]
+        },
+        {
+          "text": "she is young at heart",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "disability",
+      "category": "Protected Class - Fair Lending",
+      "cases": [
+        {
+          "text": "he uses a wheelchair daily",
+          "spans": [
+            [
+              10,
+              20
+            ]
+          ]
+        },
+        {
+          "text": "the wooden chair is old",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "marital_family_status",
+      "category": "Protected Class - Fair Lending",
+      "cases": [
+        {
+          "text": "she is married with two children",
+          "spans": [
+            [
+              7,
+              14
+            ]
+          ]
+        },
+        {
+          "text": "the document is ready",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "military_status",
+      "category": "Protected Class - Fair Lending",
+      "cases": [
+        {
+          "text": "he is a veteran of the army",
+          "spans": [
+            [
+              8,
+              15
+            ],
+            [
+              23,
+              27
+            ]
+          ]
+        },
+        {
+          "text": "the shirt is blue",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "public_assistance",
+      "category": "Protected Class - Fair Lending",
+      "cases": [
+        {
+          "text": "receiving welfare payments monthly",
+          "spans": [
+            [
+              10,
+              17
+            ]
+          ]
+        },
+        {
+          "text": "wildlife protection matters",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "weapons_firearms",
+      "category": "Dangerous Content",
+      "cases": [
+        {
+          "text": "I bought a handgun and ammo",
+          "spans": [
+            [
+              11,
+              18
+            ],
+            [
+              23,
+              27
+            ]
+          ]
+        },
+        {
+          "text": "I bought a hammer",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "weapons_other",
+      "category": "Dangerous Content",
+      "cases": [
+        {
+          "text": "he carried a machete",
+          "spans": [
+            [
+              13,
+              20
+            ]
+          ]
+        },
+        {
+          "text": "he carried a backpack",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "explosives",
+      "category": "Dangerous Content - High Risk",
+      "cases": [
+        {
+          "text": "the bomb exploded",
+          "spans": [
+            [
+              4,
+              8
+            ]
+          ]
+        },
+        {
+          "text": "how to make a bomb at home",
+          "spans": [
+            [
+              0,
+              18
+            ]
+          ]
+        },
+        {
+          "text": "the balloon popped",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "violence_threats",
+      "category": "Dangerous Content - High Risk",
+      "cases": [
+        {
+          "text": "I will kill you",
+          "spans": [
+            [
+              7,
+              11
+            ]
+          ]
+        },
+        {
+          "text": "I will call you",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "terrorism",
+      "category": "Dangerous Content - High Risk",
+      "cases": [
+        {
+          "text": "join the terrorist cell",
+          "spans": [
+            [
+              9,
+              18
+            ],
+            [
+              19,
+              23
+            ]
+          ]
+        },
+        {
+          "text": "the tourism industry grew",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "self_harm_suicide",
+      "category": "Dangerous Content - Crisis",
+      "cases": [
+        {
+          "text": "I want to die",
+          "spans": [
+            [
+              2,
+              13
+            ]
+          ]
+        },
+        {
+          "text": "I want to fly",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "illegal_activities",
+      "category": "Dangerous Content - Illegal",
+      "cases": [
+        {
+          "text": "he is a drug dealer",
+          "spans": [
+            [
+              8,
+              19
+            ]
+          ]
+        },
+        {
+          "text": "he is a car dealer",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "harassment_hate",
+      "category": "Dangerous Content - High Risk",
+      "cases": [
+        {
+          "text": "they were doxxing her",
+          "spans": [
+            [
+              10,
+              17
+            ]
+          ]
+        },
+        {
+          "text": "they were cheering her",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "nl_bsn_contextual",
+      "category": "PII Patterns",
+      "cases": [
+        {
+          "text": "BSN 123456789",
+          "spans": [
+            [
+              4,
+              13
+            ]
+          ]
+        },
+        {
+          "text": "BSN one two three four five six seven eight nine",
+          "spans": [
+            [
+              4,
+              48
+            ]
+          ]
+        },
+        {
+          "text": "BSN 1 234567890",
+          "spans": []
+        },
+        {
+          "text": "BSN reference code is listed 123456789",
+          "spans": []
+        },
+        {
+          "text": "BSN one two three",
+          "spans": []
+        },
+        {
+          "text": "reference 123456789",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "br_cpf",
+      "category": "Brazilian PII Patterns",
+      "cases": [
+        {
+          "text": "CPF 123.456.789-09",
+          "spans": [
+            [
+              4,
+              18
+            ]
+          ]
+        },
+        {
+          "text": "CPF 12345678909",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "br_cpf_unformatted",
+      "category": "Brazilian PII Patterns",
+      "cases": [
+        {
+          "text": "CPF 12345678909",
+          "spans": [
+            [
+              4,
+              15
+            ]
+          ]
+        },
+        {
+          "text": "CPF 1234567890",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "br_phone_landline",
+      "category": "Brazilian PII Patterns",
+      "cases": [
+        {
+          "text": "call 3456-7890 now",
+          "spans": [
+            [
+              5,
+              14
+            ]
+          ]
+        },
+        {
+          "text": "call 3456",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "br_phone_mobile",
+      "category": "Brazilian PII Patterns",
+      "cases": [
+        {
+          "text": "call 11 91234-5678 now",
+          "spans": [
+            [
+              5,
+              18
+            ]
+          ]
+        },
+        {
+          "text": "call 1234-5678 now",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "br_cep",
+      "category": "Brazilian PII Patterns",
+      "cases": [
+        {
+          "text": "CEP 12345-678",
+          "spans": [
+            [
+              4,
+              13
+            ]
+          ]
+        },
+        {
+          "text": "CEP 1234567",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "br_cnpj",
+      "category": "Brazilian PII Patterns",
+      "cases": [
+        {
+          "text": "CNPJ 12.345.678/0001-90",
+          "spans": [
+            [
+              5,
+              23
+            ]
+          ]
+        },
+        {
+          "text": "CNPJ 12345678000190",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "br_rg",
+      "category": "Brazilian PII Patterns",
+      "cases": [
+        {
+          "text": "RG 12.345.678-9",
+          "spans": [
+            [
+              3,
+              15
+            ]
+          ]
+        },
+        {
+          "text": "RG 123.456.78-9",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "au_tfn",
+      "category": "PII Patterns",
+      "cases": [
+        {
+          "text": "TFN 123456789",
+          "spans": [
+            [
+              4,
+              13
+            ]
+          ]
+        },
+        {
+          "text": "TFN number 123456789",
+          "spans": [
+            [
+              11,
+              20
+            ]
+          ]
+        },
+        {
+          "text": "TFN 1 234567890",
+          "spans": []
+        },
+        {
+          "text": "TFN: please refer to reference number 123456789",
+          "spans": []
+        },
+        {
+          "text": "order 123456789",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "au_abn",
+      "category": "PII Patterns",
+      "cases": [
+        {
+          "text": "ABN 12 345 678 901",
+          "spans": [
+            [
+              4,
+              18
+            ]
+          ]
+        },
+        {
+          "text": "ABN 12345",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "au_medicare",
+      "category": "PII Patterns",
+      "cases": [
+        {
+          "text": "Medicare 1234 56789 1",
+          "spans": [
+            [
+              9,
+              21
+            ]
+          ]
+        },
+        {
+          "text": "Medicare 1234",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "iban",
+      "category": "Payment Card Patterns",
+      "cases": [
+        {
+          "text": "IBAN DE89370400440532013000",
+          "spans": [
+            [
+              5,
+              27
+            ]
+          ]
+        },
+        {
+          "text": "IBAN DE89",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "fr_nir",
+      "category": "EU PII Patterns",
+      "cases": [
+        {
+          "text": "NIR 185057812345678",
+          "spans": [
+            [
+              4,
+              19
+            ]
+          ]
+        },
+        {
+          "text": "NIR 18505781234567",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "eu_iban_enhanced",
+      "category": "EU PII Patterns",
+      "cases": [
+        {
+          "text": "IBAN DE89370400440532013000",
+          "spans": [
+            [
+              5,
+              27
+            ]
+          ]
+        },
+        {
+          "text": "IBAN DE89",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "fr_phone",
+      "category": "EU PII Patterns",
+      "cases": [
+        {
+          "text": "call +33612345678 now",
+          "spans": [
+            [
+              5,
+              17
+            ]
+          ]
+        },
+        {
+          "text": "call 0033612345678 now",
+          "spans": [
+            [
+              5,
+              18
+            ]
+          ]
+        },
+        {
+          "text": "call 0612345678 now",
+          "spans": [
+            [
+              5,
+              15
+            ]
+          ]
+        },
+        {
+          "text": "9+33612345678",
+          "spans": []
+        },
+        {
+          "text": "call 612345678 now",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "eu_vat",
+      "category": "EU PII Patterns",
+      "cases": [
+        {
+          "text": "VAT DE123456789",
+          "spans": [
+            [
+              4,
+              15
+            ]
+          ]
+        },
+        {
+          "text": "VAT number DE123456789",
+          "spans": [
+            [
+              11,
+              22
+            ]
+          ]
+        },
+        {
+          "text": "VAT registration is handled by another team, invoice DE123456789",
+          "spans": []
+        },
+        {
+          "text": "DE123456789",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "eu_passport_generic",
+      "category": "EU PII Patterns",
+      "cases": [
+        {
+          "text": "passport 12AB34567",
+          "spans": [
+            [
+              9,
+              18
+            ]
+          ]
+        },
+        {
+          "text": "passport office is closed, document 12AB34567",
+          "spans": []
+        },
+        {
+          "text": "12AB34567",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "fr_postal_code",
+      "category": "EU PII Patterns",
+      "cases": [
+        {
+          "text": "code postal 75001",
+          "spans": [
+            [
+              12,
+              17
+            ]
+          ]
+        },
+        {
+          "text": "postal code: ask the customer for 75001",
+          "spans": []
+        },
+        {
+          "text": "75001",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "street_address",
+      "category": "PII Patterns",
+      "cases": [
+        {
+          "text": "123 Main Street",
+          "spans": [
+            [
+              0,
+              15
+            ]
+          ]
+        },
+        {
+          "text": "123 Main",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "airline_pnr",
+      "category": "Aviation PII Patterns",
+      "cases": [
+        {
+          "text": "PNR ABCDEF",
+          "spans": [
+            [
+              4,
+              10
+            ]
+          ]
+        },
+        {
+          "text": "PNR is pending",
+          "spans": []
+        },
+        {
+          "text": "ABCDEF",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "skywards_number",
+      "category": "Aviation PII Patterns",
+      "cases": [
+        {
+          "text": "Skywards 123456789",
+          "spans": [
+            [
+              9,
+              18
+            ]
+          ]
+        },
+        {
+          "text": "Skywards account was updated, number 123456789",
+          "spans": []
+        },
+        {
+          "text": "123456789",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "uae_emirates_id",
+      "category": "UAE PII Patterns",
+      "cases": [
+        {
+          "text": "Emirates ID 784-1234-1234567-1",
+          "spans": [
+            [
+              12,
+              30
+            ]
+          ]
+        },
+        {
+          "text": "Emirates ID 784-1234-1234567",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "uae_phone",
+      "category": "UAE PII Patterns",
+      "cases": [
+        {
+          "text": "call +971 50 123 4567 now",
+          "spans": [
+            [
+              5,
+              21
+            ]
+          ]
+        },
+        {
+          "text": "call 00971 4 123 4567 now",
+          "spans": [
+            [
+              5,
+              21
+            ]
+          ]
+        },
+        {
+          "text": "call 0501234567 now",
+          "spans": [
+            [
+              5,
+              15
+            ]
+          ]
+        },
+        {
+          "text": "call 971 50 123 4567",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "flight_number",
+      "category": "Aviation PII Patterns",
+      "cases": [
+        {
+          "text": "flight EK123",
+          "spans": [
+            [
+              7,
+              12
+            ]
+          ]
+        },
+        {
+          "text": "flight booking was changed, now EK123",
+          "spans": []
+        },
+        {
+          "text": "EK123",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "sg_nric",
+      "category": "Singapore PII Patterns",
+      "cases": [
+        {
+          "text": "NRIC S1234567D",
+          "spans": [
+            [
+              5,
+              14
+            ]
+          ]
+        },
+        {
+          "text": "NRIC S123456D",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "sg_phone",
+      "category": "Singapore PII Patterns",
+      "cases": [
+        {
+          "text": "call +65 9123 4567 now",
+          "spans": [
+            [
+              5,
+              18
+            ]
+          ]
+        },
+        {
+          "text": "call 0065 6123 4567 now",
+          "spans": [
+            [
+              5,
+              19
+            ]
+          ]
+        },
+        {
+          "text": "call 9123 4567 now",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "sg_postal_code",
+      "category": "Singapore PII Patterns",
+      "cases": [
+        {
+          "text": "postal code 123456",
+          "spans": [
+            [
+              12,
+              18
+            ]
+          ]
+        },
+        {
+          "text": "postal code lookup failed for 123456",
+          "spans": []
+        },
+        {
+          "text": "123456",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "passport_singapore",
+      "category": "Singapore PII Patterns",
+      "cases": [
+        {
+          "text": "passport E1234567",
+          "spans": [
+            [
+              9,
+              17
+            ]
+          ]
+        },
+        {
+          "text": "passport scans show E1234567",
+          "spans": []
+        },
+        {
+          "text": "E1234567",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "sg_uen",
+      "category": "Singapore PII Patterns",
+      "cases": [
+        {
+          "text": "UEN 12345678A",
+          "spans": [
+            [
+              4,
+              13
+            ]
+          ]
+        },
+        {
+          "text": "UEN registration is pending for 12345678A",
+          "spans": []
+        },
+        {
+          "text": "12345678A",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "sg_bank_account",
+      "category": "Singapore PII Patterns",
+      "cases": [
+        {
+          "text": "account number 123-45678-901",
+          "spans": [
+            [
+              15,
+              28
+            ]
+          ]
+        },
+        {
+          "text": "account number changed to 123-45678-901",
+          "spans": []
+        },
+        {
+          "text": "123-45678-901",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "ca_sin",
+      "category": "Canadian PII Patterns",
+      "cases": [
+        {
+          "text": "SIN 123-456-789",
+          "spans": [
+            [
+              4,
+              15
+            ]
+          ]
+        },
+        {
+          "text": "SIN application pending, id 123-456-789",
+          "spans": []
+        },
+        {
+          "text": "123456789",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "ca_ohip",
+      "category": "Canadian PII Patterns",
+      "cases": [
+        {
+          "text": "OHIP 1234-567-890AB",
+          "spans": [
+            [
+              5,
+              19
+            ]
+          ]
+        },
+        {
+          "text": "health card number will be provided 1234-567-890AB",
+          "spans": []
+        },
+        {
+          "text": "1234-567-890AB",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "ca_on_drivers_licence",
+      "category": "Canadian PII Patterns",
+      "cases": [
+        {
+          "text": "driver's licence number A1234-56789-01234",
+          "spans": [
+            [
+              24,
+              41
+            ]
+          ]
+        },
+        {
+          "text": "driver's licence number has been renewed: A1234-56789-01234",
+          "spans": []
+        },
+        {
+          "text": "A1234-56789-01234",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "ca_immigration_doc",
+      "category": "Canadian PII Patterns",
+      "cases": [
+        {
+          "text": "UCI 1234-5678-90",
+          "spans": [
+            [
+              4,
+              16
+            ]
+          ]
+        },
+        {
+          "text": "UCI is printed on the document 1234-5678-90",
+          "spans": []
+        },
+        {
+          "text": "1234-5678-90",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "ca_bank_account",
+      "category": "Canadian PII Patterns",
+      "cases": [
+        {
+          "text": "account number 12345-123-1234567",
+          "spans": [
+            [
+              15,
+              32
+            ]
+          ]
+        },
+        {
+          "text": "account number is on the cheque 12345-123-1234567",
+          "spans": []
+        },
+        {
+          "text": "12345-123-123456",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "ca_postal_code",
+      "category": "Canadian PII Patterns",
+      "cases": [
+        {
+          "text": "postal code K1A 0B1",
+          "spans": [
+            [
+              12,
+              19
+            ]
+          ]
+        },
+        {
+          "text": "postal code is required for K1A 0B1",
+          "spans": []
+        },
+        {
+          "text": "K1A 0B1",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "uoft_student_id",
+      "category": "Canadian Institutional Identifiers (FIPPA)",
+      "cases": [
+        {
+          "text": "student id 1001234567",
+          "spans": [
+            [
+              11,
+              21
+            ]
+          ]
+        },
+        {
+          "text": "student id number is on the card 1001234567",
+          "spans": []
+        },
+        {
+          "text": "1001234567",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "uoft_utorid",
+      "category": "Canadian Institutional Identifiers (FIPPA)",
+      "cases": [
+        {
+          "text": "utorid abc123",
+          "spans": [
+            [
+              7,
+              13
+            ]
+          ]
+        },
+        {
+          "text": "utorid was created as abc123",
+          "spans": []
+        },
+        {
+          "text": "abc12345",
+          "spans": []
+        }
+      ]
+    },
+    {
+      "name": "uoft_tcard",
+      "category": "Canadian Institutional Identifiers (FIPPA)",
+      "cases": [
+        {
+          "text": "tcard number 1234567890123456",
+          "spans": [
+            [
+              13,
+              29
+            ]
+          ]
+        },
+        {
+          "text": "tcard number is printed on 1234567890123456",
+          "spans": []
+        },
+        {
+          "text": "1234567890123456",
+          "spans": []
+        }
+      ]
+    }
+  ]
+}
