@@ -29,6 +29,7 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // presetData 是模式库与策略模板，用精确模式嵌入：
@@ -53,6 +54,88 @@ const (
 	categoriesDir       = "categories"
 	policyCategoriesDir = "policy_categories"
 )
+
+// Span 是一个命中区间，按 UTF-8 字节偏移给出，左闭右开。
+type Span struct {
+	Start int
+	End   int
+}
+
+// Matcher 是预置模式的统一抽象。
+type Matcher interface {
+	// Name 返回预置名，与预置数据的 name 一致。
+	Name() string
+	// Category 返回分类（"PII Patterns" / "Credential Patterns" / ...），用于审计与展示。
+	Category() string
+	// DefaultAction 返回该预置自带的动作（如 "MASK" / "BLOCK"），空串表示由引用处决定。
+	// 9 条模式自带动作：模式级动作在加载期就定死，优先于引用处配置。
+	DefaultAction() string
+	// FindAll 返回命中区间（字节偏移，左闭右开），按 Start 升序且互不重叠。
+	// 实现必须并发安全：返回值每次都是新切片，不得复用内部缓冲。
+	FindAll(text string) []Span
+}
+
+// builtin 是全部预置名的 Matcher 索引与排序后的名字列表，由 load 在首次调用时填充。
+var (
+	loadOnce       sync.Once
+	loadErr        error
+	matchersByName map[string]Matcher
+	sortedNames    []string
+)
+
+// load 在首次调用时解析嵌入数据并构造全部 Matcher。
+// 数据错误（JSON 非法、正则不可编译、同名重复）一律 panic：这属于构建期数据缺陷，
+// 在进程启动时暴露优于运行期静默降级，与 guardrail.Register 重复注册 panic 同一口径。
+func load() {
+	loadOnce.Do(func() {
+		matchersByName, sortedNames, loadErr = buildAll()
+		if loadErr != nil {
+			panic("preset: " + loadErr.Error())
+		}
+	})
+}
+
+// buildAll 解析数据并返回按名字索引的 Matcher 与已排序的名字列表。
+func buildAll() (map[string]Matcher, []string, error) {
+	entries, err := loadPatterns()
+	if err != nil {
+		return nil, nil, err
+	}
+
+	byName := make(map[string]Matcher, len(entries))
+	for _, e := range entries {
+		m, err := newMatcher(e)
+		if err != nil {
+			return nil, nil, err
+		}
+		if _, dup := byName[e.Name]; dup {
+			return nil, nil, fmt.Errorf("duplicate preset name %q", e.Name)
+		}
+		byName[e.Name] = m
+	}
+
+	names := make([]string, 0, len(byName))
+	for name := range byName {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return byName, names, nil
+}
+
+// Lookup 按预置名取 Matcher；名字不存在时返回 false，不做模糊匹配或兜底。
+func Lookup(name string) (Matcher, bool) {
+	load()
+	m, ok := matchersByName[name]
+	return m, ok
+}
+
+// Names 返回全部预置名，按字典序排序。
+func Names() []string {
+	load()
+	out := make([]string, len(sortedNames))
+	copy(out, sortedNames)
+	return out
+}
 
 // re2IncompatibleNames 是 85 条里 8 条 Go RE2 无法编译的模式：正则含负向先行/后行断言
 // （`(?!` / `(?<!` / `(?<=`）。按 2026-12-14 裁决，这 8 条改写为「RE2 粗定位 + Go 边界校验」，
