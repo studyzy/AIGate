@@ -47,8 +47,8 @@ type DiscoveredModel struct {
 // listingEnvelope 承接三种上游形状：data[]（通用 /v1/models 系列）、
 // models[]（Gemini）与 models{} 对象映射（键为模型 id）。
 type listingEnvelope struct {
-	Data   []map[string]json.RawMessage `json:"data"`
-	Models json.RawMessage              `json:"models"`
+	Data   json.RawMessage `json:"data"`
+	Models json.RawMessage `json:"models"`
 }
 
 // 别名优先级：first usable wins，全部支持点分路径取嵌套字段。
@@ -153,10 +153,24 @@ func parseModelListing(body []byte, status int, modelType string) ([]DiscoveredM
 		}
 		item.ContextWindow = listingPositiveInt(row, contextWindowAliases)
 		item.MaxOutputTokens = listingPositiveInt(row, maxOutputAliases)
-		for _, modality := range firstStringArray(row, inputModalityAliases) {
-			if strings.EqualFold(strings.TrimSpace(modality), "image") {
-				item.SupportsImage = true
+		for _, modalities := range listingArrays(row, inputModalityAliases) {
+			usable := true
+			for _, modality := range modalities {
+				if !strings.EqualFold(strings.TrimSpace(modality), "text") &&
+					!strings.EqualFold(strings.TrimSpace(modality), "image") {
+					usable = false
+					break
+				}
 			}
+			if !usable {
+				continue
+			}
+			for _, modality := range modalities {
+				if strings.EqualFold(strings.TrimSpace(modality), "image") {
+					item.SupportsImage = true
+				}
+			}
+			break
 		}
 		if levels := normalizedEffortLevels(row); len(levels) > 0 {
 			item.EffortLevels = levels
@@ -167,25 +181,44 @@ func parseModelListing(body []byte, status int, modelType string) ([]DiscoveredM
 }
 
 // listingRows 按 data[] > models{} > models[] 的优先级取出原始行，
-// 同时返回每行预设的 id 与是否为 Gemini 形状。
+// 同时返回每行预设的 id 与是否为 Gemini 形状。data[] 里的非对象行逐个跳过，
+// 不让单行脏数据毁掉整次拉取。
 func listingRows(env listingEnvelope) ([]map[string]json.RawMessage, []string, bool) {
-	if env.Data != nil {
-		return env.Data, make([]string, len(env.Data)), false
+	data := bytes.TrimSpace(env.Data)
+	if len(data) > 0 && data[0] == '[' {
+		var elements []json.RawMessage
+		if json.Unmarshal(data, &elements) == nil {
+			rows := make([]map[string]json.RawMessage, 0, len(elements))
+			for _, element := range elements {
+				var row map[string]json.RawMessage
+				if json.Unmarshal(element, &row) != nil || row == nil {
+					continue
+				}
+				rows = append(rows, row)
+			}
+			return rows, make([]string, len(rows)), false
+		}
 	}
 	raw := bytes.TrimSpace(env.Models)
 	if len(raw) == 0 || raw[0] == 'n' {
 		return nil, nil, false
 	}
 	if raw[0] == '[' {
-		var rows []map[string]json.RawMessage
-		if json.Unmarshal(raw, &rows) != nil {
-			return nil, nil, false
+		var elements []json.RawMessage
+		if json.Unmarshal(raw, &elements) == nil {
+			rows := make([]map[string]json.RawMessage, 0, len(elements))
+			keys := make([]string, 0, len(elements))
+			for _, element := range elements {
+				var row map[string]json.RawMessage
+				if json.Unmarshal(element, &row) != nil || row == nil {
+					continue
+				}
+				rows = append(rows, row)
+				keys = append(keys, firstString(row, "name", "id"))
+			}
+			return rows, keys, true
 		}
-		keys := make([]string, len(rows))
-		for i, row := range rows {
-			keys[i] = firstString(row, "name", "id")
-		}
-		return rows, keys, true
+		return nil, nil, false
 	}
 	var objects map[string]json.RawMessage
 	if json.Unmarshal(raw, &objects) != nil {
@@ -198,16 +231,13 @@ func listingRows(env listingEnvelope) ([]map[string]json.RawMessage, []string, b
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
-		value := objects[key]
 		var row map[string]json.RawMessage
-		if json.Unmarshal(value, &row) != nil {
+		if json.Unmarshal(objects[key], &row) != nil {
 			row = nil
 		}
 		rows = append(rows, row)
 	}
-	ids := make([]string, len(keys))
-	copy(ids, keys)
-	return rows, ids, false
+	return rows, keys, false
 }
 
 // rawAt 按点分路径取嵌套字段；路径不存在或中途不是对象时返回 nil。
@@ -255,30 +285,34 @@ func listingPositiveInt(row map[string]json.RawMessage, paths []string) int {
 	return 0
 }
 
-// firstStringArray 返回第一个能解析成字符串数组的别名。
-func firstStringArray(row map[string]json.RawMessage, paths []string) []string {
+// listingArrays 按别名优先级返回所有可用的非空字符串数组；
+// null、空数组、类型不符的别名视为缺失，继续看下一个别名。
+func listingArrays(row map[string]json.RawMessage, paths []string) [][]string {
+	out := make([][]string, 0, len(paths))
 	for _, path := range paths {
 		var values []string
-		if raw := rawAt(row, path); raw != nil && json.Unmarshal(raw, &values) == nil {
-			return values
+		if raw := rawAt(row, path); raw != nil && json.Unmarshal(raw, &values) == nil && len(values) > 0 {
+			out = append(out, values)
+		}
+	}
+	return out
+}
+
+// normalizedEffortLevels 逐个别名过滤掉阶梯外的等级，取第一组有效值并按既有升序归一。
+func normalizedEffortLevels(row map[string]json.RawMessage) []string {
+	for _, values := range listingArrays(row, effortAliases) {
+		valid := []string{}
+		for _, level := range values {
+			level = strings.ToLower(strings.TrimSpace(level))
+			if level != "" && model.ValidateEffortLevels([]string{level}) == "" {
+				valid = append(valid, level)
+			}
+		}
+		if len(valid) > 0 {
+			return model.SplitEffortLevels(model.JoinEffortLevels(valid))
 		}
 	}
 	return nil
-}
-
-// normalizedEffortLevels 过滤掉阶梯外的等级，再按既有升序归一。
-func normalizedEffortLevels(row map[string]json.RawMessage) []string {
-	valid := []string{}
-	for _, level := range firstStringArray(row, effortAliases) {
-		level = strings.ToLower(strings.TrimSpace(level))
-		if level != "" && model.ValidateEffortLevels([]string{level}) == "" {
-			valid = append(valid, level)
-		}
-	}
-	if len(valid) == 0 {
-		return nil
-	}
-	return model.SplitEffortLevels(model.JoinEffortLevels(valid))
 }
 
 // probeReplyLimit 是回传给管理面的探测回复长度上限（推理模型可能返回长文本）。

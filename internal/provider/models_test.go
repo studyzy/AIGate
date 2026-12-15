@@ -173,3 +173,83 @@ func TestListModels_MalformedCapabilityValues(t *testing.T) {
 		t.Fatalf("models = %+v, want %+v", got, want)
 	}
 }
+
+// TestListModels_AliasFallbackForDirtyArrays 覆盖 null / 空 / 全非法的数组别名不挡住低优先级别名。
+func TestListModels_AliasFallbackForDirtyArrays(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want provider.DiscoveredModel
+	}{
+		{
+			name: "input_modalities 为 null",
+			body: `{"data":[{"id":"m","input_modalities":null,"input":["text","image"]}]}`,
+			want: provider.DiscoveredModel{ID: "m", SupportsImage: true},
+		},
+		{
+			name: "input_modalities 为空数组",
+			body: `{"data":[{"id":"m","input_modalities":[],"input":["text","image"]}]}`,
+			want: provider.DiscoveredModel{ID: "m", SupportsImage: true},
+		},
+		{
+			name: "effort.supported_levels 为 null",
+			body: `{"data":[{"id":"m","effort":{"supported_levels":null},"supported_reasoning_levels":["low","high"]}]}`,
+			want: provider.DiscoveredModel{ID: "m", EffortLevels: []string{"low", "high"}},
+		},
+		{
+			name: "effort.supported_levels 全是非法等级",
+			body: `{"data":[{"id":"m","effort":{"supported_levels":["bogus"]},"effort_levels":["low","high"]}]}`,
+			want: provider.DiscoveredModel{ID: "m", EffortLevels: []string{"low", "high"}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			base := newListingServer(t, tc.body)
+			got, err := provider.ListModels(context.Background(), protocol.TypeOpenAICompletions, "sk", base+"/v1")
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+			want := []provider.DiscoveredModel{tc.want}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("models = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+// TestListModels_DirtyDataRows 覆盖 data[] 里的非对象行与 data 不是数组的情形。
+func TestListModels_DirtyDataRows(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want []provider.DiscoveredModel
+	}{
+		{
+			name: "data[] 混入标量行",
+			body: `{"data":[{"id":"good"},123,{"id":"also-good"}]}`,
+			want: []provider.DiscoveredModel{{ID: "good"}, {ID: "also-good"}},
+		},
+		{
+			name: "data[] 混入 null 行",
+			body: `{"data":[{"id":"good"},null,{"id":"also-good"}]}`,
+			want: []provider.DiscoveredModel{{ID: "good"}, {ID: "also-good"}},
+		},
+		{
+			name: "data 不是数组时回退 models 映射",
+			body: `{"data":{"id":"ignored"},"models":{"gpt-map":{}}}`,
+			want: []provider.DiscoveredModel{{ID: "gpt-map"}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			base := newListingServer(t, tc.body)
+			got, err := provider.ListModels(context.Background(), protocol.TypeOpenAICompletions, "sk", base+"/v1")
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("models = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
