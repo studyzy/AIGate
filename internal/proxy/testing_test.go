@@ -261,6 +261,41 @@ func fallback(aiModelID uint, order int) model.APIKeyModel {
 	return model.APIKeyModel{AIModelID: aiModelID, Role: model.ModelRoleFallback, SortOrder: order}
 }
 
+// mustAddCandidateService 入库一个下游名，并把给定上游按顺序加成 global 关联边
+// （priority = 下标，越小越先）。不绑定密钥：绑定由调用方经 mustBindServiceModels 完成，
+// 因为一个密钥可以同时绑定多个下游名。
+func mustAddCandidateService(t *testing.T, store *model.Store, name string, models ...*model.AIModel) *model.ServiceModel {
+	t.Helper()
+	svc := mustCreateServiceModel(t, store, name)
+	for i, m := range models {
+		mustAddTarget(t, store, svc.ID, m.ID, i)
+	}
+	return svc
+}
+
+// seedCandidateChain 为下游名 name 建一条「按给定顺序」的候选链并绑定到密钥，
+// 是候选集内 fallback 用例的夹具：候选集只来自关联边，不再依赖旧 api_key_models 绑定顺序。
+func seedCandidateChain(t *testing.T, store *model.Store, key *model.APIKey, name string, models ...*model.AIModel) {
+	t.Helper()
+	svc := mustAddCandidateService(t, store, name, models...)
+	mustBindServiceModels(t, store, key.ID, svc.ID)
+}
+
+// mustBindServiceModelNames 只把指定下游名（名字由上游 model_id 派生）绑定到密钥，
+// 用于构造「旧绑定池比本次候选集更宽」的场景。
+func mustBindServiceModelNames(t *testing.T, store *model.Store, keyID uint, names ...string) {
+	t.Helper()
+	ids := make([]uint, 0, len(names))
+	for _, name := range names {
+		svc, err := store.GetServiceModelByNameKey(ctx(), model.NormalizeServiceModelName(name))
+		if err != nil {
+			t.Fatalf("get service model for %q: %v", name, err)
+		}
+		ids = append(ids, svc.ID)
+	}
+	mustBindServiceModels(t, store, keyID, ids...)
+}
+
 // ---------------------------------------------------------------------------
 // mock 上游
 // ---------------------------------------------------------------------------

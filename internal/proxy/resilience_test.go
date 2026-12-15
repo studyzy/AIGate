@@ -214,7 +214,8 @@ func TestResilience_L3_FallsBackToBackupModel(t *testing.T) {
 	pm := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-a", upA.URL()),
 		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn})))
 	bm := mustCreateAIModel(t, e.store, newAIModel("mock-b", upB.URL()))
-	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(pm.ID, 0), fallback(bm.ID, 1))
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+	seedCandidateChain(t, e.store, key, "mock-a", pm, bm)
 
 	resp := e.postChat(t, token, reqWithModel("mock-a"), nil)
 	assertStatus(t, resp, http.StatusOK)
@@ -243,7 +244,8 @@ func TestResilience_L3_NeverFallsBackOnClientError(t *testing.T) {
 	pm := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-a", upA.URL()),
 		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn})))
 	bm := mustCreateAIModel(t, e.store, newAIModel("mock-b", upB.URL()))
-	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(pm.ID, 0), fallback(bm.ID, 1))
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+	seedCandidateChain(t, e.store, key, "mock-a", pm, bm)
 
 	resp := e.postChat(t, token, reqWithModel("mock-a"), nil)
 	assertStatus(t, resp, http.StatusBadRequest)
@@ -268,7 +270,8 @@ func TestResilience_L3_RespectsContextWindow(t *testing.T) {
 	backupModel := newAIModel("mock-b", upB.URL())
 	backupModel.ContextWindow = 8 // 远小于本次输入估算，必然放不下
 	bm := mustCreateAIModel(t, e.store, backupModel)
-	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(pm.ID, 0), fallback(bm.ID, 1))
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+	seedCandidateChain(t, e.store, key, "mock-a", pm, bm)
 
 	// 输入足够长，保证估算 token 数远超 8。
 	long := strings.Repeat("hello world ", 400)
@@ -293,7 +296,8 @@ func TestResilience_L3_DisabledByDefault(t *testing.T) {
 		failThenSucceed(0, 0))
 	pm := mustCreateAIModel(t, e.store, newAIModel("mock-a", upA.URL()))
 	bm := mustCreateAIModel(t, e.store, newAIModel("mock-b", upB.URL()))
-	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(pm.ID, 0), fallback(bm.ID, 1))
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+	seedCandidateChain(t, e.store, key, "mock-a", pm, bm)
 
 	resp := e.postChat(t, token, reqWithModel("mock-a"), nil)
 	assertStatus(t, resp, http.StatusServiceUnavailable)
@@ -324,7 +328,8 @@ func TestResilience_L3_StreamFallsBackBeforeFirstByte(t *testing.T) {
 	pm := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-a", upA.URL()),
 		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn})))
 	bm := mustCreateAIModel(t, e.store, newAIModel("mock-b", upB.URL()))
-	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(pm.ID, 0), fallback(bm.ID, 1))
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+	seedCandidateChain(t, e.store, key, "mock-a", pm, bm)
 
 	body := `{"model":"mock-a","stream":true,"messages":[{"role":"user","content":"hi"}]}`
 	resp := e.postChat(t, token, body, nil)
@@ -361,7 +366,8 @@ func TestResilience_L3_StreamNeverFallsBackAfterFirstByte(t *testing.T) {
 	pm := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-a", upA.URL()),
 		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn})))
 	bm := mustCreateAIModel(t, e.store, newAIModel("mock-b", upB.URL()))
-	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(pm.ID, 0), fallback(bm.ID, 1))
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+	seedCandidateChain(t, e.store, key, "mock-a", pm, bm)
 
 	body := `{"model":"mock-a","stream":true,"messages":[{"role":"user","content":"hi"}]}`
 	resp := e.postChat(t, token, body, nil)
@@ -390,7 +396,8 @@ func TestResilience_L3_ChainExhausted(t *testing.T) {
 	pm := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-a", upA.URL()),
 		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn})))
 	bm := mustCreateAIModel(t, e.store, newAIModel("mock-b", upB.URL()))
-	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(pm.ID, 0), fallback(bm.ID, 1))
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+	seedCandidateChain(t, e.store, key, "mock-a", pm, bm)
 
 	resp := e.postChat(t, token, reqWithModel("mock-a"), nil)
 	assertStatus(t, resp, http.StatusBadGateway)
@@ -416,7 +423,8 @@ func TestResilience_L3_FallbackSkipsDecisionModels(t *testing.T) {
 	decision := newAIModel("mock-decision", upB.URL())
 	decision.ModelType = model.ModelTypeDecisions
 	dm := mustCreateAIModel(t, e.store, decision)
-	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(pm.ID, 0), fallback(dm.ID, 1))
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+	seedCandidateChain(t, e.store, key, "mock-a", pm, dm)
 
 	resp := e.postChat(t, token, reqWithModel("mock-a"), nil)
 	assertStatus(t, resp, http.StatusServiceUnavailable)
@@ -446,7 +454,8 @@ func TestResilience_L2_BreakerSkipsOpenModel(t *testing.T) {
 			BreakerThreshold: 2,
 		})))
 	bm := mustCreateAIModel(t, e.store, newAIModel("mock-b", upB.URL()))
-	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(pm.ID, 0), fallback(bm.ID, 1))
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+	seedCandidateChain(t, e.store, key, "mock-a", pm, bm)
 
 	// 第一次：primary 失败一次 → 切 backup 成功（熔断计数 1）。
 	resp := e.postChat(t, token, reqWithModel("mock-a"), nil)
@@ -490,7 +499,8 @@ func TestResilience_L2_BreakerSkippedModelReportsFallbackOnEveryIngress(t *testi
 	pm := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-a", upA.URL()),
 		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn, BreakerThreshold: 1})))
 	bm := mustCreateAIModel(t, e.store, newAIModel("mock-b", upB.URL()))
-	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(pm.ID, 0), fallback(bm.ID, 1))
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+	seedCandidateChain(t, e.store, key, "mock-a", pm, bm)
 
 	// 第一次：主模型失败一次即打开熔断（阈值 1），随后切到兜底模型成功。
 	resp := e.postChat(t, token, reqWithModel("mock-a"), nil)
@@ -594,7 +604,8 @@ func TestResilience_FallbackHeaderOnStreamingChat(t *testing.T) {
 	pm := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-a", upA.URL()),
 		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn})))
 	bm := mustCreateAIModel(t, e.store, newAIModel("mock-b", upB.URL()))
-	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(pm.ID, 0), fallback(bm.ID, 1))
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+	seedCandidateChain(t, e.store, key, "mock-a", pm, bm)
 
 	body := `{"model":"mock-a","stream":true,"messages":[{"role":"user","content":"hi"}]}`
 	resp := e.postChat(t, token, body, nil)
@@ -617,7 +628,8 @@ func TestResilience_FallbackHeaderOnResponsesIngress(t *testing.T) {
 	pm := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-a", upA.URL()),
 		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn})))
 	bm := mustCreateAIModel(t, e.store, newAIModel("mock-b", upB.URL()))
-	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(pm.ID, 0), fallback(bm.ID, 1))
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+	seedCandidateChain(t, e.store, key, "mock-a", pm, bm)
 
 	resp := e.postResponses(t, token, `{"model":"mock-a","input":"hi"}`)
 	assertStatus(t, resp, http.StatusOK)
@@ -642,7 +654,8 @@ func TestResilience_FallbackHeaderOnAnthropicIngress(t *testing.T) {
 	pm := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-a", upA.URL()),
 		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn})))
 	bm := mustCreateAIModel(t, e.store, newAIModel("mock-b", upB.URL()))
-	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(pm.ID, 0), fallback(bm.ID, 1))
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+	seedCandidateChain(t, e.store, key, "mock-a", pm, bm)
 
 	resp := e.postMessagesBearer(t, token, anthropicReq("mock-a", 64))
 	assertStatus(t, resp, http.StatusOK)
@@ -653,4 +666,282 @@ func TestResilience_FallbackHeaderOnAnthropicIngress(t *testing.T) {
 	if upB.CallsFor("mock-b") != 1 {
 		t.Fatalf("backup calls = %d, want 1", upB.CallsFor("mock-b"))
 	}
+}
+
+// ---------------------------------------------------------------------------
+// L3 候选集内 fallback：链的来源是本次解析出的 primary.Candidates
+// ---------------------------------------------------------------------------
+
+// newOrderRecorder 返回一个记录「上游收到的 model 名顺序」的 mock 上游。
+// 多个候选共用一个上游时靠 body.model 区分依次打到了谁，用于钉住尝试顺序。
+func newOrderRecorder(t *testing.T, status int) (*httptest.Server, func() []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		name, _ := body["model"].(string)
+		mu.Lock()
+		seen = append(seen, name)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = fmt.Fprint(w, `{"error":{"message":"upstream down"}}`)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), seen...)
+	}
+}
+
+// failAll 是恒定失败的 mock 上游处理器。
+func failAll(status int, message string) func(w http.ResponseWriter, r *http.Request, n int) {
+	return func(w http.ResponseWriter, _ *http.Request, _ int) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = fmt.Fprintf(w, `{"error":{"message":%q}}`, message)
+	}
+}
+
+// TestFallbackUsesCandidateSet 断言同一次请求内换模型只沿本次解析出的候选集走，
+// 不会漂到该密钥绑定的其它下游名。
+func TestFallbackUsesCandidateSet(t *testing.T) {
+	e, upA, upB := newResilienceEnv(t, failAll(http.StatusServiceUnavailable, "primary down"), failThenSucceed(0, 0))
+	pm := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-a", upA.URL()),
+		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn})))
+	bm := mustCreateAIModel(t, e.store, newAIModel("mock-b", upB.URL()))
+	// 诱饵：该密钥也绑定了另一个下游名 mock-decoy，它不是本次候选集里的边。
+	decoy := mustCreateAIModel(t, e.store, newAIModel("mock-decoy", upB.URL()))
+
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+	svc := mustAddCandidateService(t, e.store, "mock-a", pm, bm)
+	decoySvc := mustAddCandidateService(t, e.store, "mock-decoy", decoy)
+	mustBindServiceModels(t, e.store, key.ID, svc.ID, decoySvc.ID)
+
+	resp := e.postChat(t, token, reqWithModel("mock-a"), nil)
+	assertStatus(t, resp, http.StatusOK)
+	if got := resp.Header.Get("X-AIGate-Fallback-Model"); got != "mock-b" {
+		t.Fatalf("X-AIGate-Fallback-Model = %q, want mock-b (fallback must stay inside the resolved candidate set)", got)
+	}
+	// X-AIGate-Routed-Model 的语义是「本次实际选中的上游 model_id」：换了模型就必须跟着换。
+	if got := resp.Header.Get("X-AIGate-Routed-Model"); got != "mock-b" {
+		t.Fatalf("X-AIGate-Routed-Model = %q, want mock-b (the routed header follows the model actually used)", got)
+	}
+	_ = readBody(t, resp)
+	if upB.CallsFor("mock-b") != 1 {
+		t.Fatalf("backup calls = %d, want 1", upB.CallsFor("mock-b"))
+	}
+	if upB.CallsFor("mock-decoy") != 0 {
+		t.Fatalf("decoy calls = %d, want 0 (other bound downstream names are not fallback candidates)",
+			upB.CallsFor("mock-decoy"))
+	}
+}
+
+// TestFallbackExcludesSelectedPrimary 断言已选中的 provider_model_id 不会被当成兜底目标重试。
+//
+// 首候选的凭据不可用 → 解析链顺延到候选集里的第二个上游（选中它）；它失败后链上只剩它
+// 自己，因此它总共只被打一次。若排除逻辑按绑定顺序而不是 provider_model_id 判定，
+// 它会在同一次请求里被重试第二次。
+func TestFallbackExcludesSelectedPrimary(t *testing.T) {
+	e, upA, upB := newResilienceEnv(t, failThenSucceed(0, 0),
+		failAll(http.StatusServiceUnavailable, "selected down"))
+	broken := mustCreateAIModel(t, e.store, newAIModel("mock-broken", upA.URL()))
+	selected := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-selected", upB.URL()),
+		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn})))
+	if _, err := e.store.UpdateCredential(ctx(), broken.CredentialID, map[string]any{"enabled": false}); err != nil {
+		t.Fatalf("disable credential: %v", err)
+	}
+
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+	seedCandidateChain(t, e.store, key, "mock-a", broken, selected)
+
+	resp := e.postChat(t, token, reqWithModel("mock-a"), nil)
+	assertStatus(t, resp, http.StatusServiceUnavailable)
+	_ = readBody(t, resp)
+	if got := upB.CallsFor("mock-selected"); got != 1 {
+		t.Fatalf("selected model calls = %d, want 1 (the selected provider model must not be retried as a fallback)", got)
+	}
+	if got := upA.Calls(); got != 0 {
+		t.Fatalf("credential-disabled candidate calls = %d, want 0", got)
+	}
+}
+
+// TestFallbackSkipsUnresolvableCandidate 断言候选的凭据不可用（解析失败）时跳过该候选、
+// 继续沿链尝试，而不是中断整条链。
+func TestFallbackSkipsUnresolvableCandidate(t *testing.T) {
+	e, upA, upC := newResilienceEnv(t, failAll(http.StatusServiceUnavailable, "primary down"), failThenSucceed(0, 0))
+	pm := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-a", upA.URL()),
+		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn})))
+	broken := mustCreateAIModel(t, e.store, newAIModel("mock-broken", upC.URL()))
+	third := mustCreateAIModel(t, e.store, newAIModel("mock-c", upC.URL()))
+	if _, err := e.store.UpdateCredential(ctx(), broken.CredentialID, map[string]any{"enabled": false}); err != nil {
+		t.Fatalf("disable credential: %v", err)
+	}
+
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+	seedCandidateChain(t, e.store, key, "mock-a", pm, broken, third)
+
+	resp := e.postChat(t, token, reqWithModel("mock-a"), nil)
+	assertStatus(t, resp, http.StatusOK)
+	if got := resp.Header.Get("X-AIGate-Fallback-Model"); got != "mock-c" {
+		t.Fatalf("X-AIGate-Fallback-Model = %q, want mock-c (an unresolvable candidate must be skipped)", got)
+	}
+	_ = readBody(t, resp)
+	if upC.CallsFor("mock-c") != 1 {
+		t.Fatalf("third candidate calls = %d, want 1", upC.CallsFor("mock-c"))
+	}
+	if upC.CallsFor("mock-broken") != 0 {
+		t.Fatalf("unresolvable candidate calls = %d, want 0", upC.CallsFor("mock-broken"))
+	}
+}
+
+// TestFallbackStableOrder 断言链的顺序由 (priority, provider_model_id) 决定：
+// 与关联边写入顺序、边 ID 都无关。四个候选全部失败，靠上游收到的 model 顺序钉住尝试序列。
+func TestFallbackStableOrder(t *testing.T) {
+	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
+	// 共用同一个上游，靠 body.model 记录实际尝试顺序。
+	srv, order := newOrderRecorder(t, http.StatusServiceUnavailable)
+	pm := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-p", srv.URL),
+		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn})))
+	c1 := mustCreateAIModel(t, e.store, newAIModel("mock-c1", srv.URL))
+	c2 := mustCreateAIModel(t, e.store, newAIModel("mock-c2", srv.URL))
+	c3 := mustCreateAIModel(t, e.store, newAIModel("mock-c3", srv.URL))
+
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+	// 写入顺序与期望顺序刻意不同：mock-c1 最后，mock-c2 最先。
+	svc := mustAddCandidateService(t, e.store, "mock-p")
+	mustAddTarget(t, e.store, svc.ID, pm.ID, -1)
+	mustAddTarget(t, e.store, svc.ID, c1.ID, 2)
+	mustAddTarget(t, e.store, svc.ID, c2.ID, 0)
+	mustAddTarget(t, e.store, svc.ID, c3.ID, 1)
+	mustBindServiceModels(t, e.store, key.ID, svc.ID)
+
+	resp := e.postChat(t, token, reqWithModel("mock-p"), nil)
+	assertStatus(t, resp, http.StatusServiceUnavailable)
+	_ = readBody(t, resp)
+	got := order()
+	want := []string{"mock-p", "mock-c2", "mock-c3", "mock-c1"}
+	if len(got) != len(want) {
+		t.Fatalf("attempted models = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("attempted models = %v, want %v (order must be (priority, provider_model_id))", got, want)
+		}
+	}
+}
+
+// TestFallbackFiltersByContextWindow 断言兜底目标放不下同一份历史时被跳过：
+// 过滤用的是候选集自带的 ContextWindow（转换 Resolved 之前就要判定）。
+func TestFallbackFiltersByContextWindow(t *testing.T) {
+	e, upA, upB := newResilienceEnv(t, failAll(http.StatusServiceUnavailable, "primary down"),
+		failThenSucceed(0, 0))
+	pm := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-a", upA.URL()),
+		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn})))
+	small := newAIModel("mock-small", upB.URL())
+	small.ContextWindow = 8
+	bs := mustCreateAIModel(t, e.store, small)
+
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+	seedCandidateChain(t, e.store, key, "mock-a", pm, bs)
+
+	long := strings.Repeat("hello world ", 400)
+	body := `{"model":"mock-a","messages":[{"role":"user","content":"` + long + `"}]}`
+	resp := e.postChat(t, token, body, nil)
+	assertStatus(t, resp, http.StatusServiceUnavailable)
+	_ = readBody(t, resp)
+	if got := resp.Header.Get("X-AIGate-Fallback-Model"); got != "" {
+		t.Fatalf("X-AIGate-Fallback-Model = %q, want empty (a too-small window is never a fallback target)", got)
+	}
+	if upB.Calls() != 0 {
+		t.Fatalf("small-window candidate calls = %d, want 0", upB.Calls())
+	}
+}
+
+// TestFallbackSwitchBelongsToSelectedProviderModel 断言「换不换模型」的开关取自**本次选中的
+// provider model** 的 compat_options：首选上游凭据不可用被顺延后，开关必须是顺延后那个上游的。
+func TestFallbackSwitchBelongsToSelectedProviderModel(t *testing.T) {
+	e, upA, upB := newResilienceEnv(t, failThenSucceed(0, 0),
+		failAll(http.StatusServiceUnavailable, "selected down"))
+	upC := newCountingUpstream(t, failThenSucceed(0, 0))
+	// 首选：fallback 关闭 + 凭据不可用 → 被顺延，不参与本次转发。
+	first := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-first", upA.URL()),
+		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOff})))
+	if _, err := e.store.UpdateCredential(ctx(), first.CredentialID, map[string]any{"enabled": false}); err != nil {
+		t.Fatalf("disable credential: %v", err)
+	}
+	// 顺延后选中的上游：fallback 开启 → 它失败后应当继续换模型。
+	selected := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-selected", upB.URL()),
+		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn})))
+	third := mustCreateAIModel(t, e.store, newAIModel("mock-third", upC.URL()))
+
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+	seedCandidateChain(t, e.store, key, "mock-a", first, selected, third)
+
+	resp := e.postChat(t, token, reqWithModel("mock-a"), nil)
+	assertStatus(t, resp, http.StatusOK)
+	if got := resp.Header.Get("X-AIGate-Fallback-Model"); got != "mock-third" {
+		t.Fatalf("X-AIGate-Fallback-Model = %q, want mock-third (the switch belongs to the selected provider model)",
+			got)
+	}
+	_ = readBody(t, resp)
+	if upC.CallsFor("mock-third") != 1 {
+		t.Fatalf("third candidate calls = %d, want 1", upC.CallsFor("mock-third"))
+	}
+}
+
+// TestTwoBreakersStaySeparate 断言两套熔断器互不干扰：
+// modelBreakers 按 provider model 隔离转发尝试，routerBreakers 按下游模型隔离决策模型调用。
+func TestTwoBreakersStaySeparate(t *testing.T) {
+	t.Run("provider breaker open keeps decision calls", func(t *testing.T) {
+		// 决策模型固定选 bad-model：先失败一次打开它的 modelBreakers，再靠 fallback 落到 good-model。
+		a := newAutoEnv(t, respondConstantJSON(http.StatusOK,
+			`{"model":"decider","answers":[{"type":"choice","name":"auto","choice":"bad-model"}]}`))
+		decider := a.mustCreateDecisionModel(t, "decider")
+		badUp, _ := startUpstream(t, respondConstantJSON(http.StatusServiceUnavailable,
+			`{"error":{"message":"bad upstream down"}}`))
+		bad := mustCreateAIModel(t, a.store, withCompat(newAIModel("bad-model", badUp.URL),
+			compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn, BreakerThreshold: 1})))
+		good := a.mustCreateChatModel(t, "good-model")
+		svc := a.mustCreateService(t, "svc", decider.ID)
+		a.addTarget(t, svc, bad.ID, 0)
+		a.addTarget(t, svc, good.ID, 1)
+		_, token := a.bindKey(t, svc.ID)
+
+		for i := 0; i < 2; i++ {
+			resp := a.postChat(t, token, strings.Replace(multiTurnBody, "%s", "svc", 1), nil)
+			assertStatus(t, resp, http.StatusOK)
+			_ = readBody(t, resp)
+		}
+		// 第二次请求时 bad-model 的 modelBreakers 已打开，但决策调用（routerBreakers 维度）
+		// 不该被它影响：决策模型每次请求都被问过。
+		if got := a.decRec.Calls(); got != 2 {
+			t.Fatalf("decision calls = %d, want 2 (the provider breaker must not gate the decision model)", got)
+		}
+	})
+
+	t.Run("router breaker open keeps provider attempts", func(t *testing.T) {
+		a := newAutoEnv(t, respondConstantJSON(http.StatusServiceUnavailable,
+			`{"error":{"message":"decider down"}}`))
+		decider := a.mustCreateDecisionModel(t, "decider")
+		cheap := a.mustCreateChatModel(t, "cheap-model")
+		strong := a.mustCreateChatModel(t, "strong-model")
+		svc := a.mustCreateService(t, "svc", decider.ID)
+		a.addTarget(t, svc, cheap.ID, 0)
+		a.addTarget(t, svc, strong.ID, 1)
+		_, token := a.bindKey(t, svc.ID)
+
+		for i := 0; i < 2; i++ {
+			resp := a.postChat(t, token, strings.Replace(multiTurnBody, "%s", "svc", 1), nil)
+			assertStatus(t, resp, http.StatusOK)
+			_ = readBody(t, resp)
+		}
+		// 决策失败把 routerBreakers 打开后，转发照常发生（每次请求都打到候选上游）。
+		if got := a.rec.Calls(); got != 2 {
+			t.Fatalf("upstream calls = %d, want 2 (the decision breaker must not skip provider attempts)", got)
+		}
+	})
 }

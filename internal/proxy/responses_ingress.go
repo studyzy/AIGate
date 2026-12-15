@@ -346,7 +346,7 @@ func (h *Handler) forwardResponsesWithFallback(
 			httpx.WriteError(w, http.StatusBadGateway, msgUpstreamConnect)
 			return
 		}
-		tried[target.AIModelID] = true
+		tried[target.ProviderModelID] = true
 		// 每次上游尝试开始时计数：失败尝试通常不经过记账点，只能在这里计入。
 		callback.ObserveAttempt(ctx)
 		// 响应头必须在首字节之前写：流式路线开始写 SSE 之后就没有机会再改了。

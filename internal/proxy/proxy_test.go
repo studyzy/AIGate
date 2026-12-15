@@ -380,8 +380,11 @@ func TestChatCompletions_ModelNameReplacement(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
 	primaryModel := mustCreateAIModel(t, e.store, newAIModel("mock-gpt", e.upstream.URL))
 	aliasModel := mustCreateAIModel(t, e.store, newAIModel("vendor/model:free", e.upstream.URL))
-	_, token := mustCreateKey(t, e.store, e.user.ID, 0,
-		primary(primaryModel.ID, 0), fallback(aliasModel.ID, 1))
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+	// 两个下游名都绑定到同一密钥：解析链按请求里的名字选下游名。
+	plain := mustAddCandidateService(t, e.store, "mock-gpt", primaryModel)
+	alias := mustAddCandidateService(t, e.store, "vendor/model:free", aliasModel)
+	mustBindServiceModels(t, e.store, key.ID, plain.ID, alias.ID)
 
 	t.Run("case-insensitive match replaced by stored id", func(t *testing.T) {
 		resp := e.postChat(t, token, reqWithModel("MOCK-GPT"), nil)
@@ -583,8 +586,12 @@ func TestListModels(t *testing.T) {
 		t.Fatalf("disable ai model: %v", err)
 	}
 
-	_, token := mustCreateKey(t, e.store, e.user.ID, 0,
-		primary(mixedCase.ID, 0), fallback(dupLower.ID, 1), fallback(disabled.ID, 2))
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+	// 前两个上游同名（name_key 归一后一致），归入同一个下游名；
+	// 停用的上游单独一个下游名，用来钉住「上游停用 → 档内无可用候选 → 400」。
+	live := mustAddCandidateService(t, e.store, "Mock-GPT", mixedCase, dupLower)
+	dead := mustAddCandidateService(t, e.store, "mock-disabled", disabled)
+	mustBindServiceModels(t, e.store, key.ID, live.ID, dead.ID)
 
 	resp := e.getModels(t, token)
 	assertStatus(t, resp, http.StatusOK)

@@ -19,7 +19,7 @@ package proxy
 //
 //	L1 重试（同模型）  连接失败 / 429 / 5xx / 529 在首字节前重发（见 internal/provider/resilience.go）
 //	L2 熔断（快速失败） 按模型统计失败，连续失败即短路一段时间，避免把请求打进一个已经挂掉的上游
-//	L3 Fallback（换模型）L1 用尽后，按密钥绑定的 sort_order 切到下一个 role=fallback 的模型
+//	L3 Fallback（换模型）L1 用尽后，在本次解析出的候选集内按 (priority, provider_model_id) 切下一个上游
 //
 // 三条硬约束，违反其中任何一条都会把一次「可恢复的故障」变成「协议损坏」或「隐蔽的错误」：
 //
@@ -130,10 +130,10 @@ type modelBreaker struct {
 	openTill time.Time
 }
 
-// modelBreakers 是按模型 ID 索引的熔断表（由 Handler 持有，自带锁）。
+// modelBreakers 是按上游模型 ID（provider_model_id）索引的熔断表（由 Handler 持有，自带锁）。
 //
 // 与 routerBreakers 的区别：那个按 router 隔离、保护「决策模型调用」；
-// 这个按 ai_model 隔离、保护「用户请求的上游模型」，两者互不影响。
+// 这个按 provider model 隔离、保护「用户请求的上游模型」，两者互不影响。
 type modelBreakers struct {
 	mu     sync.Mutex
 	states map[uint]*modelBreaker
@@ -225,7 +225,7 @@ type fallbackCandidate struct {
 	reason string
 }
 
-// fallbackChain 是本次请求的候选序列：primary 在前，其余按绑定 sort_order。
+// fallbackChain 是本次请求的候选序列：primary 在前，其余按候选集的 (priority, provider_model_id)。
 type fallbackChain struct {
 	// targets 是按顺序尝试的模型（第一个是 primary）。
 	targets []*model.Resolved
@@ -239,11 +239,14 @@ type fallbackChain struct {
 //   - 决策协议模型（openai-decisions / systemone）不能作为 chat/messages 的上游；
 //   - context_window 已配置且小于本次输入估算的模型：同一份历史放不下。
 //
+// 窗口取的是候选自己声明的值：Resolved.ContextWindow 与 Candidate.ContextWindow 来自同一条
+// ai_models 行（MatchTargets 已 SELECT context_window），两处口径必然一致。
+//
 // primary 永远在链上（它已经通过了配额与解析），fallback 只在其后追加。
 func buildFallbackChain(primary *model.Resolved, fallbacks []*model.Resolved, inputTokens int) fallbackChain {
 	chain := fallbackChain{targets: []*model.Resolved{primary}}
 	for _, fb := range fallbacks {
-		if fb == nil || fb.AIModelID == primary.AIModelID {
+		if fb == nil || fb.ProviderModelID == primary.ProviderModelID {
 			continue
 		}
 		if provider.IsDecisionModelType(fb.ModelType) {
@@ -275,17 +278,33 @@ func breakerEnabled(resolved *model.Resolved) bool {
 	return resolved != nil && resolved.Compat.BreakerThreshold > 0
 }
 
-// resolveFallbacks 取该密钥的 fallback 候选（失败时返回 nil，绝不影响主流程）。
-func (h *Handler) resolveFallbacks(ctx context.Context, key *model.APIKey) []*model.Resolved {
-	if key == nil {
+// resolveFallbacks 把本次解析出的候选集转成兜底目标（失败时返回 nil，绝不影响主流程）。
+//
+// 只取 primary.Candidates —— 候选集由解析链按下游名与作用域产出，fallback 不再读密钥绑定池：
+//   - 排除已选中的 provider_model_id（它已经在链首，重试它只是一次无意义的重复请求）；
+//   - 逐个经 ResolveProviderModelByID 实时解析凭据，失败（如凭据被禁用）跳过并 Warn，
+//     不中断整条链——一个候选不可用不该让剩下的候选也失去机会；
+//   - 顺序沿用候选集的 (priority, provider_model_id)。
+func (h *Handler) resolveFallbacks(ctx context.Context, primary *model.Resolved) []*model.Resolved {
+	if primary == nil {
 		return nil
 	}
-	fallbacks, err := h.store.ResolveFallbacksForKey(ctx, key)
-	if err != nil {
-		slog.Warn("resolve fallback candidates failed", "error", err, "key_id", key.ID)
-		return nil
+	out := make([]*model.Resolved, 0, len(primary.Candidates))
+	for _, c := range primary.Candidates {
+		if c.ProviderModelID == primary.ProviderModelID {
+			continue
+		}
+		res, err := h.store.ResolveProviderModelByID(ctx, c.ProviderModelID)
+		if err != nil {
+			slog.Warn("resolve fallback candidate failed, skipping",
+				"error", err, "provider_model_id", c.ProviderModelID,
+				"model", c.ModelID, "service_model_id", primary.ServiceModelID)
+			continue
+		}
+		res.ServiceModelID = primary.ServiceModelID
+		out = append(out, res)
 	}
-	return fallbacks
+	return out
 }
 
 // --- 转发尝试结果 ---
@@ -310,12 +329,12 @@ func (o attemptOutcome) shouldFallback() bool {
 // 返回 nil 表示链已用尽：调用方应把最后一次失败原样回写给客户端。
 func (h *Handler) nextFallbackTarget(chain fallbackChain, tried map[uint]bool) *model.Resolved {
 	for _, target := range chain.targets {
-		if tried[target.AIModelID] {
+		if tried[target.ProviderModelID] {
 			continue
 		}
-		if !h.modelBreakers.Allow(target.AIModelID) {
+		if !h.modelBreakers.Allow(target.ProviderModelID) {
 			slog.Warn("skipping fallback target with open breaker",
-				"ai_model_id", target.AIModelID, "model", target.ModelID)
+				"provider_model_id", target.ProviderModelID, "model", target.ModelID)
 			continue
 		}
 		return target
@@ -330,15 +349,15 @@ func (h *Handler) observeAttempt(resolved *model.Resolved, outcome attemptOutcom
 	}
 	switch {
 	case outcome.failure != nil && outcome.failure.retryable:
-		if h.modelBreakers.RecordFailure(resolved.AIModelID,
+		if h.modelBreakers.RecordFailure(resolved.ProviderModelID,
 			resolved.Compat.BreakerThreshold, time.Duration(resolved.Compat.BreakerCooldownSeconds)*time.Second) {
 			slog.Warn("model circuit breaker opened",
-				"ai_model_id", resolved.AIModelID, "model", resolved.ModelID,
+				"provider_model_id", resolved.ProviderModelID, "model", resolved.ModelID,
 				"threshold", resolved.Compat.BreakerThreshold,
 				"cooldown_seconds", resolved.Compat.BreakerCooldownSeconds)
 		}
 	default:
-		h.modelBreakers.RecordSuccess(resolved.AIModelID)
+		h.modelBreakers.RecordSuccess(resolved.ProviderModelID)
 	}
 }
 
@@ -353,11 +372,15 @@ const fallbackHeader = "X-AIGate-Fallback-Model"
 // 判据是「这个目标是不是本次请求的主模型」，而不是循环次数：主模型熔断打开时它会被
 // nextFallbackTarget 跳过，此时第一次真正发出去的请求已经是兜底模型（attempt 仍为 0）。
 // 按 attempt 判会把这个最需要留痕的切换记成「没换过模型」，调用方与排障都看不到换过。
+//
+// 换模型生效时 X-AIGate-Routed-Model 也要改成最终目标：它的语义是「本次实际选中的
+// 上游 model_id」，停留在主模型上会让排障与计费核对都看到错的上游。
 func setFallbackHeader(w http.ResponseWriter, primary, target *model.Resolved) {
-	if primary == nil || target == nil || target.AIModelID == primary.AIModelID {
+	if primary == nil || target == nil || target.ProviderModelID == primary.ProviderModelID {
 		return
 	}
 	w.Header().Set(fallbackHeader, target.ModelID)
+	w.Header().Set(autoRoutedHeader, target.ModelID)
 }
 
 // isFallbackTarget 报告 target 是否本次请求的兜底模型（不是主模型）。
@@ -365,7 +388,7 @@ func setFallbackHeader(w http.ResponseWriter, primary, target *model.Resolved) {
 // 三条入口的「换模型」动作（写响应头、按目标重新收敛 body）都以它为判据，与 setFallbackHeader
 // 保持同一口径：主模型被熔断跳过时，第一次尝试也要按兜底模型处理。
 func isFallbackTarget(primary, target *model.Resolved) bool {
-	return primary != nil && target != nil && target.AIModelID != primary.AIModelID
+	return primary != nil && target != nil && target.ProviderModelID != primary.ProviderModelID
 }
 
 // upstreamStatusMessageForFallback 合成 fallback 全部用尽时的错误文案。

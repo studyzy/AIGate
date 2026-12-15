@@ -83,7 +83,8 @@ func newFallbackEnv(t *testing.T) (*httptest.Server, *fallbackEventSink, string)
 	bm := mustCreateAIModel(t, store, withCompat(newAIModel("mock-b", backupUp.URL),
 		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn})))
 	user := mustCreateUser(t, store, "tester")
-	_, token := mustCreateKey(t, store, user.ID, 0, primary(pm.ID, 0), fallback(bm.ID, 1))
+	key, token := mustCreateKey(t, store, user.ID, 0)
+	seedCandidateChain(t, store, key, "mock-a", pm, bm)
 	return server, sink, token
 }
 

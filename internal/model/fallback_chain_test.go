@@ -19,8 +19,12 @@ import (
 	"aigate/internal/model"
 )
 
-// 本文件覆盖 fallback 候选链的数据层口径（ResolveFallbacksForKey）：
+// 本文件覆盖**旧**密钥绑定池的取数口径（ResolveFallbacksForKey）：
 // 只取 role=fallback、只取已启用模型、跳过缺绑定密钥的 user_key_required 模型、按 sort_order 升序。
+//
+// 数据面的 fallback 链已改为取本次解析出的候选集（`Resolved.Candidates`，由 `MatchTargets`
+// 按 (priority, provider_model_id) 产出），不再经过本函数；旧的 api_key_models 绑定池与
+// 本文件所述口径随 Task 12 一并删除。在此之前保留这些用例，钉住过渡期仍可调用的旧入口。
 
 // TestResolveFallbacksForKey_OrderAndRoles 断言候选只含 fallback 角色、按 sort_order 升序。
 func TestResolveFallbacksForKey_OrderAndRoles(t *testing.T) {
