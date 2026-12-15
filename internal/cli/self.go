@@ -51,21 +51,21 @@ func selfUsageLeaves() map[string]selfLeaf {
 				Plane:  client.PlaneUser,
 				Method: http.MethodGet,
 				Path:   "/api/user/usage/summary",
-			}, "group-by", "start", "end", "user-id", "group-id", "api-key-id", "ai-model-id")
+			}, "group-by", "start", "end", "user-id", "group-id", "api-key-id", "provider-model-id", "service-model-id")
 		},
 		"logs": func(ctx *Context, argv []string) int {
 			return execRequest(ctx, argv, client.Request{
 				Plane:  client.PlaneUser,
 				Method: http.MethodGet,
 				Path:   "/api/user/usage/logs",
-			}, "start", "end", "user-id", "group-id", "api-key-id", "ai-model-id", "page", "page-size")
+			}, "start", "end", "user-id", "group-id", "api-key-id", "provider-model-id", "service-model-id", "page", "page-size")
 		},
 		"by-model": func(ctx *Context, argv []string) int {
 			return execRequest(ctx, argv, client.Request{
 				Plane:  client.PlaneUser,
 				Method: http.MethodGet,
 				Path:   "/api/user/usage/by-model",
-			}, "start", "end", "user-id", "group-id", "api-key-id", "ai-model-id")
+			}, "start", "end", "user-id", "group-id", "api-key-id", "provider-model-id", "service-model-id")
 		},
 	}
 }
@@ -73,7 +73,7 @@ func selfUsageLeaves() map[string]selfLeaf {
 // selfKeysLeaves 返回 self keys 子组的 7 条动作。带 id 的动作经 execIDRequest
 // 校验 --id 后把 ctx.ID 格式化进路径；create/update 以 ctx.Data 为请求体；
 // 7 条均接受 --user-id，其中 usage 只额外接受 --start/--end（不暴露
-// group-id / api-key-id / ai-model-id）。list/create 不带 id，走 execRequest。
+// group-id / api-key-id / provider-model-id / service-model-id）。list/create 不带 id，走 execRequest。
 func selfKeysLeaves() map[string]selfLeaf {
 	return map[string]selfLeaf{
 		"list": func(ctx *Context, argv []string) int {

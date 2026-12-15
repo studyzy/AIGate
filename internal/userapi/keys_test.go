@@ -479,3 +479,65 @@ func TestUserKeys_RequiresAuth(t *testing.T) {
 		}
 	}
 }
+
+// TestUserKeyBindingsUseServiceModelIDs 钉住密钥绑定的字段名与语义：绑定用
+// `service_model_id`（下游模型），响应按下游模型视图回显；字段名不同的绑定项不被
+// 识别，因此只带未声明字段的请求不会静默绑到别的模型上。
+func TestUserKeyBindingsUseServiceModelIDs(t *testing.T) {
+	srv, store := newTestServer(t)
+	_, adminToken := seedUser(t, store, "root", model.RoleAdmin, 0, true)
+	uid, userToken := seedUser(t, store, "u1", model.RoleUser, 0, true)
+	m1 := seedServiceModelViaAPI(t, srv, adminToken, "uk-m1")
+	seedAdminKeyForUser(t, srv, adminToken, uid, m1)
+
+	status, body := doRequest(t, srv, http.MethodPost, "/api/user/keys", userToken, map[string]any{
+		"name":     "svc-binding",
+		"bindings": []map[string]any{{"service_model_id": m1}},
+	})
+	assertStatus(t, status, http.StatusCreated, body)
+	created := mustDecode[userKeyResp](t, body)
+	if len(created.Bindings) != 1 || created.Bindings[0].ServiceModelID != m1 {
+		t.Fatalf("bindings should echo service_model_id: %+v", created.Bindings)
+	}
+	if created.Bindings[0].NameKey == "" {
+		t.Errorf("binding view should carry the downstream name_key: %+v", created.Bindings[0])
+	}
+
+	// 未声明的绑定字段不被识别：服务端看不到任何 service_model_id，绑定集合为空 → 400。
+	status, body = doRequest(t, srv, http.MethodPost, "/api/user/keys", userToken, map[string]any{
+		"name":     "unknown-field-binding",
+		"bindings": []map[string]any{{"model_id": m1}},
+	})
+	assertStatus(t, status, http.StatusBadRequest, body)
+}
+
+// TestUserModelScopeFromServiceModels 钉住「用户可绑定的模型集合 = 该用户名下所有
+// 已有密钥绑定的下游模型并集」：两把各自只绑一个下游模型的既有密钥，能让用户自建
+// 密钥同时绑定两者；集合外的下游模型仍被拒。
+func TestUserModelScopeFromServiceModels(t *testing.T) {
+	srv, store := newTestServer(t)
+	_, adminToken := seedUser(t, store, "root", model.RoleAdmin, 0, true)
+	uid, userToken := seedUser(t, store, "u1", model.RoleUser, 0, true)
+	m1 := seedServiceModelViaAPI(t, srv, adminToken, "uk-m1")
+	m2 := seedServiceModelViaAPI(t, srv, adminToken, "uk-m2")
+	m3 := seedServiceModelViaAPI(t, srv, adminToken, "uk-m3")
+	seedAdminKeyForUser(t, srv, adminToken, uid, m1)
+	seedAdminKeyForUser(t, srv, adminToken, uid, m2) // 并集 = {m1, m2}，没有任何一把同时绑两者
+
+	status, body := createSelfKey(t, srv, userToken, m1, m2)
+	assertStatus(t, status, http.StatusCreated, body)
+	got := mustDecode[userKeyResp](t, body)
+	if len(got.Bindings) != 2 {
+		t.Fatalf("self key should bind the union {m1,m2}, got %+v", got.Bindings)
+	}
+	seen := map[uint]bool{}
+	for _, b := range got.Bindings {
+		seen[b.ServiceModelID] = true
+	}
+	if !seen[m1] || !seen[m2] {
+		t.Fatalf("bindings = %+v, want m1=%d and m2=%d", got.Bindings, m1, m2)
+	}
+
+	status, body = createSelfKey(t, srv, userToken, m3)
+	assertStatus(t, status, http.StatusBadRequest, body)
+}

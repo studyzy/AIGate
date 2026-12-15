@@ -125,6 +125,14 @@ func TestSelfCommands(t *testing.T) {
 			wantQuery:  "start=2026-01-01&user_id=2",
 		},
 		{
+			// 用户面同样提供上游/下游两个模型维度过滤（取代退役的 ai_model_id）。
+			name:       "self usage by-model by service model",
+			args:       []string{"self", "usage", "by-model", "--service-model-id", "9", "--provider-model-id", "4"},
+			wantMethod: http.MethodGet,
+			wantPath:   "/api/user/usage/by-model",
+			wantQuery:  "provider_model_id=4&service_model_id=9",
+		},
+		{
 			name:       "self keys list",
 			args:       []string{"self", "keys", "list", "--user-id", "2"},
 			wantMethod: http.MethodGet,

@@ -49,8 +49,8 @@ func TestFlagParseErrorsExit2(t *testing.T) {
 		{name: "query 命令 flag 缺值", args: []string{"usage", "summary", "--start"}},
 		{name: "query 命令多余位置参数", args: []string{"usage", "summary", "stray"}},
 		{name: "query 命令拼写错误吞掉后续 flag", args: []string{"usage", "summary", "--group-by", "model", "--uers-id", "2", "--start", "2026-01-01"}},
-		{name: "无 query 命令未知 flag", args: []string{"models", "list", "--bogus-flag", "xyz"}},
-		{name: "无 query 命令多余位置参数", args: []string{"models", "list", "stray"}},
+		{name: "无 query 命令未知 flag", args: []string{"provider-models", "list", "--bogus-flag", "xyz"}},
+		{name: "无 query 命令多余位置参数", args: []string{"provider-models", "list", "stray"}},
 		{name: "无 query 命令 settings 多余位置参数", args: []string{"settings", "get", "stray"}},
 	}
 	for _, tc := range cases {
@@ -84,8 +84,8 @@ func TestMissingIDExits2(t *testing.T) {
 		name string
 		args []string
 	}{
-		{name: "models get 缺 id", args: []string{"models", "get"}},
-		{name: "models connectivity 缺 id", args: []string{"models", "connectivity"}},
+		{name: "provider-models get 缺 id", args: []string{"provider-models", "get"}},
+		{name: "provider-models connectivity 缺 id", args: []string{"provider-models", "connectivity"}},
 		{name: "keys delete 缺 id", args: []string{"keys", "delete"}},
 		{name: "keys rotate 缺 id", args: []string{"keys", "rotate"}},
 		{name: "credentials get 缺 id", args: []string{"credentials", "get"}},
@@ -95,8 +95,8 @@ func TestMissingIDExits2(t *testing.T) {
 		{name: "webhooks deliveries 缺 id", args: []string{"webhooks", "deliveries"}},
 		{name: "self keys get 缺 id", args: []string{"self", "keys", "get"}},
 		{name: "self keys usage 缺 id", args: []string{"self", "keys", "usage"}},
-		{name: "显式 --id 0", args: []string{"models", "get", "--id", "0"}},
-		{name: "显式 --id abc", args: []string{"models", "get", "--id", "abc"}},
+		{name: "显式 --id 0", args: []string{"provider-models", "get", "--id", "0"}},
+		{name: "显式 --id abc", args: []string{"provider-models", "get", "--id", "abc"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

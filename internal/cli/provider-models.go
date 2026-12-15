@@ -20,84 +20,89 @@ import (
 	"aigate/internal/client"
 )
 
-// routersCommands 返回 routers 资源的 7 条子命令，即模型路由规则（名称 + 策略 +
-// 策略私有 JSON 配置 + 作用域 + 优先级）。
+// providerModelsCommands 返回 provider-models 资源（上游模型部署，原 models）的全部
+// 子命令。路径与管理面契约逐字对应 `/admin/provider-models`；带 id 的命令经
+// execIDRequest 校验 --id 后把 ctx.ID 格式化进路径，create/update/discover 以
+// ctx.Data 作为请求体，其余命令不带请求体；全部经 execRequest 统一解析 flag、
+// 编排退出码与输出。
 //
-// 路径与 docs/openapi.yaml 逐字对应：list/strategies 无 --id；get/update/delete/
-// preview 的 --id 是**规则** id；create/update 以 ctx.Data 作为请求体（--data
-// 支持字面量、@文件与 - 标准输入）。create/update/preview 必须带请求体，其余
-// 命令拒绝 --data，避免"看起来生效其实没发"的误用。
-func routersCommands() map[string]Command {
+// discover 是本轮新增的第 7 条子命令：`POST /admin/provider-models/discover` 用
+// 临时明文或凭据向上游拉取可用模型 ID 清单，原先未被 aigatectl 暴露。
+func providerModelsCommands() map[string]Command {
 	return map[string]Command{
 		"list": {
-			Usage: "routers list",
+			Usage: "provider-models list",
 			Run: func(ctx *Context, argv []string) int {
 				return execRequest(ctx, argv, client.Request{
 					Plane:  client.PlaneAdmin,
 					Method: http.MethodGet,
-					Path:   "/admin/model-routers",
-				})
-			},
-		},
-		"strategies": {
-			Usage: "routers strategies",
-			Run: func(ctx *Context, argv []string) int {
-				return execRequest(ctx, argv, client.Request{
-					Plane:  client.PlaneAdmin,
-					Method: http.MethodGet,
-					Path:   "/admin/model-routers/strategies",
+					Path:   "/admin/provider-models",
+					Body:   nil,
 				})
 			},
 		},
 		"get": {
-			Usage: "routers get",
+			Usage: "provider-models get",
 			Run: func(ctx *Context, argv []string) int {
 				return execIDRequest(ctx, argv, client.Request{
 					Plane:  client.PlaneAdmin,
 					Method: http.MethodGet,
-					Path:   routerPath(ctx),
+					Path:   providerModelPath(ctx),
+					Body:   nil,
 				})
 			},
 		},
 		"create": {
-			Usage: "routers create",
+			Usage: "provider-models create",
 			Run: func(ctx *Context, argv []string) int {
 				return execRequest(ctx, argv, client.Request{
 					Plane:  client.PlaneAdmin,
 					Method: http.MethodPost,
-					Path:   "/admin/model-routers",
+					Path:   "/admin/provider-models",
 					Body:   ctx.Data,
 				})
 			},
 		},
 		"update": {
-			Usage: "routers update",
+			Usage: "provider-models update",
 			Run: func(ctx *Context, argv []string) int {
 				return execIDRequest(ctx, argv, client.Request{
 					Plane:  client.PlaneAdmin,
 					Method: http.MethodPut,
-					Path:   routerPath(ctx),
+					Path:   providerModelPath(ctx),
 					Body:   ctx.Data,
 				})
 			},
 		},
 		"delete": {
-			Usage: "routers delete",
+			Usage: "provider-models delete",
 			Run: func(ctx *Context, argv []string) int {
 				return execIDRequest(ctx, argv, client.Request{
 					Plane:  client.PlaneAdmin,
 					Method: http.MethodDelete,
-					Path:   routerPath(ctx),
+					Path:   providerModelPath(ctx),
+					Body:   nil,
 				})
 			},
 		},
-		"preview": {
-			Usage: "routers preview",
+		"connectivity": {
+			Usage: "provider-models connectivity",
 			Run: func(ctx *Context, argv []string) int {
 				return execIDRequest(ctx, argv, client.Request{
 					Plane:  client.PlaneAdmin,
 					Method: http.MethodPost,
-					Path:   routerPath(ctx) + "/preview",
+					Path:   providerModelPath(ctx) + "/connectivity",
+					Body:   nil,
+				})
+			},
+		},
+		"discover": {
+			Usage: "provider-models discover",
+			Run: func(ctx *Context, argv []string) int {
+				return execRequest(ctx, argv, client.Request{
+					Plane:  client.PlaneAdmin,
+					Method: http.MethodPost,
+					Path:   "/admin/provider-models/discover",
 					Body:   ctx.Data,
 				})
 			},
@@ -105,14 +110,14 @@ func routersCommands() map[string]Command {
 	}
 }
 
-// routerPath 拼出 /admin/model-routers/{id}，与 credentials 等既有命令同口径：
+// providerModelPath 拼出 /admin/provider-models/{id}，与其它带 id 命令同口径：
 // 在 execIDRequest 内 requireID 校验之前就会求值，未给 --id 时拼出 /0；
 // 但那条路径不会发出请求（requireID 失败即返回退出码 2），故无害。
-func routerPath(ctx *Context) string {
-	return "/admin/model-routers/" + strconv.FormatUint(ctx.ID, 10)
+func providerModelPath(ctx *Context) string {
+	return "/admin/provider-models/" + strconv.FormatUint(ctx.ID, 10)
 }
 
-// init 把 routers 命令表注册到全局注册表，供 cli.Run 分发。
+// init 把 provider-models 命令表注册到全局注册表，供 cli.Run 分发。
 func init() {
-	Register("routers", routersCommands())
+	Register("provider-models", providerModelsCommands())
 }

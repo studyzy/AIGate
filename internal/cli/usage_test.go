@@ -125,6 +125,19 @@ func TestQueryFlags(t *testing.T) {
 			wantQuery: "format=json",
 		},
 		{
+			// 重构后模型维度拆成上游/下游两个过滤参数，取代已退役的 ai_model_id。
+			name:      "usage logs by both model dimensions",
+			args:      []string{"usage", "logs", "--provider-model-id", "4", "--service-model-id", "9"},
+			wantPath:  "/admin/usage/logs",
+			wantQuery: "provider_model_id=4&service_model_id=9",
+		},
+		{
+			name:      "usage summary by service model",
+			args:      []string{"usage", "summary", "--service-model-id", "9"},
+			wantPath:  "/admin/usage/summary",
+			wantQuery: "service_model_id=9",
+		},
+		{
 			name:      "webhooks deliveries",
 			args:      []string{"webhooks", "deliveries", "--id", "9", "--page", "2"},
 			wantPath:  "/admin/webhooks/9/deliveries",
@@ -170,7 +183,7 @@ func TestQueryFlags(t *testing.T) {
 // TestUsageExportCSV 覆盖 usage export --format csv：200 + text/csv 文本流
 // 原样写 stdout（不被 JSON 解码），format=csv 精确进入 query。
 func TestUsageExportCSV(t *testing.T) {
-	csvBody := []byte("id,api_key_id,user_id,ai_model_id,total_tokens\n1,2,3,4,42\n")
+	csvBody := []byte("id,api_key_id,user_id,provider_model_id,service_model_id,total_tokens\n1,2,3,4,5,42\n")
 	srv, ch := newQueryRecordingServer(t, http.StatusOK, csvBody, "text/csv")
 	got := runCLI(t, "--url", srv.URL, "usage", "export", "--format", "csv")
 	if got.code != 0 {

@@ -111,7 +111,7 @@ func TestHealthCommand(t *testing.T) {
 	})
 
 	t.Run("无同名 action 的单 token 仍报 2", func(t *testing.T) {
-		got := runCLI(t, "models")
+		got := runCLI(t, "provider-models")
 		if got.code != 2 {
 			t.Fatalf("code = %d, 期望 2 (stdout=%q stderr=%q)", got.code, got.stdout, got.stderr)
 		}

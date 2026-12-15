@@ -32,7 +32,7 @@ func usageCommands() map[string]Command {
 					Plane:  client.PlaneAdmin,
 					Method: http.MethodGet,
 					Path:   "/admin/usage/summary",
-				}, "group-by", "start", "end", "user-id", "group-id", "api-key-id", "ai-model-id")
+				}, "group-by", "start", "end", "user-id", "group-id", "api-key-id", "provider-model-id", "service-model-id")
 			},
 		},
 		"logs": {
@@ -42,7 +42,7 @@ func usageCommands() map[string]Command {
 					Plane:  client.PlaneAdmin,
 					Method: http.MethodGet,
 					Path:   "/admin/usage/logs",
-				}, "start", "end", "user-id", "group-id", "api-key-id", "ai-model-id", "page", "page-size")
+				}, "start", "end", "user-id", "group-id", "api-key-id", "provider-model-id", "service-model-id", "page", "page-size")
 			},
 		},
 		"export": {
@@ -52,7 +52,7 @@ func usageCommands() map[string]Command {
 					Plane:  client.PlaneAdmin,
 					Method: http.MethodGet,
 					Path:   "/admin/usage/export",
-				}, "format", "start", "end", "user-id", "group-id", "api-key-id", "ai-model-id")
+				}, "format", "start", "end", "user-id", "group-id", "api-key-id", "provider-model-id", "service-model-id")
 			},
 		},
 	}
