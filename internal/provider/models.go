@@ -131,7 +131,7 @@ func parseModelListing(body []byte, status int, modelType string) ([]DiscoveredM
 		return nil, &ConnectivityError{Kind: ErrUpstreamClient, StatusCode: status, Snippet: snippetOf(string(body))}
 	}
 
-	rows, idKeys, gemini := listingRows(env)
+	rows, idKeys, gemini := listingRows(env, modelType)
 	out := make([]DiscoveredModel, 0, len(rows))
 	for i, row := range rows {
 		id := strings.TrimSpace(idKeys[i])
@@ -183,7 +183,11 @@ func parseModelListing(body []byte, status int, modelType string) ([]DiscoveredM
 // listingRows 按 data[] > models{} > models[] 的优先级取出原始行，
 // 同时返回每行预设的 id 与是否为 Gemini 形状。data[] 里的非对象行逐个跳过，
 // 不让单行脏数据毁掉整次拉取。
-func listingRows(env listingEnvelope) ([]map[string]json.RawMessage, []string, bool) {
+//
+// 只有 gemini-generate-content 才按 Gemini 口径解释 models[]（name 即 id、可能带 models/
+// 前缀）；其它协议误用 models[] 时按普通行处理，避免把展示名当成模型 id。
+func listingRows(env listingEnvelope, modelType string) ([]map[string]json.RawMessage, []string, bool) {
+	gemini := modelType == protocol.TypeGeminiGenerateContent
 	data := bytes.TrimSpace(env.Data)
 	if len(data) > 0 && data[0] == '[' {
 		var elements []json.RawMessage
@@ -196,7 +200,7 @@ func listingRows(env listingEnvelope) ([]map[string]json.RawMessage, []string, b
 				}
 				rows = append(rows, row)
 			}
-			return rows, make([]string, len(rows)), false
+			return rows, make([]string, len(rows)), gemini
 		}
 	}
 	raw := bytes.TrimSpace(env.Models)
@@ -214,9 +218,13 @@ func listingRows(env listingEnvelope) ([]map[string]json.RawMessage, []string, b
 					continue
 				}
 				rows = append(rows, row)
-				keys = append(keys, firstString(row, "name", "id"))
+				if gemini {
+					keys = append(keys, firstString(row, "name", "id"))
+				} else {
+					keys = append(keys, "")
+				}
 			}
-			return rows, keys, true
+			return rows, keys, gemini
 		}
 		return nil, nil, false
 	}

@@ -14,6 +14,7 @@
 package admin_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -209,5 +210,35 @@ func TestDiscoverModels_ModelInfoOmittedForOldShape(t *testing.T) {
 	}
 	if len(got.ModelInfo) != 1 || len(got.ModelInfo[0]) != 1 || got.ModelInfo[0]["id"] != "gpt-a" {
 		t.Fatalf("model_info = %+v, want only id", got.ModelInfo)
+	}
+}
+
+// TestDiscoverModels_EmptyUpstream 覆盖上游返回空列表时成功响应仍带 models 与 model_info 空数组。
+func TestDiscoverModels_EmptyUpstream(t *testing.T) {
+	allowPrivateUpstreamsForTest(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"data":[]}`))
+	}))
+	t.Cleanup(upstream.Close)
+
+	srv, _, adminToken := newAdminServer(t)
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/models/discover", adminToken, map[string]any{
+		"model_type": "openai-completions",
+		"url":        upstream.URL + "/v1",
+		"api_key":    "sk-inline",
+	})
+	assertStatus(t, status, http.StatusOK, body)
+	got := mustDecode[discoverResp](t, body)
+	if !got.OK || len(got.Models) != 0 || got.ModelInfo == nil || len(got.ModelInfo) != 0 {
+		t.Fatalf("unexpected result: %+v (model_info nil=%v)", got, got.ModelInfo == nil)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(body, &raw); err != nil {
+		t.Fatalf("decode raw body: %v", err)
+	}
+	for _, key := range []string{"models", "model_info"} {
+		if _, present := raw[key]; !present {
+			t.Fatalf("%s should be present as an empty array on success: %s", key, body)
+		}
 	}
 }

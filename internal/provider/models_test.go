@@ -253,3 +253,16 @@ func TestListModels_DirtyDataRows(t *testing.T) {
 		})
 	}
 }
+
+// TestListModels_ModelsArrayRequiresGemini 覆盖非 Gemini 协议误用 models[] 时不把展示名当 id。
+func TestListModels_ModelsArrayRequiresGemini(t *testing.T) {
+	base := newListingServer(t, `{"models":[{"id":"foo","name":"Foo Display"}]}`)
+	got, err := provider.ListModels(context.Background(), protocol.TypeOpenAICompletions, "sk", base+"/v1")
+	if err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	want := []provider.DiscoveredModel{{ID: "foo", Name: "Foo Display"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("models = %+v, want %+v", got, want)
+	}
+}

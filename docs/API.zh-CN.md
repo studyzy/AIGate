@@ -298,15 +298,15 @@ curl http://127.0.0.1:8080/v1/messages \
 | `data[].input` / `data[].input_modalities` | string[] | `supports_image` 为 true 时 `["text","image"]`，否则 `["text"]`。 |
 | `data[].output_modalities` | string[] | 恒为 `["text"]`。 |
 | `data[].mode` | string | 恒为 `"chat"`（网关只转发对话请求）。 |
-| `data[].effort.supported_levels` | string[] | `effort_levels` 去掉 `none`；未配置时省略。 |
-| `data[].supported_reasoning_levels` / `data[].reasoning.supported_efforts` | string[] | `effort_levels` 去掉 `minimal`（保留 `none` 作为关闭开关）；未配置时省略。 |
+| `data[].effort.supported_levels` | string[] | `effort_levels` 去掉 `none`；未配置、或只配了 `none`（过滤后无可下发档位）时省略。 |
+| `data[].supported_reasoning_levels` / `data[].reasoning.supported_efforts` | string[] | `effort_levels` 去掉 `minimal`（保留 `none` 作为关闭开关）；未配置或过滤后无档位时省略。 |
 
 只返回**启用**的绑定模型，按小写 `model_id` 去重。
 
 上述别名都是同一组能力真值的投影。由身份或网关行为即可推出的字段（`name`、`display_name`、
 `input`、`input_modalities`、`output_modalities`、`mode`）每行都发；能力派生字段
 （`context_length`、`max_input_tokens`、`effort`、`supported_reasoning_levels`、`reasoning`）
-在真值未配置时**省略**，不会下发 `null`/空数组/空对象。`context_window` 的语义是
+在真值未配置、或过滤后已无可下发档位时**省略**，不会下发 `null`/空数组/空对象。`context_window` 的语义是
 **输入与输出 token 合计**（[DeepSeek 官方定义](https://api-docs.deepseek.com/zh-cn/api/list-models.md)），
 `context_length` 与它同值。`auto` 伪模型仍只发四个骨架字段。网关没有默认档位的真值，
 因此不下发 `default_level` / `default_effort`。

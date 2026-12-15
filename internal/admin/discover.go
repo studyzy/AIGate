@@ -35,11 +35,13 @@ type discoverRequest struct {
 
 // discoverResponse 与连通性探测同口径：一律 200，成功/失败体现在 ok 字段。
 type discoverResponse struct {
-	OK        bool                       `json:"ok"`
-	Models    []string                   `json:"models,omitempty"`
-	ModelInfo []provider.DiscoveredModel `json:"model_info,omitempty"`
-	ErrorKind string                     `json:"error_kind,omitempty"`
-	Message   string                     `json:"message,omitempty"`
+	OK bool `json:"ok"`
+	// Models 与 ModelInfo 用指针：成功时恒存在（上游为空则下发空数组），失败时为 nil 被省略，
+	// 与文档「成功带两者、失败只带 ok/error_kind/message」一致。
+	Models    *[]string                   `json:"models,omitempty"`
+	ModelInfo *[]provider.DiscoveredModel `json:"model_info,omitempty"`
+	ErrorKind string                      `json:"error_kind,omitempty"`
+	Message   string                      `json:"message,omitempty"`
 }
 
 // handleDiscoverModels 实现 `POST /admin/models/discover`：列出上游可用模型 ID。
@@ -98,6 +100,6 @@ func handleDiscoverModels(store *model.Store) http.HandlerFunc {
 		if models == nil {
 			models = []provider.DiscoveredModel{}
 		}
-		httpx.WriteJSON(w, http.StatusOK, discoverResponse{OK: true, Models: ids, ModelInfo: models})
+		httpx.WriteJSON(w, http.StatusOK, discoverResponse{OK: true, Models: &ids, ModelInfo: &models})
 	}
 }

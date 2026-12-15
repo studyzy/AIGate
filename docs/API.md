@@ -287,8 +287,8 @@ List the models available to the presented key, in OpenAI list format.
 | `data[].input` / `data[].input_modalities` | string[] | `["text","image"]` when `supports_image`, otherwise `["text"]`. |
 | `data[].output_modalities` | string[] | Always `["text"]`. |
 | `data[].mode` | string | Always `"chat"`; the gateway only forwards conversation requests. |
-| `data[].effort.supported_levels` | string[] | `effort_levels` without `none`; omitted when unconfigured. |
-| `data[].supported_reasoning_levels` / `data[].reasoning.supported_efforts` | string[] | `effort_levels` without `minimal` (`none` stays as the off switch); omitted when unconfigured. |
+| `data[].effort.supported_levels` | string[] | `effort_levels` without `none`; omitted when unconfigured or when only `none` was configured (nothing left to advertise). |
+| `data[].supported_reasoning_levels` / `data[].reasoning.supported_efforts` | string[] | `effort_levels` without `minimal` (`none` stays as the off switch); omitted when unconfigured or when filtering leaves no level. |
 
 Only **enabled** bound models are returned, de-duplicated by lower-cased `model_id`.
 
@@ -296,8 +296,8 @@ The alias fields are projections of the same four capability declarations. Field
 identity or gateway behaviour (`name`, `display_name`, `input`, `input_modalities`,
 `output_modalities`, `mode`) are present on every row; capability-derived fields
 (`context_length`, `max_input_tokens`, `effort`, `supported_reasoning_levels`, `reasoning`) are
-**omitted** when their truth is unconfigured — they never appear as `null`, empty arrays or empty
-objects. `context_window` is the **input plus output** token capacity ([DeepSeek's definition](https://api-docs.deepseek.com/zh-cn/api/list-models.md)),
+**omitted** when their truth is unconfigured or when filtering leaves no value to advertise — they
+never appear as `null`, empty arrays or empty objects. `context_window` is the **input plus output** token capacity ([DeepSeek's definition](https://api-docs.deepseek.com/zh-cn/api/list-models.md)),
 and `context_length` is the same number. The `auto` pseudo-model keeps its minimal four-field
 shape. No `default_level` / `default_effort` is advertised because the gateway has no such truth.
 

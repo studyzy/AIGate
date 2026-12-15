@@ -859,6 +859,10 @@ function ProviderDrawer({ group, onClose }: { group: ProviderGroup | null; onClo
               {fetched.map((id) => {
                 const exists = takenIDs.has(id);
                 const meta = fetchedMeta.get(id);
+                // 上游只给了 id 时没有可展示的能力，不渲染占位摘要（避免每行都是「— · — · —」）。
+                const hasCapabilities =
+                  meta !== undefined &&
+                  Boolean(meta.name || meta.context_window || meta.max_output_tokens || meta.supports_image || meta.effort_levels?.length);
                 return (
                   <label key={id} className="flex items-center gap-2 text-sm">
                     <input
@@ -869,7 +873,7 @@ function ProviderDrawer({ group, onClose }: { group: ProviderGroup | null; onClo
                       onChange={() => toggle(id)}
                     />
                     <span className="font-mono text-xs">{id}</span>
-                    {meta ? (
+                    {meta && hasCapabilities ? (
                       <span className="truncate text-xs text-slate-500" data-testid={"fetch-meta-" + id}>
                         {meta.name ? meta.name + " · " : ""}
                         {t("provider.capabilitiesSummary", {

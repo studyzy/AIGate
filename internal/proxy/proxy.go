@@ -595,6 +595,10 @@ func (h *Handler) checkQuota(
 // context_window、max_output_tokens、supports_image、effort_levels。它们只供下游 Agent
 // 判断「这个模型能装多少、能不能收图、有哪些 effort 可选」，网关自身不据此做任何逻辑
 // 处理（未配置时分别下发 null / false / null，语义是「未声明」，区别于 0 / 空数组）。
+//
+// 随后并入 modelAliases 的别名超集（name/display_name/context_length/max_input_tokens/
+// input/input_modalities/output_modalities/mode/effort/supported_reasoning_levels/reasoning），
+// 供各家下游 Agent 读取；这些别名是同一份真值的投影，与上面四个字段不冲突。
 func modelEntry(id string, created int64, m model.BindingInfo) map[string]any {
 	entry := map[string]any{
 		"id":       id,
