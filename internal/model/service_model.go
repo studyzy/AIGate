@@ -17,6 +17,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -30,7 +33,8 @@ type ServiceModel struct {
 	NameKey     string `gorm:"size:191;not null;default:'';uniqueIndex:uk_service_models_name_key"`
 	DisplayName string `gorm:"size:191;not null;default:''"`
 	Description string `gorm:"size:512;not null;default:''"`
-	Enabled     bool   `gorm:"not null;default:true"`
+	// 不带 default 标签：显式 false 必须原样落库（GORM 会跳过带默认值的零值字段）。
+	Enabled bool `gorm:"not null"`
 	// RoutingStrategy 是策略名，RoutingStrategyArgs 是策略私有配置 JSON。
 	RoutingStrategy     string `gorm:"size:32;not null;default:''"`
 	RoutingStrategyArgs string `gorm:"type:text;not null"`
@@ -53,6 +57,63 @@ var ErrNameKeyTaken = errors.New("service model name already taken")
 // 与 name_key 的唯一性口径、数据面匹配口径完全一致。
 func NormalizeServiceModelName(name string) string {
 	return normalizeModelKey(name)
+}
+
+// copyUpdateFields 复制更新字段，避免把派生列写回调用方的 map。
+func copyUpdateFields(fields map[string]any) map[string]any {
+	out := make(map[string]any, len(fields)+1)
+	for k, v := range fields {
+		out[k] = v
+	}
+	return out
+}
+
+// fieldsString 读取更新字段里的字符串；非字符串明确报错，不静默丢弃。
+func fieldsString(v any, key string) (string, error) {
+	s, ok := v.(string)
+	if !ok {
+		return "", invalidInput("invalid %s: expected string, got %T", key, v)
+	}
+	return s, nil
+}
+
+// fieldsUint 读取更新字段里的非负整数，兼容 JSON 解码常见的 float64/int 与数字字符串；
+// 非法类型、负数、非整数与越界值明确报错。
+func fieldsUint(v any, key string) (uint, error) {
+	var n uint64
+	switch x := v.(type) {
+	case uint:
+		n = uint64(x)
+	case uint64:
+		n = x
+	case int:
+		if x < 0 {
+			return 0, invalidInput("%s must be >= 0", key)
+		}
+		n = uint64(x)
+	case int64:
+		if x < 0 {
+			return 0, invalidInput("%s must be >= 0", key)
+		}
+		n = uint64(x)
+	case float64:
+		if x < 0 || x != math.Trunc(x) || x >= float64(^uint64(0)) {
+			return 0, invalidInput("invalid %s: expected a non-negative integer, got %v", key, x)
+		}
+		n = uint64(x)
+	case string:
+		u, err := strconv.ParseUint(strings.TrimSpace(x), 10, strconv.IntSize)
+		if err != nil {
+			return 0, invalidInput("invalid %s %q", key, x)
+		}
+		return uint(u), nil
+	default:
+		return 0, invalidInput("invalid %s: expected unsigned integer, got %T", key, v)
+	}
+	if uint64(uint(n)) != n {
+		return 0, invalidInput("%s is out of range", key)
+	}
+	return uint(n), nil
 }
 
 // CreateServiceModel 创建下游模型并生成 name_key；归一化撞名返回 ErrNameKeyTaken。
@@ -118,20 +179,25 @@ func (s *Store) ListServiceModels(ctx context.Context) ([]ServiceModel, error) {
 
 // UpdateServiceModel 按字段更新下游模型；fields 含 name 时同步重算 name_key 并校验撞名。
 func (s *Store) UpdateServiceModel(ctx context.Context, id uint, fields map[string]any) (*ServiceModel, error) {
+	updates := copyUpdateFields(fields)
 	// name_key 是只读派生列，只允许随 name 一起重算。
-	delete(fields, "name_key")
-	if v, ok := fields["name"].(string); ok {
-		nameKey := NormalizeServiceModelName(v)
+	delete(updates, "name_key")
+	if v, ok := updates["name"]; ok {
+		name, err := fieldsString(v, "name")
+		if err != nil {
+			return nil, err
+		}
+		nameKey := NormalizeServiceModelName(name)
 		if nameKey == "" {
 			return nil, invalidInput("service model name is required")
 		}
 		if err := s.checkNameKeyUnique(ctx, id, nameKey); err != nil {
 			return nil, err
 		}
-		fields["name_key"] = nameKey
+		updates["name_key"] = nameKey
 	}
-	if len(fields) > 0 {
-		if err := s.db.WithContext(ctx).Model(&ServiceModel{}).Where("id = ?", id).Updates(fields).Error; err != nil {
+	if len(updates) > 0 {
+		if err := s.db.WithContext(ctx).Model(&ServiceModel{}).Where("id = ?", id).Updates(updates).Error; err != nil {
 			if IsDuplicated(err) {
 				return nil, ErrNameKeyTaken
 			}

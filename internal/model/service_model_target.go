@@ -25,15 +25,16 @@ import (
 // 四元组 (service_model_id, provider_model_id, scope, scope_id) 唯一；
 // 定序统一按 (priority, provider_model_id)，同一档内 provider_model_id 不重复。
 type ServiceModelTarget struct {
-	ID              uint      `gorm:"primaryKey"`
-	ServiceModelID  uint      `gorm:"not null;uniqueIndex:uk_service_model_targets;index:idx_service_model_targets_service_model_id"`
-	ProviderModelID uint      `gorm:"not null;uniqueIndex:uk_service_model_targets;index:idx_service_model_targets_provider_model_id"`
-	Scope           string    `gorm:"size:16;not null;default:'global';uniqueIndex:uk_service_model_targets"`
-	ScopeID         uint      `gorm:"not null;default:0;uniqueIndex:uk_service_model_targets;index:idx_service_model_targets_scope_id"`
-	Priority        int       `gorm:"not null;default:0"`
-	Enabled         bool      `gorm:"not null;default:true"`
-	CreatedAt       time.Time `gorm:"not null"`
-	UpdatedAt       time.Time `gorm:"not null"`
+	ID              uint   `gorm:"primaryKey"`
+	ServiceModelID  uint   `gorm:"not null;uniqueIndex:uk_service_model_targets;index:idx_service_model_targets_service_model_id"`
+	ProviderModelID uint   `gorm:"not null;uniqueIndex:uk_service_model_targets;index:idx_service_model_targets_provider_model_id"`
+	Scope           string `gorm:"size:16;not null;default:'global';uniqueIndex:uk_service_model_targets"`
+	ScopeID         uint   `gorm:"not null;default:0;uniqueIndex:uk_service_model_targets;index:idx_service_model_targets_scope_id"`
+	Priority        int    `gorm:"not null;default:0"`
+	// 不带 default 标签：显式 false 必须原样落库（GORM 会跳过带默认值的零值字段）。
+	Enabled   bool      `gorm:"not null"`
+	CreatedAt time.Time `gorm:"not null"`
+	UpdatedAt time.Time `gorm:"not null"`
 }
 
 // TableName 显式指定表名（与 sql/init.sql 一致）。
@@ -72,20 +73,29 @@ func (s *Store) UpdateServiceModelTarget(
 	if err != nil {
 		return nil, err
 	}
+	updates := copyUpdateFields(fields)
 	merged := *existing
-	if v, ok := fields["scope"].(string); ok {
-		merged.Scope = v
+	if v, ok := updates["scope"]; ok {
+		scope, err := fieldsString(v, "scope")
+		if err != nil {
+			return nil, err
+		}
+		merged.Scope, updates["scope"] = scope, scope
 	}
-	if v, ok := fields["scope_id"].(uint); ok {
-		merged.ScopeID = v
+	if v, ok := updates["scope_id"]; ok {
+		scopeID, err := fieldsUint(v, "scope_id")
+		if err != nil {
+			return nil, err
+		}
+		merged.ScopeID, updates["scope_id"] = scopeID, scopeID
 	}
 	scope, scopeID, err := NormalizeRouterScope(merged.Scope, merged.ScopeID)
 	if err != nil {
 		return nil, err
 	}
-	fields["scope"], fields["scope_id"] = scope, scopeID
-	if len(fields) > 0 {
-		if err := s.db.WithContext(ctx).Model(&ServiceModelTarget{}).Where("id = ?", id).Updates(fields).Error; err != nil {
+	updates["scope"], updates["scope_id"] = scope, scopeID
+	if len(updates) > 0 {
+		if err := s.db.WithContext(ctx).Model(&ServiceModelTarget{}).Where("id = ?", id).Updates(updates).Error; err != nil {
 			return nil, fmt.Errorf("update service model target: %w", err)
 		}
 	}
