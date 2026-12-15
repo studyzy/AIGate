@@ -106,6 +106,8 @@ type Candidate struct {
 // Resolved 是一次数据面请求解析出的目标模型。
 type Resolved struct {
 	AIModelID         uint
+	ProviderModelID   uint
+	ServiceModelID    uint
 	ModelID           string
 	ModelName         string
 	Provider          string
@@ -122,6 +124,9 @@ type Resolved struct {
 	MaxOutputTokens int
 	// Compat 模型级兼容选项（零值表示不做适配）。
 	Compat CompatOptions
+	// Candidates 是本次请求的候选集（按 (priority, provider_model_id) 排序），
+	// 由解析链装配后交给候选集内 fallback 链使用。
+	Candidates []Candidate
 }
 
 var (
@@ -132,6 +137,12 @@ var (
 	// ErrBindingKeyMissing 表示命中的绑定属于 user_key_required 模型，但绑定行未配置上游密钥
 	//（对齐上游平台 语义：不回退模型共享密钥，视为不可解析）。
 	ErrBindingKeyMissing = errors.New("binding has no user-provided key")
+	// ErrModelRequired 表示请求未指定下游模型名（不再有 primary 兜底）。
+	ErrModelRequired = errors.New("model is required")
+	// ErrUnknownModel 表示归一化后的下游名未命中，或该下游名已停用。
+	ErrUnknownModel = errors.New("unknown model")
+	// ErrModelNotAllowed 表示下游名存在，但未绑定到该密钥。
+	ErrModelNotAllowed = errors.New("model not allowed for this key")
 )
 
 // CreateAPIKey 创建密钥（调用方负责生成 token 哈希与前缀）。
@@ -374,15 +385,74 @@ func (s *Store) ResolvePrimaryForKey(ctx context.Context, key *APIKey) (*Resolve
 	return s.ResolveModelForKey(ctx, key, "")
 }
 
-// ResolveAIModelByID 按模型 ID 直接解析转发目标，不检查密钥绑定。
-//
-// 供 auto 路由调用站点级决策模型使用：决策模型属于网关配置，不要求绑定到每个用户密钥。
+// ResolveAIModelByID 是 ResolveProviderModelByID 的过渡别名（护栏内部直连仍按旧名调用）。
 func (s *Store) ResolveAIModelByID(ctx context.Context, id uint) (*Resolved, error) {
+	return s.ResolveProviderModelByID(ctx, id)
+}
+
+// ResolveProviderModelByID 按上游模型 ID 实时装配转发目标，不检查密钥绑定。
+//
+// 凭据只经 credential_id 取首条 header 密钥；凭据不可用时返回包装
+// ErrCredentialUnavailable 的错误，供解析链顺延下一个候选。
+func (s *Store) ResolveProviderModelByID(ctx context.Context, id uint) (*Resolved, error) {
 	m, err := s.GetAIModel(ctx, id)
 	if err != nil {
-		return nil, fmt.Errorf("get ai model %d: %w", id, err)
+		return nil, fmt.Errorf("get provider model %d: %w", id, err)
 	}
 	return s.resolvedFromAIModel(ctx, *m)
+}
+
+// LookupServiceModel 按「归一化名 → name_key → 权限 → 分档候选」取出下游模型与候选集。
+//
+// 模型层只取数：策略选择与 Resolved 装配在 proxy 层完成（model 不 import proxy）。
+func (s *Store) LookupServiceModel(
+	ctx context.Context,
+	key *APIKey,
+	requested string,
+) (*ServiceModel, []Candidate, error) {
+	requested = strings.TrimSpace(requested)
+	if requested == "" {
+		return nil, nil, ErrModelRequired
+	}
+	svc, err := s.GetServiceModelByNameKey(ctx, requested)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil, ErrUnknownModel
+		}
+		return nil, nil, fmt.Errorf("lookup service model %q: %w", requested, err)
+	}
+	if !svc.Enabled {
+		return nil, nil, ErrUnknownModel
+	}
+	var n int64
+	if err := s.db.WithContext(ctx).Model(&APIKeyServiceModel{}).
+		Where("api_key_id = ? AND service_model_id = ?", key.ID, svc.ID).
+		Count(&n).Error; err != nil {
+		return nil, nil, fmt.Errorf("check service model permission: %w", err)
+	}
+	if n == 0 {
+		return nil, nil, ErrModelNotAllowed
+	}
+	candidates, err := s.MatchTargets(ctx, svc.ID, key)
+	if err != nil {
+		return nil, nil, err
+	}
+	return svc, candidates, nil
+}
+
+// ListKeyServiceModels 列出密钥绑定的下游模型；onlyEnabled=true 时排除停用的下游名。
+func (s *Store) ListKeyServiceModels(ctx context.Context, keyID uint, onlyEnabled bool) ([]ServiceModel, error) {
+	q := s.db.WithContext(ctx).Model(&ServiceModel{}).
+		Joins("JOIN api_key_service_models ON api_key_service_models.service_model_id = service_models.id").
+		Where("api_key_service_models.api_key_id = ?", keyID)
+	if onlyEnabled {
+		q = q.Where("service_models.enabled = ?", true)
+	}
+	var rows []ServiceModel
+	if err := q.Select("service_models.*").Order("service_models.id ASC").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("list key service models: %w", err)
+	}
+	return rows, nil
 }
 
 // ResolveModelForKey 解析请求命中的目标模型：
@@ -526,6 +596,7 @@ func (s *Store) resolvedFromAIModel(ctx context.Context, m AIModel) (*Resolved, 
 	}
 	return &Resolved{
 		AIModelID:         m.ID,
+		ProviderModelID:   m.ID,
 		ModelID:           m.ModelID,
 		ModelName:         m.ModelName,
 		Provider:          m.Provider,

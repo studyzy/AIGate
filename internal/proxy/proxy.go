@@ -37,6 +37,16 @@ import (
 	"aigate/internal/quota"
 )
 
+// IngressKind 是入口类型：决定解析链按哪种协议过滤候选集。
+type IngressKind int
+
+const (
+	// KindChat 覆盖 chat / Anthropic / Responses 入口：排除决策协议模型。
+	KindChat IngressKind = iota
+	// KindDecision 覆盖 /v1/decisions 与 /v1/systemone：只保留决策协议模型。
+	KindDecision
+)
+
 // Handler 数据面处理器。
 type Handler struct {
 	store               *model.Store
@@ -178,7 +188,7 @@ func (h *Handler) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// 3. 模型解析 → 配额检查 → max_tokens 强制 → body 重写（与 /v1/messages 共用）。
-	resolved, modifiedBody, ok := h.prepareForward(w, r, key, reqBody)
+	resolved, modifiedBody, ok := h.prepareForward(w, r, key, reqBody, KindChat)
 	if !ok {
 		return
 	}
@@ -432,9 +442,10 @@ func (h *Handler) prepareForward(
 	r *http.Request,
 	key *model.APIKey,
 	reqBody map[string]any,
+	kind IngressKind,
 ) (resolved *model.Resolved, body []byte, ok bool) {
 	// 解析模型 + 配额检查。
-	res, ok := h.resolveAndCheckQuota(w, r, key, reqBody)
+	res, ok := h.resolveAndCheckQuota(w, r, key, reqBody, kind)
 	if !ok {
 		return nil, nil, false
 	}
@@ -466,112 +477,96 @@ func (h *Handler) prepareForward(
 // 拆成两段是为了让调用方能「只做解析与配额、不碰请求体」：Responses 入口用它拿 resolved
 // 再按 ModelType 分派，避免把 Responses 形态 body 交给 prepareForward 的改写步骤
 // （那会二次压制并掩盖 §5.4.1 第 4 步）。每条路径对它的调用恰好一次。
+//
+// 七步链：取下游名与候选 → 按入口 kind 过滤 → 取策略 → 跑策略（守住兜底不变量）→
+// 装配 Resolved（凭据不可用顺延下一候选）→ 配额检查 → 响应头回告选中的上游 model_id。
 func (h *Handler) resolveAndCheckQuota(
 	w http.ResponseWriter,
 	r *http.Request,
 	key *model.APIKey,
 	reqBody map[string]any,
+	kind IngressKind,
 ) (*model.Resolved, bool) {
-	// 解析密钥绑定的目标模型（显式未绑定 → 400；未指定 → primary）。
-	reqModelName := extractRequestedModel(reqBody)
-
-	// auto 伪模型：先确认该密钥没有真的绑定名为 auto 的模型（显式配置优先），
-	// 再路由出真正的目标模型，之后走与显式指定完全相同的解析与配额路径。
-	// 必须排在 ResolveModelForKey 之前——"auto" 不是任何真实模型名，直接解析会 400。
-	if isAutoModelName(reqModelName) && !h.keyBindsRealAuto(r.Context(), key.ID) {
-		res, ok := h.resolveAutoIngress(w, r, key, reqBody)
-		if !ok {
-			return nil, false
-		}
-		return res, h.checkQuota(w, r, key, res)
-	}
-
-	res, err := h.store.ResolveModelForKey(r.Context(), key, reqModelName)
+	ctx := r.Context()
+	svc, pool, err := h.store.LookupServiceModel(ctx, key, extractRequestedModel(reqBody))
 	if err != nil {
 		switch {
-		case errors.Is(err, model.ErrModelNotBound):
-			h.writeIngressError(w, r, http.StatusBadRequest, msgModelNotBound)
-		case errors.Is(err, model.ErrNoResolvableModel):
-			h.writeIngressError(w, r, http.StatusBadRequest, msgNoResolvableModel)
-		case errors.Is(err, model.ErrBindingKeyMissing):
-			h.writeIngressError(w, r, http.StatusBadRequest, msgBindingKeyMissing)
+		case errors.Is(err, model.ErrModelRequired):
+			h.writeIngressError(w, r, http.StatusBadRequest, msgModelRequired)
+		case errors.Is(err, model.ErrUnknownModel):
+			h.writeIngressError(w, r, http.StatusBadRequest, msgUnknownModel)
+		case errors.Is(err, model.ErrModelNotAllowed):
+			h.writeIngressError(w, r, http.StatusBadRequest, msgModelNotAllowed)
+		case errors.Is(err, model.ErrNoUsableTarget):
+			h.writeIngressError(w, r, http.StatusBadRequest, msgNoUsableTarget)
 		default:
-			slog.Error("resolve model failed", "error", err, "key_id", key.ID)
+			slog.Error("lookup service model failed", "error", err, "key_id", key.ID)
 			h.writeIngressError(w, r, http.StatusInternalServerError, msgInternalError)
 		}
 		return nil, false
 	}
 
-	return res, h.checkQuota(w, r, key, res)
-}
-
-// resolveAutoIngress 处理 model="auto" 的模型解析，失败时已写出错误响应并返回 ok=false。
-//
-// 三点约定（design §7.5）：
-//   - auto 未启用或未配置决策模型 → 400，这是配置型错误，不静默降级；
-//   - 无任何可路由候选 → 沿用现有 ErrNoResolvableModel 文案，400；
-//   - 决策失败 / 熔断 / 返回非法值 → 回退 primary，请求照常继续。
-func (h *Handler) resolveAutoIngress(
-	w http.ResponseWriter,
-	r *http.Request,
-	key *model.APIKey,
-	reqBody map[string]any,
-) (*model.Resolved, bool) {
-	target, router, cause, status, message := h.resolveAutoRoute(r.Context(), key, reqBody)
-	if status != 0 {
-		if status >= 500 {
-			slog.Error("model router produced no usable candidate",
-				"key_id", key.ID, "cause", cause, "router_id", routerIDOf(router))
-		}
-		h.writeIngressError(w, r, status, message)
+	candidates := candidatesForKind(pool, kind)
+	if len(candidates) == 0 {
+		h.writeIngressError(w, r, http.StatusBadRequest, msgNoUsableTarget)
 		return nil, false
 	}
-	if target == nil {
-		// 回退 primary：显式解析，不能用请求里的 "auto" 去解析。
-		primary, perr := h.store.ResolvePrimaryForKey(r.Context(), key)
-		if perr != nil {
-			slog.Warn("auto router fallback to primary failed", "error", perr, "key_id", key.ID)
-			switch {
-			case errors.Is(perr, model.ErrNoResolvableModel):
-				h.writeIngressError(w, r, http.StatusBadRequest, msgNoResolvableModel)
-			case errors.Is(perr, model.ErrBindingKeyMissing):
-				h.writeIngressError(w, r, http.StatusBadRequest, msgBindingKeyMissing)
-			default:
-				h.writeIngressError(w, r, http.StatusInternalServerError, msgInternalError)
-			}
-			return nil, false
-		}
-		target = primary
+	strategy, err := StrategyByName(svc.RoutingStrategy)
+	if err != nil {
+		slog.Error("service model references an unknown strategy",
+			"error", err, "service_model_id", svc.ID, "strategy", svc.RoutingStrategy)
+		h.writeIngressError(w, r, http.StatusBadRequest, msgRoutingConfig)
+		return nil, false
 	}
+	chosen, result := selectCandidate(ctx, strategy, jsonRaw(svc.RoutingStrategyArgs), RouteInput{
+		ServiceModel: svc,
+		Candidates:   candidates,
+		Request:      requestShape(reqBody),
+		Now:          autoNow(),
+	}, h.strategyDeps())
 
-	// 协议守卫：路由结果不能是决策模型（否则会被下游入口当成 chat 发给上游）。
-	if provider.IsDecisionModelType(target.ModelType) {
-		slog.Error("auto router selected a decision model, this should be filtered",
-			"key_id", key.ID, "ai_model_id", target.AIModelID)
+	// 装配 Resolved 时实时解析凭据：凭据不可用顺延下一候选，其它故障直接 500。
+	// 顺延顺序为「选中目标优先 + 候选集其余按 (priority, provider_model_id)」。
+	order := make([]model.Candidate, 0, len(candidates))
+	order = append(order, chosen)
+	for _, c := range candidates {
+		if c.ProviderModelID != chosen.ProviderModelID {
+			order = append(order, c)
+		}
+	}
+	var res *model.Resolved
+	for _, c := range order {
+		candidateRes, rerr := h.store.ResolveProviderModelByID(ctx, c.ProviderModelID)
+		if rerr == nil {
+			res = candidateRes
+			break
+		}
+		if errors.Is(rerr, model.ErrCredentialUnavailable) {
+			slog.Warn("candidate credential unavailable, advancing to next candidate",
+				"error", rerr, "service_model_id", svc.ID, "provider_model_id", c.ProviderModelID)
+			continue
+		}
+		slog.Error("resolve routing candidate failed",
+			"error", rerr, "service_model_id", svc.ID, "provider_model_id", c.ProviderModelID)
 		h.writeIngressError(w, r, http.StatusInternalServerError, msgInternalError)
 		return nil, false
 	}
-
-	slog.Info("model router decision",
-		"key_id", key.ID, "cause", string(cause), "router_id", routerIDOf(router),
-		"ai_model_id", target.AIModelID, "model", target.ModelID)
-
-	// 响应体仍回显客户端所问的 "auto"（保持"回显请求"不变量），
-	// 实际路由到的模型与命中的规则另经响应头告知，用户可据此判断这次是否被降级。
-	w.Header().Set(autoRoutedHeader, target.ModelID)
-	if router != nil {
-		w.Header().Set(routerIDHeader, strconv.FormatUint(uint64(router.ID), 10))
+	if res == nil {
+		slog.Error("all routing candidates have unavailable credentials",
+			"service_model_id", svc.ID, "key_id", key.ID)
+		h.writeIngressError(w, r, http.StatusInternalServerError, msgInternalError)
+		return nil, false
 	}
+	res.ServiceModelID = svc.ID
+	res.Candidates = candidates
 
-	return target, true
-}
+	slog.Info("service model routing decision",
+		"key_id", key.ID, "service_model_id", svc.ID, "provider_model_id", res.ProviderModelID,
+		"cause", result.Cause, "model", res.ModelID)
+	// 响应头只回告实际选中的上游 model_id；X-AIGate-Router-Id 已随 model_routers 退役。
+	w.Header().Set(autoRoutedHeader, res.ModelID)
 
-// routerIDOf 返回 router 的 ID（nil 时为 0），用于日志字段。
-func routerIDOf(r *model.ModelRouter) uint {
-	if r == nil {
-		return 0
-	}
-	return r.ID
+	return res, h.checkQuota(w, r, key, res)
 }
 
 // checkQuota 做配额检查；超限时已写出错误响应并返回 false。
@@ -595,12 +590,12 @@ func (h *Handler) checkQuota(
 // context_window、max_output_tokens、supports_image、effort_levels。它们只供下游 Agent
 // 判断「这个模型能装多少、能不能收图、有哪些 effort 可选」，网关自身不据此做任何逻辑
 // 处理（未配置时分别下发 null / false / null，语义是「未声明」，区别于 0 / 空数组）。
-func modelEntry(id string, created int64, m model.BindingInfo) map[string]any {
+func modelEntry(id string, created int64, m model.ServiceModel) map[string]any {
 	entry := map[string]any{
 		"id":       id,
 		"object":   "model",
 		"created":  created,
-		"owned_by": m.Provider,
+		"owned_by": "aigate",
 	}
 	if m.ContextWindow > 0 {
 		entry["context_window"] = m.ContextWindow
@@ -621,45 +616,25 @@ func modelEntry(id string, created int64, m model.BindingInfo) map[string]any {
 	return entry
 }
 
-// handleModels 列出该密钥可用的模型。
+// handleModels 列出该密钥绑定的下游模型（不再注入 auto 伪模型）。
 func (h *Handler) handleModels(w http.ResponseWriter, r *http.Request) {
 	key := h.authKey(w, r)
 	if key == nil {
 		return
 	}
-	infos, err := h.store.ListKeyModels(r.Context(), key.ID, true)
+	infos, err := h.store.ListKeyServiceModels(r.Context(), key.ID, true)
 	if err != nil {
-		slog.Error("list key models failed", "error", err, "key_id", key.ID)
+		slog.Error("list key service models failed", "error", err, "key_id", key.ID)
 		httpx.WriteError(w, http.StatusInternalServerError, msgInternalError)
 		return
 	}
-	seen := make(map[string]struct{}, len(infos))
-	data := make([]map[string]any, 0, len(infos)+1)
+	data := make([]map[string]any, 0, len(infos))
 	created := time.Now().Unix()
-
-	// auto 伪模型排在最前（客户端通常取列表第一项作为默认）。
-	// 仅在启用且已配置决策模型时出现——未配置时列出 auto 只会换成一个 400。
-	// 若该密钥确实绑定了名为 auto 的真实模型则不列出伪模型：显式配置优先，见 hasRealAutoBinding。
-	if h.autoRouterAvailable(r.Context()) && !hasRealAutoBinding(infos) {
-		data = append(data, map[string]any{
-			"id":       autoModelName,
-			"object":   "model",
-			"created":  created,
-			"owned_by": "aigate",
-		})
-		seen[autoModelName] = struct{}{}
-	}
-
 	for _, m := range infos {
-		id := strings.ToLower(m.ModelID)
-		if id == "" {
+		if m.Name == "" {
 			continue
 		}
-		if _, dup := seen[id]; dup {
-			continue
-		}
-		seen[id] = struct{}{}
-		data = append(data, modelEntry(id, created, m))
+		data = append(data, modelEntry(m.Name, created, m))
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
 }

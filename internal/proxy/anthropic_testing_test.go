@@ -111,6 +111,7 @@ func mustCreateKeyWithGroup(
 	if err := store.CreateAPIKey(ctx(), k, bindings); err != nil {
 		t.Fatalf("create api key: %v", err)
 	}
+	seedServiceRoute(t, store, k.ID, bindings)
 	return k, plain
 }
 

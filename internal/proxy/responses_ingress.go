@@ -142,7 +142,7 @@ func (h *Handler) handleResponses(w http.ResponseWriter, r *http.Request) {
 	//    因此解析/配额走 resolveAndCheckQuota，两条路径各自施加自己的一处上限压制：
 	//      · 直通：第 4 步已压 max_output_tokens，路径内只改 model 与 store；
 	//      · 转换：第 4 步 → 转换器映射成 max_tokens → 转换路径内再幂等复压。
-	resolved, ok := h.resolveAndCheckQuota(w, r, key, reqBody)
+	resolved, ok := h.resolveAndCheckQuota(w, r, key, reqBody, KindChat)
 	if !ok {
 		return
 	}

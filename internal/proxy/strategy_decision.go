@@ -15,9 +15,9 @@ package proxy
 
 // 本文件实现第一个路由策略：decision —— 用决策模型在候选里挑最便宜且能胜任的模型。
 //
-// 行为与先前站点级 auto 伪模型完全一致（短路、题面、兜底语义逐条保留），
-// 差别只在于配置来源：从 router.config 读，而不是 settings.auto_router_* 列。
-// 这样同一套策略可以被多条 router（不同作用域/优先级）复用。
+// 行为与先前站点级 auto 伪模型一致（短路、题面、兜底语义逐条保留），
+// 差别只在于配置来源：从 service_models.routing_strategy_args 读取，
+// 候选集来自关联边而不是密钥绑定池。
 
 import (
 	"context"
@@ -103,7 +103,7 @@ func (decisionStrategy) Describe() StrategyDescriptor {
 		Description: "Asks a decision model which candidate is the cheapest that can still handle the request.",
 		Fields: []StrategyConfigField{
 			{Key: "decision_model_id", Type: "model", Title: "Decision model",
-				Description: "An ai_models row whose model_type is a decision protocol.", Required: true},
+				Description: "A provider_models row whose model_type is a decision protocol.", Required: true},
 			{Key: "max_candidates", Type: "int", Title: "Max candidates",
 				Description: "Candidates beyond this are truncated by ascending price.", Default: decisionDefaults.MaxCandidates, Min: &min1},
 			{Key: "short_circuit_enabled", Type: "bool", Title: "Short-circuit simple requests",
@@ -209,7 +209,7 @@ func (decisionStrategy) Select(ctx context.Context, cfg json.RawMessage, in Rout
 
 	// 候选只有一个：直接用它，不为一次没有选择的决定付决策费。
 	if len(in.Candidates) == 1 {
-		return RouteResult{AIModelID: in.Candidates[0].AIModelID, Cause: string(causeSingleCandidate)}, nil
+		return RouteResult{ProviderModelID: in.Candidates[0].ProviderModelID, Cause: string(causeSingleCandidate)}, nil
 	}
 
 	priced, err := priceCandidates(ctx, in.Candidates, in.Now, deps)
@@ -222,7 +222,7 @@ func (decisionStrategy) Select(ctx context.Context, cfg json.RawMessage, in Rout
 
 	if c.ShortCircuitEnabled && shouldShortCircuit(c, in.Request) {
 		chosen := pickCheapest(priced)
-		return RouteResult{AIModelID: chosen.AIModelID, Cause: string(causeShortCircuit),
+		return RouteResult{ProviderModelID: chosen.ProviderModelID, Cause: string(causeShortCircuit),
 			Detail: map[string]any{"reason": "short_circuit"}}, nil
 	}
 
@@ -235,7 +235,7 @@ func (decisionStrategy) Select(ctx context.Context, cfg json.RawMessage, in Rout
 	if !found {
 		return RouteResult{}, fmt.Errorf("decision model returned unknown choice %q", choice)
 	}
-	return RouteResult{AIModelID: chosen.AIModelID, Cause: string(causeLLMClassifier)}, nil
+	return RouteResult{ProviderModelID: chosen.ProviderModelID, Cause: string(causeLLMClassifier)}, nil
 }
 
 // askDecisionModel 询问决策模型：熔断检查 → 题面构造 → 调用 → 熔断记账。
@@ -249,9 +249,12 @@ func askDecisionModel(
 	priced []pricedCandidate,
 	deps StrategyDeps,
 ) (string, error) {
-	routerID := in.Router.ID
-	if deps.Breaker != nil && !deps.Breaker.Allow(routerID) {
-		return "", errors.New("router circuit is open")
+	serviceModelID := uint(0)
+	if in.ServiceModel != nil {
+		serviceModelID = in.ServiceModel.ID
+	}
+	if deps.Breaker != nil && !deps.Breaker.Allow(serviceModelID) {
+		return "", errors.New("service model circuit is open")
 	}
 	if deps.Decide == nil {
 		return "", errors.New("decision caller is not wired")
@@ -275,16 +278,16 @@ func askDecisionModel(
 	}
 
 	cooldown := time.Duration(cfg.CooldownSeconds) * time.Second
-	choice, err := deps.Decide.Decide(ctx, routerID, cfg.DecisionModelID, state,
+	choice, err := deps.Decide.Decide(ctx, serviceModelID, cfg.DecisionModelID, state,
 		domOpts, time.Duration(cfg.TimeoutMs)*time.Millisecond)
 	if err != nil {
 		if deps.Breaker != nil {
-			deps.Breaker.Fail(routerID, cooldown)
+			deps.Breaker.Fail(serviceModelID, cooldown)
 		}
 		return "", err
 	}
 	if deps.Breaker != nil {
-		deps.Breaker.Succeed(routerID)
+		deps.Breaker.Succeed(serviceModelID)
 	}
 	return choice, nil
 }
@@ -297,9 +300,9 @@ func priceCandidates(ctx context.Context, candidates []model.Candidate, now time
 	for _, c := range candidates {
 		pc := pricedCandidate{candidate: c}
 		if deps.Prices != nil {
-			prices, err := deps.Prices.Prices(ctx, c.AIModelID)
+			prices, err := deps.Prices.Prices(ctx, c.ProviderModelID)
 			if err != nil {
-				slog.Warn("load router candidate price failed", "error", err, "ai_model_id", c.AIModelID)
+				slog.Warn("load router candidate price failed", "error", err, "provider_model_id", c.ProviderModelID)
 			} else if micros, ok := billing.ComparablePrice(prices, now, false); ok {
 				pc.micros, pc.ok = micros, true
 			}

@@ -29,7 +29,7 @@ import (
 // 管理面的模型路由 API：路由规则本身（model_routers）的增删改查，外加两个只读辅助接口。
 //
 // 策略是数据面的概念（internal/proxy），本包不 import 它——那样管理面就会依赖数据面的
-// 内部结构。策略能力由装配方（cmd/aigate）经 SetRouterStrategies / SetRouterPreviewer
+// 内部结构。策略能力由装配方（cmd/aigate）经 SetServiceModelStrategies / SetServiceModelPreviewer
 // 注入；未注入时，策略相关端点返回 503，其余 CRUD 照常可用（配置仍是合法 JSON）。
 //
 // 校验分工：
@@ -50,8 +50,8 @@ var ErrUnknownStrategy = errors.New("unknown routing strategy")
 
 // RouterPreviewer 让管理面在不发真实请求的前提下跑一次路由判断。
 type RouterPreviewer interface {
-	// Preview 选出一条规则并执行其策略；返回选定的模型与该策略给出的原因。
-	Preview(ctx context.Context, routerID uint, keyID uint, reqBody map[string]any) (dto.RouterPreviewResult, error)
+	// Preview 对指定下游模型执行其策略；返回选定的上游模型与该策略给出的原因。
+	Preview(ctx context.Context, serviceModelID uint, keyID uint, reqBody map[string]any) (dto.RouterPreviewResult, error)
 }
 
 // PreviewResult 是一次路由预览的结果。
@@ -72,11 +72,11 @@ var (
 	routerPreviewer  RouterPreviewer
 )
 
-// SetRouterStrategies 装配策略能力（由 cmd/aigate 在 Register 之前调用）。
-func SetRouterStrategies(s RouterStrategies) { routerStrategies = s }
+// SetServiceModelStrategies 装配策略能力（由 cmd/aigate 在 Register 之前调用）。
+func SetServiceModelStrategies(s RouterStrategies) { routerStrategies = s }
 
-// SetRouterPreviewer 装配路由预览能力（由 cmd/aigate 在 Register 之前调用）。
-func SetRouterPreviewer(p RouterPreviewer) { routerPreviewer = p }
+// SetServiceModelPreviewer 装配路由预览能力（由 cmd/aigate 在 Register 之前调用）。
+func SetServiceModelPreviewer(p RouterPreviewer) { routerPreviewer = p }
 
 // routerResponse 是路由规则的对外表示。
 type routerResponse struct {
@@ -291,8 +291,9 @@ func handleDeleteModelRouter(store *model.Store) http.HandlerFunc {
 	}
 }
 
-// handlePreviewModelRouter 实现 POST /admin/model-routers/{id}/preview：
-// 用一条规则对一个真实密钥与一段请求体跑一次路由，不发出上游请求。
+// handlePreviewModelRouter 实现预览：对一个真实密钥与一段请求体跑一次下游模型策略，
+// 不发出上游请求。端点注册在 Task 8 迁到 /admin/service-models/{id}/preview；
+// 这里的 {id} 已经按下游模型 ID 解释。
 func handlePreviewModelRouter() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if routerPreviewer == nil {

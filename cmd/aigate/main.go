@@ -218,8 +218,8 @@ func run() error {
 	defer proxyHandler.StopResponseRetention()
 	proxyHandler.Register(mux)
 	// 路由策略目录与预览由数据面实现、管理面暴露：在此桥接，避免管理面依赖数据面内部结构。
-	admin.SetRouterStrategies(proxyHandler)
-	admin.SetRouterPreviewer(proxyHandler)
+	admin.SetServiceModelStrategies(proxyHandler)
+	admin.SetServiceModelPreviewer(proxyHandler)
 	// R31：none 时传 nil，两个请求日志读接口不注册（返回 404，语义诚实）。
 	var reader requestlog.Reader
 	if cfg.RequestLog != "none" {

@@ -23,6 +23,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"sort"
 	"sync"
 	"time"
@@ -52,17 +53,17 @@ type RequestShape struct {
 // RouteInput 是策略的全部输入。策略实现必须是纯函数：不访问数据库、不读时钟，
 // 所有数据由调用方注入，便于穷举测试与审计。
 type RouteInput struct {
-	Router     *model.ModelRouter
-	Key        *model.APIKey
-	Candidates []model.Candidate
-	Request    RequestShape
-	Now        time.Time
+	// ServiceModel 是命中的下游模型（策略配置与断路器隔离维度都来自它）。
+	ServiceModel *model.ServiceModel
+	Candidates   []model.Candidate
+	Request      RequestShape
+	Now          time.Time
 }
 
 // RouteResult 是策略的结论。
 type RouteResult struct {
-	// AIModelID 是选定的目标模型，必须在 Candidates 内。
-	AIModelID uint
+	// ProviderModelID 是选定的上游模型 ID，必须在 Candidates 内。
+	ProviderModelID uint
 	// Cause 是判定原因，写入日志与预览（如 short_circuit / llm_classifier）。
 	Cause string
 	// Detail 是可选的可解释信息（预览与排障用，不参与任何语义判断）。
@@ -86,7 +87,7 @@ type StrategyConfigField struct {
 	Required bool `json:"required,omitempty"`
 }
 
-// StrategyDescriptor 是对外描述一种策略（管理面 GET /admin/model-routers/strategies）。
+// StrategyDescriptor 是对外描述一种策略（管理面 GET /admin/service-models/strategies）。
 type StrategyDescriptor struct {
 	Name        string                `json:"name"`
 	Title       string                `json:"title"`
@@ -102,11 +103,11 @@ type Strategy interface {
 	Describe() StrategyDescriptor
 	// ValidateConfig 校验并规范化配置，返回可落库的 JSON。
 	ValidateConfig(ctx context.Context, raw string) (json.RawMessage, error)
-	// Select 选出目标模型；返回 error 表示本策略无法给出结论，调用方回退 primary。
+	// Select 选出目标模型；返回 error 表示本策略无法给出结论，调用方按策略不变量兜底。
 	Select(ctx context.Context, cfg json.RawMessage, in RouteInput, deps StrategyDeps) (RouteResult, error)
 }
 
-// PriceSource 是策略可用的只读价目来源（与记账共用同一个 billing.StoreSource）。
+// PriceSource 是策略可用的只读价目来源（参数即 provider_model_id，与记账共用同一个 billing.StoreSource）。
 type PriceSource interface {
 	Prices(ctx context.Context, modelID uint) ([]billing.DatedPrice, error)
 }
@@ -119,7 +120,7 @@ type StrategyDeps struct {
 	Prices PriceSource
 	// Decide 调用决策模型（由 decision 策略使用）；未装配时为 nil。
 	Decide DecisionCaller
-	// Breaker 返回按 router 隔离的熔断器（由 decision 策略使用）。
+	// Breaker 返回按 service model 隔离的熔断器（由 decision 策略使用）。
 	Breaker BreakerSource
 	// LogUsage 记录一次内部调用（如决策调用）；未装配时为 no-op。
 	LogUsage func(entry UsageEntry)
@@ -127,7 +128,7 @@ type StrategyDeps struct {
 
 // DecisionCaller 是决策模型调用能力的最小接口，由 Handler 实现。
 type DecisionCaller interface {
-	Decide(ctx context.Context, routerID, decisionModelID uint, state string, options []DecisionOption, timeout time.Duration) (choice string, err error)
+	Decide(ctx context.Context, serviceModelID, decisionModelID uint, state string, options []DecisionOption, timeout time.Duration) (choice string, err error)
 }
 
 // DecisionOption 是决策题的一个选项。
@@ -185,15 +186,60 @@ func ListStrategies() []StrategyDescriptor {
 	return out
 }
 
-// BreakerSource 提供按 router 隔离的进程内熔断器。
+// selectCandidate 跑一次策略并守住「路由不得把一条正常请求变成错误」的不变量：
+// 策略报错或给出候选集外的 ID，一律取候选集按 (priority, provider_model_id) 排序的首个；
+// 候选集为空是调用方先拦下的硬错误，这里返回零值。
+func selectCandidate(
+	ctx context.Context,
+	strategy Strategy,
+	cfg json.RawMessage,
+	in RouteInput,
+	deps StrategyDeps,
+) (model.Candidate, RouteResult) {
+	candidates := append([]model.Candidate(nil), in.Candidates...)
+	if len(candidates) == 0 {
+		return model.Candidate{}, RouteResult{}
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		if candidates[i].Priority != candidates[j].Priority {
+			return candidates[i].Priority < candidates[j].Priority
+		}
+		return candidates[i].ProviderModelID < candidates[j].ProviderModelID
+	})
+	result, err := strategy.Select(ctx, cfg, RouteInput{
+		ServiceModel: in.ServiceModel,
+		Candidates:   candidates,
+		Request:      in.Request,
+		Now:          in.Now,
+	}, deps)
+	if err == nil {
+		for _, c := range candidates {
+			if c.ProviderModelID == result.ProviderModelID {
+				return c, RouteResult{ProviderModelID: c.ProviderModelID, Cause: result.Cause, Detail: result.Detail}
+			}
+		}
+		slog.Warn("routing strategy returned a candidate outside the set",
+			"provider_model_id", result.ProviderModelID, "cause", result.Cause)
+	} else {
+		slog.Warn("routing strategy could not decide, using first candidate",
+			"error", err, "cause", result.Cause)
+	}
+	first := candidates[0]
+	return first, RouteResult{
+		ProviderModelID: first.ProviderModelID,
+		Cause:           string(causeFallbackPrimary),
+	}
+}
+
+// BreakerSource 提供按 service model 隔离的进程内熔断器。
 //
-// 隔离的粒度是 router 而不是全局：多条 router 可能指向不同的决策模型，
-// 一个决策模型挂了不该让其它 router 也停止调用。
+// 隔离的粒度是下游模型而不是全局：不同下游名可能指向不同的决策模型，
+// 一个决策模型挂了不该让其它下游名也停止调用。
 type BreakerSource interface {
-	// Allow 报告该 router 当前是否允许调用决策模型。
-	Allow(routerID uint) bool
-	// Fail 记录一次失败（按该 router 的冷却时长打开熔断）。
-	Fail(routerID uint, cooldown time.Duration)
-	// Succeed 清空该 router 的熔断状态。
-	Succeed(routerID uint)
+	// Allow 报告该下游模型当前是否允许调用决策模型。
+	Allow(serviceModelID uint) bool
+	// Fail 记录一次失败（按该下游模型的冷却时长打开熔断）。
+	Fail(serviceModelID uint, cooldown time.Duration)
+	// Succeed 清空该下游模型的熔断状态。
+	Succeed(serviceModelID uint)
 }

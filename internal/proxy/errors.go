@@ -20,9 +20,11 @@ const (
 	msgReadRequestBody     = "failed to read request body"
 	msgBodyTooLarge        = "request body too large"
 	msgInvalidJSON         = "invalid json body"
-	msgModelNotBound       = "requested model is not bound to this key"
-	msgNoResolvableModel   = "no available model for this key"
-	msgBindingKeyMissing   = "the bound model requires a user-provided key, but none is configured on this binding"
+	msgModelRequired       = "model is required"
+	msgUnknownModel        = "unknown model"
+	msgModelNotAllowed     = "model not allowed for this key"
+	msgNoUsableTarget      = "no available upstream model for this model"
+	msgRoutingConfig       = "routing strategy is not available"
 	msgInternalError       = "internal server error"
 	msgStreamNotSupported  = "streaming not supported by server"
 	msgUpstreamConnect     = "failed to connect to LLM backend"
@@ -37,7 +39,4 @@ const (
 	msgDecisionOnChatRoute   = "model type %s does not support chat completions"
 	msgInvalidDecisionInput  = "invalid decisions request: %s"
 	msgInvalidSystemOneInput = "invalid system one request: %s"
-
-	// auto 伪模型路由。
-	msgAutoUnavailable = "model auto is not available"
 )

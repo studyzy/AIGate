@@ -27,6 +27,7 @@ package proxy_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -179,7 +180,75 @@ func mustCreateKey(
 	if err := store.CreateAPIKey(ctx(), k, bindings); err != nil {
 		t.Fatalf("create api key: %v", err)
 	}
+	seedServiceRoute(t, store, k.ID, bindings)
 	return k, plain
+}
+
+// seedServiceRoute 把旧 api_key_models 绑定同步成新解析链所需的三件实体：
+// 下游名（name_key 由上游 model_id 归一化）、一条 global 关联边、一条密钥绑定。
+// 旧绑定行保持不变（候选集内 fallback 与删除旧结构由后续任务处理）。
+// 这是夹具专用代码，不构成生产侧双写/兼容层。
+func seedServiceRoute(t *testing.T, store *model.Store, keyID uint, bindings []model.APIKeyModel) {
+	t.Helper()
+	seen := make(map[uint]struct{}, len(bindings))
+	ids := make([]uint, 0, len(bindings))
+	for _, b := range bindings {
+		m, err := store.GetAIModel(ctx(), b.AIModelID)
+		if err != nil {
+			t.Fatalf("get ai model %d for service route: %v", b.AIModelID, err)
+		}
+		svc, err := store.GetServiceModelByNameKey(ctx(), model.NormalizeServiceModelName(m.ModelID))
+		if err != nil {
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				t.Fatalf("get service model for %q: %v", m.ModelID, err)
+			}
+			svc = &model.ServiceModel{
+				Name:                m.ModelID,
+				Enabled:             true,
+				RoutingStrategy:     "decision",
+				RoutingStrategyArgs: "{}",
+				ContextWindow:       m.ContextWindow,
+				MaxOutputTokens:     m.MaxOutputTokens,
+				SupportsImage:       m.SupportsImage,
+				EffortLevels:        m.EffortLevels,
+			}
+			if err := store.CreateServiceModel(ctx(), svc); err != nil {
+				t.Fatalf("create service model for %q: %v", m.ModelID, err)
+			}
+		}
+		targets, err := store.ListServiceModelTargets(ctx(), svc.ID)
+		if err != nil {
+			t.Fatalf("list targets for %q: %v", m.ModelID, err)
+		}
+		exists := false
+		for _, tgt := range targets {
+			if tgt.ProviderModelID == m.ID && tgt.Scope == model.RouterScopeGlobal && tgt.ScopeID == 0 {
+				exists = true
+				break
+			}
+		}
+		if !exists {
+			tgt := &model.ServiceModelTarget{
+				ServiceModelID:  svc.ID,
+				ProviderModelID: m.ID,
+				Scope:           model.RouterScopeGlobal,
+				Enabled:         true,
+			}
+			if err := store.CreateServiceModelTarget(ctx(), tgt); err != nil {
+				t.Fatalf("create target for %q: %v", m.ModelID, err)
+			}
+		}
+		if _, dup := seen[svc.ID]; !dup {
+			seen[svc.ID] = struct{}{}
+			ids = append(ids, svc.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	if err := store.ReplaceKeyServiceModels(ctx(), keyID, ids); err != nil {
+		t.Fatalf("bind key service models: %v", err)
+	}
 }
 
 // primary 构造一条 primary 绑定。

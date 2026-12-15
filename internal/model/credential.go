@@ -16,11 +16,13 @@ package model
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"aigate/internal/crypto"
+	"gorm.io/gorm"
 )
 
 // SecretLocationHeader 是密钥项的位置：目前仅支持请求头（转发时按 header 名注入上游请求）。
@@ -119,6 +121,10 @@ func (c *Credential) FirstHeaderSecretValue() (string, error) {
 	return "", nil
 }
 
+// ErrCredentialUnavailable 表示引用的凭据不可用（禁用/不存在/首条 header 密钥为空/解密失败）。
+// 解析链据此用 errors.Is 区分「顺延下一候选」与「数据库故障直接 500」。
+var ErrCredentialUnavailable = errors.New("credential unavailable")
+
 // ResolveAPIKeyForModel 按数据面语义实时解析模型使用的上游密钥（不使用凭据快照）：
 // 只经 CredentialID 取凭据首条 header 密钥；凭据禁用/不存在/无 header 密钥/解密失败
 // 一律直接报错，不再读模型自身 api_key，也不回退任何共享密钥。
@@ -129,17 +135,23 @@ func ResolveAPIKeyForModel(ctx context.Context, store *Store, m *AIModel) (strin
 	}
 	cred, err := store.GetCredentialByID(ctx, m.CredentialID)
 	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", fmt.Errorf("load credential %d for ai model %d: %w: %w",
+				m.CredentialID, m.ID, ErrCredentialUnavailable, err)
+		}
 		return "", fmt.Errorf("load credential %d for ai model %d: %w", m.CredentialID, m.ID, err)
 	}
 	if !cred.Enabled {
-		return "", fmt.Errorf("credential %d for ai model %d is disabled", cred.ID, m.ID)
+		return "", fmt.Errorf("credential %d for ai model %d is disabled: %w", cred.ID, m.ID, ErrCredentialUnavailable)
 	}
 	secret, err := cred.FirstHeaderSecretValue()
 	if err != nil {
-		return "", fmt.Errorf("decrypt credential %d for ai model %d: %w", cred.ID, m.ID, err)
+		return "", fmt.Errorf("decrypt credential %d for ai model %d: %w: %w",
+			cred.ID, m.ID, ErrCredentialUnavailable, err)
 	}
 	if secret == "" {
-		return "", fmt.Errorf("credential %d for ai model %d has no header secret", cred.ID, m.ID)
+		return "", fmt.Errorf("credential %d for ai model %d has no header secret: %w",
+			cred.ID, m.ID, ErrCredentialUnavailable)
 	}
 	return secret, nil
 }

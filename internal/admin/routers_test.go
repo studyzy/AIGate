@@ -60,8 +60,8 @@ func (stubStrategies) ValidateConfig(ctx context.Context, strategy, raw string) 
 // withStrategies 注入测试用策略能力，并在用例结束后清空（全局状态，用例间必须隔离）。
 func withStrategies(t *testing.T) {
 	t.Helper()
-	admin.SetRouterStrategies(stubStrategies{})
-	t.Cleanup(func() { admin.SetRouterStrategies(nil) })
+	admin.SetServiceModelStrategies(stubStrategies{})
+	t.Cleanup(func() { admin.SetServiceModelStrategies(nil) })
 }
 
 // routerBody 构造一份合法的新建请求（decision 策略的最小配置）。

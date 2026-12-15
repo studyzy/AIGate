@@ -115,12 +115,12 @@ func TestDecisionIngress_StreamRejected(t *testing.T) {
 }
 
 func TestDecisionIngress_NonDecisionModel(t *testing.T) {
-	// 密钥绑定的是 chat 模型，打到决策入口必须被协议守卫拒绝。
+	// 密钥绑定的下游名只指向 chat 上游：决策入口的候选集为空，必须 400 且不触达上游。
 	e, token := newDecisionEnv(t, model.ModelTypeOpenAI, respondConstantJSON(http.StatusOK, decisionSystemOneReply))
 
 	resp := e.postDecision(t, "/v1/systemone", token, decisionSystemOneRequestBody)
 	assertStatus(t, resp, http.StatusBadRequest)
-	if got := readBody(t, resp); !strings.Contains(got, "does not support decisions") {
+	if got := readBody(t, resp); !strings.Contains(got, "no available upstream model for this model") {
 		t.Fatalf("body = %s", got)
 	}
 	if got := e.rec.Calls(); got != 0 {
@@ -197,7 +197,7 @@ func TestDecisionIngress_DecisionsToSystemOne(t *testing.T) {
 	}
 }
 
-// chat 系入口命中决策模型必须 400，不能落到 GetProvider 的 chat 兜底把请求发给上游。
+// chat 系入口的候选集排除决策协议模型：只剩决策上游时 400，不能落到 GetProvider 的 chat 兜底。
 func TestChatRejectsDecisionModel(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, `{}`))
 	m := newAIModel("up-decision", e.upstream.URL+"/v1")
@@ -207,7 +207,7 @@ func TestChatRejectsDecisionModel(t *testing.T) {
 
 	resp := e.postChat(t, token, `{"model":"up-decision","messages":[{"role":"user","content":"hi"}]}`, nil)
 	assertStatus(t, resp, http.StatusBadRequest)
-	if got := readBody(t, resp); !strings.Contains(got, "does not support chat completions") {
+	if got := readBody(t, resp); !strings.Contains(got, "no available upstream model for this model") {
 		t.Fatalf("body = %s", got)
 	}
 	if got := e.rec.Calls(); got != 0 {
@@ -225,7 +225,7 @@ func TestMessagesRejectsDecisionModel(t *testing.T) {
 	resp := e.postDecision(t, "/v1/messages", token,
 		`{"model":"up-decision","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`)
 	assertStatus(t, resp, http.StatusBadRequest)
-	if got := readBody(t, resp); !strings.Contains(got, "does not support chat completions") {
+	if got := readBody(t, resp); !strings.Contains(got, "no available upstream model for this model") {
 		t.Fatalf("body = %s", got)
 	}
 	if got := e.rec.Calls(); got != 0 {
@@ -242,7 +242,7 @@ func TestResponsesRejectsDecisionModel(t *testing.T) {
 
 	resp := e.postDecision(t, "/v1/responses", token, `{"model":"up-decision","input":"hi","store":false}`)
 	assertStatus(t, resp, http.StatusBadRequest)
-	if got := readBody(t, resp); !strings.Contains(got, "does not support chat completions") {
+	if got := readBody(t, resp); !strings.Contains(got, "no available upstream model for this model") {
 		t.Fatalf("body = %s", got)
 	}
 	if got := e.rec.Calls(); got != 0 {

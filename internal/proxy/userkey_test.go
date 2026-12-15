@@ -77,7 +77,8 @@ func TestUserKey_MissingBindingKeyStillForwards(t *testing.T) {
 	}
 }
 
-// TestUserKey_ModelsListSkipsUnresolvable：/v1/models 跳过缺密钥的自备绑定。
+// TestUserKey_ModelsListSkipsUnresolvable：BYOK 退役后 /v1/models 只按密钥绑定的
+// 下游名生成，不再因缺绑定级密钥/凭据而跳过某个名字。
 func TestUserKey_ModelsListSkipsUnresolvable(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
 	okModel := mustCreateAIModel(t, e.store, newAIModel("mock-ok", e.upstream.URL))
@@ -87,14 +88,14 @@ func TestUserKey_ModelsListSkipsUnresolvable(t *testing.T) {
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0,
 		primary(okModel.ID, 0),
 		bindingWithKey(byokWithKey.ID, model.ModelRoleFallback, 1, "sk-present"),
-		bindingWithKey(byokMissing.ID, model.ModelRoleFallback, 2, ""), // 缺密钥 → 必须跳过
+		bindingWithKey(byokMissing.ID, model.ModelRoleFallback, 2, ""), // 缺密钥也不影响可见性
 	)
 
 	resp := e.getModels(t, token)
 	assertStatus(t, resp, http.StatusOK)
 	body := readBody(t, resp)
-	if strings.Contains(body, "byok-missing2") {
-		t.Fatalf("models list must skip the key-less BYOK binding, got %s", body)
+	if !strings.Contains(body, "byok-missing2") {
+		t.Fatalf("models list must list every bound service model name, got %s", body)
 	}
 	if !strings.Contains(body, "byok-with-key") {
 		t.Fatalf("models list should keep the BYOK binding that has a key, got %s", body)

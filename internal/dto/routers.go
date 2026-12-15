@@ -42,13 +42,11 @@ type RouterStrategy struct {
 
 // RouterPreviewResult 是一次路由预览的结果。
 type RouterPreviewResult struct {
-	RouterID  uint           `json:"router_id"`
-	Strategy  string         `json:"strategy"`
-	AIModelID uint           `json:"ai_model_id"`
-	ModelID   string         `json:"model_id"`
-	ModelName string         `json:"model_name,omitempty"`
-	Cause     string         `json:"cause"`
-	Detail    map[string]any `json:"detail,omitempty"`
-	// Fallback 为 true 表示策略未能决定，预览的是「会回退到 primary」这一结果。
-	Fallback bool `json:"fallback"`
+	ServiceModelID  uint           `json:"service_model_id"`
+	Strategy        string         `json:"strategy"`
+	ProviderModelID uint           `json:"provider_model_id"`
+	ModelID         string         `json:"model_id"`
+	ModelName       string         `json:"model_name,omitempty"`
+	Cause           string         `json:"cause"`
+	Detail          map[string]any `json:"detail,omitempty"`
 }

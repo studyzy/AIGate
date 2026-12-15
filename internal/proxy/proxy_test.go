@@ -30,7 +30,7 @@ const okChatBody = `{"id":"chatcmpl-1","object":"chat.completion","model":"mock-
 	`"choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],` +
 	`"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}`
 
-// userOnlyBody 是不含 model 字段的最小 chat 请求体（应回退到 primary）。
+// userOnlyBody 是不含 model 字段的最小 chat 请求体（新链要求显式指定 model）。
 const userOnlyBody = `{"messages":[{"role":"user","content":"hi"}]}`
 
 // assertErrorResponse 断言统一错误响应（状态码 + error.message + error.code）。
@@ -105,14 +105,14 @@ func TestChatCompletions_RequestErrors(t *testing.T) {
 		assertErrorResponse(t, resp, http.StatusBadRequest, "invalid json body")
 	})
 
-	t.Run("no binding and no model requested", func(t *testing.T) {
+	t.Run("model is required when absent", func(t *testing.T) {
 		resp := e.postChat(t, noBindingToken, userOnlyBody, nil)
-		assertErrorResponse(t, resp, http.StatusBadRequest, "no available model for this key")
+		assertErrorResponse(t, resp, http.StatusBadRequest, "model is required")
 	})
 
-	t.Run("explicit model not bound", func(t *testing.T) {
+	t.Run("explicit model not found", func(t *testing.T) {
 		resp := e.postChat(t, boundToken, reqWithModel("not-bound-model"), nil)
-		assertErrorResponse(t, resp, http.StatusBadRequest, "requested model is not bound to this key")
+		assertErrorResponse(t, resp, http.StatusBadRequest, "unknown model")
 	})
 
 	if got := e.rec.Calls(); got != 0 {
@@ -403,14 +403,9 @@ func TestChatCompletions_ModelNameReplacement(t *testing.T) {
 		}
 	})
 
-	t.Run("unspecified model falls back to primary", func(t *testing.T) {
+	t.Run("unspecified model is rejected", func(t *testing.T) {
 		resp := e.postChat(t, token, userOnlyBody, nil)
-		assertStatus(t, resp, http.StatusOK)
-		_ = readBody(t, resp)
-
-		if got := e.rec.Body()["model"]; got != "mock-gpt" {
-			t.Fatalf("upstream body.model = %v, want primary model_id %q", got, "mock-gpt")
-		}
+		assertErrorResponse(t, resp, http.StatusBadRequest, "model is required")
 	})
 }
 
@@ -603,29 +598,38 @@ func TestListModels(t *testing.T) {
 			OwnedBy string `json:"owned_by"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal([]byte(readBody(t, resp)), &payload); err != nil {
+	raw := readBody(t, resp)
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
 		t.Fatalf("decode models payload: %v", err)
 	}
 	if payload.Object != "list" {
 		t.Fatalf("object = %q, want %q", payload.Object, "list")
 	}
-	if len(payload.Data) != 1 {
+	// 下游名按 name_key 去重（"Mock-GPT" 与 "mock-gpt" 归一后同名）；
+	// /v1/models 只列绑定的 service_models：不再小写化名字、不再按上游启停过滤、不再注入 auto。
+	if len(payload.Data) != 2 {
 		t.Fatalf(
-			"data len = %d, want 1 (lowercased + deduped + disabled excluded): %+v",
+			"data len = %d, want 2 bound service models (name_key deduped, no auto): %+v",
 			len(payload.Data),
 			payload.Data,
 		)
 	}
-	got := payload.Data[0]
-	if got.ID != "mock-gpt" {
-		t.Fatalf("id = %q, want lowercased %q", got.ID, "mock-gpt")
+	ids := map[string]bool{}
+	for _, got := range payload.Data {
+		ids[got.ID] = true
+		if got.Object != "model" {
+			t.Fatalf("object = %q, want %q", got.Object, "model")
+		}
+		if got.OwnedBy != "aigate" {
+			t.Fatalf("owned_by = %q, want %q", got.OwnedBy, "aigate")
+		}
 	}
-	if got.Object != "model" {
-		t.Fatalf("object = %q, want %q", got.Object, "model")
+	if !ids["Mock-GPT"] || !ids["mock-disabled"] || ids["auto"] {
+		t.Fatalf("ids = %v, want exactly the two bound service model names: %s", ids, raw)
 	}
-	if got.OwnedBy != "mock-provider" {
-		t.Fatalf("owned_by = %q, want %q", got.OwnedBy, "mock-provider")
-	}
+	// 上游停用不影响下游名的可见性，但档内无可用上游 → 400，不降档。
+	resp = e.postChat(t, token, reqWithModel("mock-disabled"), nil)
+	assertErrorResponse(t, resp, http.StatusBadRequest, "no available upstream model for this model")
 
 	t.Run("no auth", func(t *testing.T) {
 		resp := e.getModels(t, "")

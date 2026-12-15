@@ -13,15 +13,13 @@
 
 package proxy
 
-// 本文件实现 auto 伪模型的路由解析：客户端发 model="auto" 时，从该密钥的候选池里
-// 挑一个「最便宜且能胜任」的模型（见 docs/superpowers/specs/2026-11-24-auto-routing-design.md）。
+// 本文件实现路由策略共用的请求形态抽取与候选键构造：解析链按入口 kind 过滤候选后，
+// 由策略从该候选集里挑一个「最便宜且能胜任」的上游模型。
 //
 // 分两层：
-//   - decideAuto（纯函数）：候选池 + 请求体 → 选定的 ai_model_id 与判定原因。
+//   - 纯函数：候选池 + 请求体 → 选定的 provider_model_id 与判定原因。
 //     不访问数据库、不发网络，全部输入由调用方注入，便于穷举测试。
-//   - resolveAuto（装配层）：取价目、调用决策模型、兜底。任何失败都回退到 primary。
-//
-// 兜底是本设计的核心不变量：auto 不能把一条正常请求变成错误。
+//   - 装配层（proxy.go）：取价目、调用决策模型、守住策略不变量兜底。
 
 import (
 	"encoding/json"
@@ -33,23 +31,18 @@ import (
 	"aigate/internal/provider"
 )
 
-// autoCandidates 从候选池里剔除决策协议模型后返回可用候选。
-//
-// 决策模型必须剔除：它是分类器，不是对话模型，路由过去会被下游入口的协议守卫拒绝。
-func autoCandidates(pool []model.Candidate) []model.Candidate {
+// candidatesForKind 按入口 kind 过滤候选：chat/Responses 排除决策协议模型，
+// 决策入口只保留决策协议模型，两者互为补集。
+func candidatesForKind(pool []model.Candidate, kind IngressKind) []model.Candidate {
 	out := make([]model.Candidate, 0, len(pool))
 	for _, c := range pool {
-		if provider.IsDecisionModelType(c.ModelType) {
+		isDecision := provider.IsDecisionModelType(c.ModelType)
+		if (kind == KindDecision) != isDecision {
 			continue
 		}
 		out = append(out, c)
 	}
 	return out
-}
-
-// isAutoModelName 判定请求里的模型名是否为 auto 伪模型（大小写不敏感）。
-func isAutoModelName(name string) bool {
-	return strings.EqualFold(strings.TrimSpace(name), autoModelName)
 }
 
 // estimateTokens 是请求规模的粗略估算：按 UTF-8 字符数除以 4。
@@ -215,7 +208,7 @@ func buildChoices(priced []pricedCandidate) []provider.DecisionOption {
 	out := make([]provider.DecisionOption, 0, len(priced))
 	for _, p := range priced {
 		out = append(out, provider.DecisionOption{
-			Value:       keys[p.candidate.AIModelID],
+			Value:       keys[p.candidate.ProviderModelID],
 			Description: describeCandidate(p, cheapest, priciest),
 		})
 	}
@@ -233,7 +226,7 @@ func candidateKey(c model.Candidate) string {
 		base = c.ModelName
 	}
 	if base == "" {
-		return fmt.Sprintf("model-%d", c.AIModelID)
+		return fmt.Sprintf("model-%d", c.ProviderModelID)
 	}
 	return base
 }
@@ -250,7 +243,7 @@ func disambiguateKeys(priced []pricedCandidate) map[uint]string {
 		if count[k] > 1 {
 			k = k + "@" + p.candidate.Provider
 		}
-		out[p.candidate.AIModelID] = k
+		out[p.candidate.ProviderModelID] = k
 	}
 	return out
 }
@@ -315,7 +308,7 @@ func resolveAutoChoice(priced []pricedCandidate, options []provider.DecisionOpti
 		}
 	}
 	for _, p := range priced {
-		if strings.EqualFold(keys[p.candidate.AIModelID], choice) {
+		if strings.EqualFold(keys[p.candidate.ProviderModelID], choice) {
 			return p.candidate, true
 		}
 	}

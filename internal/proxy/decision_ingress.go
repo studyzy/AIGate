@@ -98,7 +98,7 @@ func (h *Handler) handleDecision(w http.ResponseWriter, r *http.Request, kind in
 	}
 
 	// 3. 模型解析 + 配额（不做 max_tokens 压制：决策协议没有这个概念）。
-	resolved, ok := h.resolveAndCheckQuota(w, r, key, reqBody)
+	resolved, ok := h.resolveAndCheckQuota(w, r, key, reqBody, KindDecision)
 	if !ok {
 		return
 	}

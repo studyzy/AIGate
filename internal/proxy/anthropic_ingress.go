@@ -61,9 +61,8 @@ const (
 	guardrailAnthropicRoute = "anthropic.messages"
 )
 
-// Anthropic 入站专用错误文案与错误类型（errors.go 保持不动）。
+// Anthropic 入站专用错误文案与错误类型（通用文案在 errors.go）。
 const (
-	msgModelRequired           = "model is required"
 	msgMaxTokensRequired       = "max_tokens is required"
 	msgInvalidUpstreamResponse = "invalid upstream response"
 
@@ -259,7 +258,7 @@ func (h *Handler) handleAnthropicMessages(w http.ResponseWriter, r *http.Request
 	}
 
 	// 6. 模型解析 → 配额检查 → max_tokens 上限 → body 重写。
-	resolved, rewrittenBody, ok := h.prepareForward(w, r, key, openAIBody)
+	resolved, rewrittenBody, ok := h.prepareForward(w, r, key, openAIBody, KindChat)
 	if !ok {
 		return
 	}

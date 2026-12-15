@@ -57,66 +57,48 @@ func (h *Handler) ValidateConfig(ctx context.Context, strategy, raw string) (jso
 // ErrUnknownRoutingStrategy 表示策略名未注册（admin 侧据此返回 400）。
 var ErrUnknownRoutingStrategy = errors.New("unknown routing strategy")
 
-// Preview 实现 admin.RouterPreviewer：对指定规则跑一次策略判断，不发出转发请求。
+// Preview 实现 admin.RouterPreviewer：对指定下游模型跑一次策略判断，不发出转发请求。
 //
 // 决策策略在预览时会真实调用一次决策模型（否则预览结果与线上不一致）；
-// 调用成本照常记账，与线上路径同口径。
+// 调用成本照常记账，与线上路径同口径。策略报错时按线上同样的不变量兜底到首个候选。
 func (h *Handler) Preview(
-	ctx context.Context, routerID, keyID uint, reqBody map[string]any,
+	ctx context.Context, serviceModelID, keyID uint, reqBody map[string]any,
 ) (dto.RouterPreviewResult, error) {
 	key, err := h.store.GetAPIKeyByID(ctx, keyID)
 	if err != nil {
 		return dto.RouterPreviewResult{}, fmt.Errorf("api key %d not found", keyID)
 	}
-	router, err := h.store.GetModelRouter(ctx, routerID)
+	svc, err := h.store.GetServiceModel(ctx, serviceModelID)
 	if err != nil {
-		return dto.RouterPreviewResult{}, fmt.Errorf("router %d not found", routerID)
+		return dto.RouterPreviewResult{}, fmt.Errorf("service model %d not found", serviceModelID)
 	}
-	strategy, err := StrategyByName(router.Strategy)
+	strategy, err := StrategyByName(svc.RoutingStrategy)
 	if err != nil {
 		return dto.RouterPreviewResult{}, err
 	}
-	pool, err := h.store.ListKeyCandidates(ctx, key.ID)
+	pool, err := h.store.MatchTargets(ctx, svc.ID, key)
 	if err != nil {
-		return dto.RouterPreviewResult{}, fmt.Errorf("list candidates: %w", err)
+		return dto.RouterPreviewResult{}, fmt.Errorf("match targets: %w", err)
 	}
-	candidates := autoCandidates(pool)
+	candidates := candidatesForKind(pool, KindChat)
 	if len(candidates) == 0 {
-		return dto.RouterPreviewResult{}, errors.New("this key has no routable candidates")
+		return dto.RouterPreviewResult{}, errors.New("this service model has no routable candidates")
 	}
 
-	result, selErr := strategy.Select(ctx, jsonRaw(router.Config), RouteInput{
-		Router:     router,
-		Key:        key,
-		Candidates: candidates,
-		Request:    requestShape(reqBody),
-		Now:        autoNow(),
+	chosen, result := selectCandidate(ctx, strategy, jsonRaw(svc.RoutingStrategyArgs), RouteInput{
+		ServiceModel: svc,
+		Candidates:   candidates,
+		Request:      requestShape(reqBody),
+		Now:          autoNow(),
 	}, h.strategyDeps())
 
-	out := dto.RouterPreviewResult{RouterID: router.ID, Strategy: router.Strategy}
-	if selErr != nil {
-		// 预览到兜底也是有用信息：告诉管理员「这段请求会回退到 primary」。
-		primary, perr := h.store.ResolvePrimaryForKey(ctx, key)
-		if perr != nil {
-			return dto.RouterPreviewResult{}, fmt.Errorf("strategy failed (%v) and no primary model is available", selErr)
-		}
-		out.Fallback = true
-		out.Cause = string(causeFallbackPrimary)
-		out.Detail = map[string]any{"reason": selErr.Error()}
-		out.AIModelID = primary.AIModelID
-		out.ModelID = primary.ModelID
-		out.ModelName = primary.ModelName
-		return out, nil
-	}
-
-	resolved, err := h.store.ResolveAIModelByID(ctx, result.AIModelID)
-	if err != nil {
-		return dto.RouterPreviewResult{}, fmt.Errorf("resolve routed model: %w", err)
-	}
-	out.AIModelID = resolved.AIModelID
-	out.ModelID = resolved.ModelID
-	out.ModelName = resolved.ModelName
-	out.Cause = result.Cause
-	out.Detail = result.Detail
-	return out, nil
+	return dto.RouterPreviewResult{
+		ServiceModelID:  svc.ID,
+		Strategy:        svc.RoutingStrategy,
+		ProviderModelID: chosen.ProviderModelID,
+		ModelID:         chosen.ModelID,
+		ModelName:       chosen.ModelName,
+		Cause:           result.Cause,
+		Detail:          result.Detail,
+	}, nil
 }
