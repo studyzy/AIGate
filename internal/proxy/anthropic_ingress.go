@@ -19,6 +19,9 @@ package proxy
 //       anthropic-messages 上游 → 原生直通（仅替换 model、施加密钥 max_tokens 上限）；
 //       其余上游               → Anthropic 请求转 OpenAI、OpenAI 响应/SSE 回译；
 //   - 复用既有「密钥鉴权 → 模型解析 → 四级配额（全局→模型→用户→密钥）→ max_tokens 上限」链（prepareForward）。
+//   - 护栏（设计 §5.2）：pre_call 在原始 Anthropic body 上执行，mask/剥离 metadata 后
+//     重建 rawBody → openAIBody → rewrittenBody；响应侧由 guardrailSink 的 After 接入。
+//     Engine 为 nil 时上述步骤全部跳过，未启用护栏的部署行为完全不变。
 
 import (
 	"bytes"
@@ -33,6 +36,8 @@ import (
 	"time"
 
 	"aigate/internal/callback"
+	"aigate/internal/event"
+	"aigate/internal/guardrail"
 	"aigate/internal/httpx"
 	"aigate/internal/model"
 	"aigate/internal/provider"
@@ -51,6 +56,9 @@ const (
 
 	// 直通流转发时的读取缓冲大小。
 	anthropicStreamCopyBuffer = 32 * 1024
+
+	// guardrailAnthropicRoute 是护栏 Meta 的入口标识（设计 §5.2）。
+	guardrailAnthropicRoute = "anthropic.messages"
 )
 
 // Anthropic 入站专用错误文案与错误类型（errors.go 保持不动）。
@@ -257,10 +265,286 @@ func (h *Handler) handleAnthropicMessages(w http.ResponseWriter, r *http.Request
 	}
 	isStream, _ := reqBody["stream"].(bool)
 
-	// 7. 按上游类型分派：Anthropic 上游直通用入站原始 body（保真 cache_control 等）。
+	// 7. 护栏 pre_call（设计 §5.2）：引擎为 nil 时原样返回，后续路径与接入前一致。
+	pre, ok := h.runAnthropicPreCall(w, r, key, resolved, reqBody,
+		rawBody, rewrittenBody, openAIBody, isStream)
+	if !ok {
+		return
+	}
+
+	// 8. 按上游类型分派：Anthropic 上游直通用入站原始 body（保真 cache_control 等）。
 	//    两条路径都经 fallback 循环：首字节写出之前，上游不可用时换下一个候选模型。
-	h.forwardAnthropicWithFallback(w, r, key, resolved, rawBody, rewrittenBody,
-		openAIBody, requestedModel, isStream, start, anthropicInboundHeaders(r))
+	//    sink 挂在循环之外：非流式在此只累积 body，循环返回后由 Commit 统一跑 post_call。
+	if h.guardrails == nil {
+		h.forwardAnthropicWithFallback(w, r, key, resolved, pre.rawBody, pre.rewrittenBody,
+			pre.openAIBody, requestedModel, isStream, start, anthropicInboundHeaders(r))
+		return
+	}
+	sink := newGuardrailSink(&anthropicGuardrailErrorWriter{w: w}, h.guardrails, pre.meta)
+	sink.ctx = r.Context()
+	h.forwardAnthropicWithFallback(sink, r, key, resolved, pre.rawBody, pre.rewrittenBody,
+		pre.openAIBody, requestedModel, isStream, start, anthropicInboundHeaders(r))
+	_ = sink.Commit(newAnthropicResponseSurface)
+}
+
+// --- 护栏接入（设计 §5.2） ---
+
+// anthropicPreCallResult 是 pre_call 之后的转发材料与响应侧要复用的 Meta。
+type anthropicPreCallResult struct {
+	rawBody       []byte
+	rewrittenBody []byte
+	openAIBody    map[string]any
+	meta          guardrail.Meta
+}
+
+// runAnthropicPreCall 在 prepareForward 之后、forwardAnthropicWithFallback 之前执行。
+//
+// 返回值 ok=false 表示已写出响应、调用方必须 return。引擎为 nil 时原样返回入参，
+// 调用方走原有路径，行为与未接入护栏完全一致。
+func (h *Handler) runAnthropicPreCall(
+	w http.ResponseWriter,
+	r *http.Request,
+	key *model.APIKey,
+	primary *model.Resolved,
+	reqBody map[string]any,
+	rawBody, rewrittenBody []byte,
+	openAIBody map[string]any,
+	isStream bool,
+) (anthropicPreCallResult, bool) {
+	out := anthropicPreCallResult{rawBody: rawBody, rewrittenBody: rewrittenBody, openAIBody: openAIBody}
+	if h.guardrails == nil {
+		return out, true
+	}
+	meta := guardrail.Meta{
+		RequestID:  guardrailRequestID(w),
+		Route:      guardrailAnthropicRoute,
+		Event:      guardrail.EventPreCall,
+		InputType:  "request",
+		Stream:     isStream,
+		APIKeyID:   key.ID,
+		UserID:     key.UserID,
+		GroupID:    key.GroupID,
+		Model:      primary.ModelID,
+		AIModelID:  primary.AIModelID,
+		Guardrails: namedGuardrailsFromBody(reqBody),
+	}
+	out.meta = meta
+
+	// 读取点名（只点名启用，无关闭键）后剥离控制键：直通路径原样转发 rawBody，
+	// 不剥离就会把 metadata.guardrails 发给只接受 user_id 的 Anthropic 上游。
+	stripped := guardrail.StripGuardrailMetadata(reqBody)
+	surface := guardrail.NewAnthropicRequestSurface(reqBody)
+	// logging_only 的请求副本在 pre_call 之后投递（§5.5）：defer 覆盖 block/error
+	// 等全部提前返回，被拒绝的请求也只跑请求侧；副本只含字符串。
+	defer submitGuardrailRequestLogCopy(h.guardrails, meta, reqBody)
+	dec, err := h.guardrails.Before(r.Context(), surface, meta)
+	if err != nil {
+		status, _, message := guardrailErrorResponse(err)
+		slog.Warn("guardrail pre_call failed",
+			"error", err, "request_id", meta.RequestID, "route", meta.Route, "status", status)
+		emitGuardrailEngineError(meta, err)
+		if !isStream {
+			setGuardrailOutcomeHeader(w.Header(), guardrail.ActionError)
+		}
+		writeAnthropicError(w, status, anthropicErrorKindForStatus(status), message)
+		return anthropicPreCallResult{}, false
+	}
+
+	setGuardrailNamesHeader(w.Header(), dec)
+	emitGuardrailDecisionEvents(meta, dec)
+	if !isStream && dec != nil {
+		setGuardrailOutcomeHeader(w.Header(), dec.Action)
+	}
+
+	if dec != nil && dec.Action == guardrail.ActionBlock {
+		writeAnthropicError(w, http.StatusBadRequest, kindInvalidRequestError, guardrailBlockedMessage(dec))
+		return anthropicPreCallResult{}, false
+	}
+	// 护栏自身失败且 fail_closed：不能落到末尾按 allow 放行，否则未脱敏内容直送上游。
+	if dec != nil && dec.Action == guardrail.ActionError {
+		slog.Warn("guardrail pre_call unavailable, failing closed",
+			"request_id", meta.RequestID, "route", meta.Route,
+			"guardrail", firstGuardrailName(dec))
+		emitGuardrailEvent(event.TypeGuardrailError, guardrailEventFields{
+			requestID:     meta.RequestID,
+			guardrailName: firstGuardrailName(dec),
+			kind:          firstGuardrailKind(dec),
+			stage:         string(guardrail.EventPreCall),
+			model:         meta.Model,
+			errorType:     errorTypeEvaluateFailed,
+		})
+		if !isStream {
+			setGuardrailOutcomeHeader(w.Header(), guardrail.ActionError)
+		}
+		writeAnthropicError(w, http.StatusServiceUnavailable,
+			anthropicErrorKindForStatus(http.StatusServiceUnavailable),
+			fmt.Sprintf("%s: %s", msgGuardrailUnavailable, firstGuardrailName(dec)))
+		return anthropicPreCallResult{}, false
+	}
+
+	masked := dec != nil && dec.Action == guardrail.ActionMask
+	if masked {
+		if err := guardrail.ApplyDecision(surface, dec); err != nil {
+			slog.Error("guardrail pre_call rewrite rejected",
+				"error", err, "request_id", meta.RequestID)
+			emitGuardrailEvent(event.TypeGuardrailError, guardrailEventFields{
+				requestID: meta.RequestID, stage: string(guardrail.EventPreCall),
+				model: meta.Model, errorType: errorTypeRewriteFailed,
+			})
+			if !isStream {
+				setGuardrailOutcomeHeader(w.Header(), guardrail.ActionError)
+			}
+			writeAnthropicError(w, http.StatusBadRequest, kindInvalidRequestError, msgGuardrailRewriteError)
+			return anthropicPreCallResult{}, false
+		}
+	}
+
+	// mask 回写与 metadata 剥离都会改 reqBody：三个 body 必须由新 rawBody 依次重派生，
+	// 否则直通路径发原文、转换路径发的还是 prepareForward 预生成的旧字节。
+	if masked || stripped {
+		raw, openAI, rewritten, err := h.rebuildAnthropicBodies(surface, key, primary)
+		if err != nil {
+			// 转换失败按 fail_closed 返回 400，不允许带着未脱敏内容继续转发。
+			slog.Error("guardrail anthropic body rebuild rejected",
+				"error", err, "request_id", meta.RequestID)
+			emitGuardrailEvent(event.TypeGuardrailError, guardrailEventFields{
+				requestID: meta.RequestID, stage: string(guardrail.EventPreCall),
+				model: meta.Model, errorType: errorTypeRewriteFailed,
+			})
+			if !isStream {
+				setGuardrailOutcomeHeader(w.Header(), guardrail.ActionError)
+			}
+			writeAnthropicError(w, http.StatusBadRequest, kindInvalidRequestError, msgGuardrailRewriteError)
+			return anthropicPreCallResult{}, false
+		}
+		out.rawBody, out.openAIBody, out.rewrittenBody = raw, openAI, rewritten
+	}
+	return out, true
+}
+
+// rebuildAnthropicBodies 按设计 §5.2 的顺序重建三个 body：
+// 脱敏后的 rawBody → anthropicRequestToOpenAI → rewriteBodyForTarget。
+//
+// 转换函数返回 nil（或错误）时必须拒绝转发：nil body 传给 provider 会发空请求体，
+// 得到一个无声的 400。错误细节只进日志，对外文案恒为英文短句。
+func (h *Handler) rebuildAnthropicBodies(
+	surface guardrail.Surface,
+	key *model.APIKey,
+	primary *model.Resolved,
+) ([]byte, map[string]any, []byte, error) {
+	rawBody, err := surface.Bytes()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if rawBody == nil {
+		return nil, nil, nil, errors.New("guardrail rewrite produced no body")
+	}
+	openAIBody, err := anthropicRequestToOpenAI(rawBody)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if openAIBody == nil {
+		return nil, nil, nil, errors.New("guardrail conversion produced no body")
+	}
+	rewritten := h.rewriteBodyForTarget(openAIBody, key, primary)
+	if rewritten == nil {
+		return nil, nil, nil, errors.New("guardrail body rewrite produced no body")
+	}
+	return rawBody, openAIBody, rewritten, nil
+}
+
+// newAnthropicResponseSurface 是 Anthropic 非流式响应侧 Surface 的构造器。
+// 返回 nil Surface 表示「不是 JSON 对象」：Commit 原样放行、不拦截。
+func newAnthropicResponseSurface(body []byte) (guardrail.Surface, error) {
+	var parsed map[string]any
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, nil
+	}
+	if parsed == nil {
+		return nil, nil
+	}
+	return guardrail.NewAnthropicResponseSurface(parsed), nil
+}
+
+// anthropicGuardrailErrorWriter 把 sink 写出的护栏错误体转成 Anthropic 风格。
+//
+// sink 保持单一职责（不给单个入口加错误格式钩子），适配器只包住 real writer：
+// Header/WriteHeader/Write/Flush/Unwrap 全透传，因此请求日志中间件、SSE 头回滚与
+// post_call 结论头都不受影响。只认 error.type 以 guardrail_ 开头的 OpenAI 风格
+// 错误体（§5.6 的 guardrail_violation / guardrail_unavailable），其余响应逐字透传。
+type anthropicGuardrailErrorWriter struct {
+	w      http.ResponseWriter
+	status int
+}
+
+var (
+	_ http.ResponseWriter                       = (*anthropicGuardrailErrorWriter)(nil)
+	_ http.Flusher                              = (*anthropicGuardrailErrorWriter)(nil)
+	_ interface{ Unwrap() http.ResponseWriter } = (*anthropicGuardrailErrorWriter)(nil)
+)
+
+func (a *anthropicGuardrailErrorWriter) Header() http.Header { return a.w.Header() }
+
+func (a *anthropicGuardrailErrorWriter) WriteHeader(code int) {
+	a.status = code
+	a.w.WriteHeader(code)
+}
+
+func (a *anthropicGuardrailErrorWriter) Write(p []byte) (int, error) {
+	message, ok := anthropicGuardrailErrorMessage(p)
+	if !ok {
+		return a.w.Write(p)
+	}
+	kind := anthropicErrorKindForStatus(a.status)
+	body, err := json.Marshal(map[string]any{
+		"type":  "error",
+		"error": map[string]any{"type": kind, "message": message},
+	})
+	if err != nil {
+		return a.w.Write(p)
+	}
+	// 与 writeAnthropicError 的 json.Encoder.Encode 一样以换行收尾。
+	if _, err := a.w.Write(append(body, '\n')); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+func (a *anthropicGuardrailErrorWriter) Flush() {
+	if f, ok := a.w.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (a *anthropicGuardrailErrorWriter) Unwrap() http.ResponseWriter { return a.w }
+
+// anthropicGuardrailErrorMessage 识别护栏错误体并拼出对外 message（护栏名 + 原因），
+// 文案里不出现命中内容或 reason 原文（§安全要求 3）。
+func anthropicGuardrailErrorMessage(body []byte) (string, bool) {
+	var parsed struct {
+		Type  string `json:"type"`
+		Error *struct {
+			Type          string `json:"type"`
+			Message       string `json:"message"`
+			GuardrailName string `json:"guardrail_name"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return "", false
+	}
+	// Anthropic 原生错误体带顶层 type:"error"，不是本适配器的目标。
+	if parsed.Type == "error" || parsed.Error == nil ||
+		!strings.HasPrefix(parsed.Error.Type, "guardrail_") {
+		return "", false
+	}
+	message := parsed.Error.Message
+	if message == "" {
+		message = msgGuardrailBlocked
+	}
+	if name := parsed.Error.GuardrailName; name != "" && !strings.Contains(message, name) {
+		message = fmt.Sprintf("%s: %s", message, name)
+	}
+	return message, true
 }
 
 // anthropicInboundHeaders 取出必须原样透传给 Anthropic 上游的入站协议头。
@@ -297,6 +581,7 @@ func (h *Handler) forwardAnthropicWithFallback(
 	for attempt := 0; ; attempt++ {
 		target := h.nextFallbackTarget(chain, tried)
 		if target == nil {
+			abortGuardrailSink(w, nil)
 			writeAnthropicError(w, http.StatusBadGateway, kindAPIError, msgUpstreamConnect)
 			return
 		}
@@ -321,6 +606,14 @@ func (h *Handler) forwardAnthropicWithFallback(
 			body := rewrittenBody
 			if isFallbackTarget(primary, target) {
 				body = h.rewriteBodyForTarget(openAIBody, key, target)
+				if body == nil {
+					// null body 传给 provider 会发出空请求体，得到无声的 400。
+					slog.Error("anthropic fallback body rewrite failed",
+						"error", "rewrite returned nil", "model", target.ModelID)
+					abortGuardrailSink(w, nil)
+					writeAnthropicError(w, http.StatusInternalServerError, kindAPIError, msgInternalError)
+					return
+				}
 			}
 			outcome = h.openAIConversionAttempt(w, attemptCtx, key, target, body, requestedModel, isStream, start)
 		}
@@ -335,7 +628,12 @@ func (h *Handler) forwardAnthropicWithFallback(
 		if outcome.err != nil && !outcome.committed {
 			// 链已用尽（或该失败不可 fallback）且尚未写出任何字节：回写 502。
 			// 错误细节只进日志，不回显给调用方（避免泄漏内网地址/拓扑）。
+			abortGuardrailSink(w, outcome.err)
 			writeAnthropicError(w, http.StatusBadGateway, kindAPIError, msgUpstreamConnect)
+		}
+		// 上游流中途失败（已写出字节）：缓冲由 sink 丢弃，内层照常按 committed 收尾。
+		if outcome.err != nil && outcome.committed {
+			abortGuardrailSink(w, outcome.err)
 		}
 		return
 	}
@@ -393,7 +691,8 @@ func (h *Handler) anthropicPassthroughAttempt(
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(resp.StatusCode)
 		_, _ = w.Write(body)
-		h.logUsage(ctx, key, target, anthropicUsageFromBody(body), resp.StatusCode, start)
+		// 护栏启用时推迟到 sink.Commit：post_call block 会把最终状态码改成 400。
+		h.logUsageDeferred(ctx, w, key, target, anthropicUsageFromBody(body), resp.StatusCode, start)
 		return attemptOutcome{committed: true}
 	}
 
@@ -408,7 +707,7 @@ func (h *Handler) anthropicPassthroughAttempt(
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(resp.StatusCode)
 		_, _ = w.Write(respBody)
-		h.logUsage(ctx, key, target, anthropicUsageFromBody(respBody), resp.StatusCode, start)
+		h.logUsageDeferred(ctx, w, key, target, anthropicUsageFromBody(respBody), resp.StatusCode, start)
 		return attemptOutcome{committed: true}
 	}
 
@@ -440,7 +739,7 @@ func (h *Handler) anthropicPassthroughAttempt(
 			break
 		}
 	}
-	h.logUsage(ctx, key, target, usage.usage(), resp.StatusCode, start)
+	h.logUsageDeferred(ctx, w, key, target, usage.usage(), resp.StatusCode, start)
 	return attemptOutcome{committed: true}
 }
 
@@ -481,7 +780,8 @@ func (h *Handler) openAIConversionAttempt(
 			if tw.Wrote() {
 				// 已写出部分事件后中断：不补发收尾事件，让客户端感知到流不完整。
 				slog.Error("upstream stream error after output", "error", err, "model", target.ModelID)
-				h.logUsage(ctx, key, target, streamResultUsage(result), http.StatusBadGateway, start)
+				abortGuardrailSink(w, err)
+				h.logUsageDeferred(ctx, w, key, target, streamResultUsage(result), http.StatusBadGateway, start)
 				return attemptOutcome{committed: true}
 			}
 			// 错误细节只进日志，不回显给调用方（避免泄漏内网地址/拓扑）。
@@ -493,13 +793,13 @@ func (h *Handler) openAIConversionAttempt(
 			if failure.retryable && fallbackEnabled(target) {
 				return attemptOutcome{failure: &failure}
 			}
-			h.logUsage(ctx, key, target, streamResultUsage(result), statusCode, start)
+			h.logUsageDeferred(ctx, w, key, target, streamResultUsage(result), statusCode, start)
 			writeAnthropicError(w, statusCode, anthropicErrorKindForStatus(statusCode),
 				upstreamStatusMessage(statusCode))
 			return attemptOutcome{committed: true}
 		}
 		tw.Finish()
-		h.logUsage(ctx, key, target, streamResultUsage(result), statusCode, start)
+		h.logUsageDeferred(ctx, w, key, target, streamResultUsage(result), statusCode, start)
 		return attemptOutcome{committed: true}
 	}
 
@@ -517,14 +817,14 @@ func (h *Handler) openAIConversionAttempt(
 		if failure.retryable && fallbackEnabled(target) {
 			return attemptOutcome{failure: &failure}
 		}
-		h.logUsage(ctx, key, target, completionResultUsage(result), statusCode, start)
+		h.logUsageDeferred(ctx, w, key, target, completionResultUsage(result), statusCode, start)
 		writeAnthropicError(w, statusCode, anthropicErrorKindForStatus(statusCode),
 			upstreamStatusMessage(statusCode))
 		return attemptOutcome{committed: true}
 	}
 	body, convErr := openAIResponseToAnthropic(result.Body, requestedModel)
 	if convErr != nil {
-		h.logUsage(ctx, key, target, completionResultUsage(result), http.StatusBadGateway, start)
+		h.logUsageDeferred(ctx, w, key, target, completionResultUsage(result), http.StatusBadGateway, start)
 		writeAnthropicError(w, http.StatusBadGateway, kindAPIError, msgInvalidUpstreamResponse)
 		return attemptOutcome{committed: true}
 	}
@@ -532,7 +832,7 @@ func (h *Handler) openAIConversionAttempt(
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(body)
-	h.logUsage(ctx, key, target, completionResultUsage(result), http.StatusOK, start)
+	h.logUsageDeferred(ctx, w, key, target, completionResultUsage(result), http.StatusOK, start)
 	return attemptOutcome{committed: true}
 }
 

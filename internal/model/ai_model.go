@@ -173,7 +173,7 @@ func (s *Store) UpdateAIModel(ctx context.Context, id uint, fields map[string]an
 	return s.GetAIModel(ctx, id)
 }
 
-// DeleteAIModel 删除模型并清理其密钥绑定与价目快照（单事务）。
+// DeleteAIModel 删除模型并清理其密钥绑定、价目快照与护栏绑定（单事务）。
 // 与来源仓库语义一致：若被删模型是某密钥的 primary 且该密钥仍绑定其他模型，
 // 先把剩余绑定中 sort_order 最小（并列取 id 最小）者提升为 primary，再清理绑定。
 func (s *Store) DeleteAIModel(ctx context.Context, id uint) error {
@@ -183,6 +183,11 @@ func (s *Store) DeleteAIModel(ctx context.Context, id uint) error {
 		}
 		if err := tx.Where("ai_model_id = ?", id).Delete(&APIKeyModel{}).Error; err != nil {
 			return fmt.Errorf("delete model bindings: %w", err)
+		}
+		// 模型级护栏绑定随模型一起删除，避免留下指向不存在模型的悬空绑定。
+		if err := tx.Where("scope = ? AND target_id = ?", GuardrailScopeModel, id).
+			Delete(&GuardrailBinding{}).Error; err != nil {
+			return fmt.Errorf("delete guardrail bindings: %w", err)
 		}
 		// 价目快照随模型一起删除，避免留下无人引用、也不会再被计价读取的历史行。
 		if err := tx.Where("ai_model_id = ?", id).Delete(&AIModelPrice{}).Error; err != nil {

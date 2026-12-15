@@ -75,7 +75,7 @@ func newRequestLogServer(t *testing.T) (*httptest.Server, *model.Store, string, 
 	store := newTestStore(t)
 	fake := &fakeReader{}
 	mux := http.NewServeMux()
-	admin.Register(mux, store, billing.NewStoreSource(store), fake, nil)
+	admin.Register(mux, store, billing.NewStoreSource(store), fake, nil, nil)
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	_, token := seedAdmin(t, store)
@@ -139,7 +139,7 @@ func TestRequestLogs_RequiresAdmin(t *testing.T) {
 func TestRequestLogs_NoReaderNotRegistered(t *testing.T) {
 	store := newTestStore(t)
 	mux := http.NewServeMux()
-	admin.Register(mux, store, billing.NewStoreSource(store), nil, nil)
+	admin.Register(mux, store, billing.NewStoreSource(store), nil, nil, nil)
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	_, token := seedAdmin(t, store)

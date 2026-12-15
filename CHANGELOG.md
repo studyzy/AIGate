@@ -33,6 +33,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   helpers with the existing `langfuse` implementation and needs no new dependencies. See
   `docs/log-callback.md`.
 
+### Added
+
+- **Guardrails now inspect request and response text on every inference ingress** — four
+  kinds (`keyword`, `llm_judge`, `decision_model`, `http`), three stages (`pre_call`,
+  `post_call`, `logging_only`) and site/model/key bindings, all configured through the new
+  `/admin/guardrails*` and `/admin/guardrail-runs*` admin routes and the "Guardrails" console
+  page. `pre_call` can block (`400 guardrail_violation`) or mask text before it reaches the
+  upstream; `post_call` runs on the response side; `logging_only` only records hits and never
+  changes traffic. Streaming uses `off` / `observe` / `buffer` modes, with v1 fixed to
+  `block_only` rewriting. Guardrails are additive: with none configured the data-plane
+  behaviour is unchanged apart from one atomic snapshot read.
+- **Three incremental response headers and three webhook events make guardrail decisions
+  observable.** `X-AIGate-Guardrails` lists the executed guardrails, `X-AIGate-Guardrail-Outcome`
+  gives the final decision (`allow` / `flag` / `mask` / `block` / `error`), and
+  `X-AIGate-Request-Id` (shared with the existing request-log contract) correlates a request
+  with its `guardrail_runs` rows. The new `guardrail.blocked`, `guardrail.flagged` and
+  `guardrail.error` event types can be subscribed to like any other webhook event. Error bodies
+  keep the standard envelope but may set `type` to `guardrail_violation` (`400`),
+  `guardrail_unavailable` (`503` under `fail_closed`), `unknown_guardrail` (`400`) or
+  `guardrail_reload_failed` (`500` on the admin plane), plus `guardrail_name`,
+  `guardrail_kind`, `stage` and `categories`.
+- **Preset patterns, policy templates and a test panel** — 85 embedded content-filter
+  patterns with RE2-compatible assertions (`/admin/guardrails/presets`, `/admin/guardrails/kinds`),
+  16 policy templates that instantiate in one transaction and always produce **disabled,
+  unbound** guardrails (`/admin/guardrails/templates`, `.../templates/{id}/instantiate`), and
+  `POST /admin/guardrails/{id}/test` for trying a configuration against sample text. The test
+  panel does not write `guardrail_runs` or emit webhooks, but judge/decision/HTTP guardrails
+  **do make real upstream calls**, so it is rate-limited to 20 calls per minute per admin.
+- **`-guardrail-run-retention-days`** (`AIGATE_GUARDRAIL_RUN_RETENTION_DAYS`, default `0` =
+  keep forever, `0`–`36500`) controls pruning of `guardrail_runs` rows, with the same
+  "prune once at startup, then hourly" behaviour as `webhook-delivery-retention-days` /
+  `response-retention-days`. Audit records therefore do not grow forever only when an operator
+  explicitly opts in.
+- **MySQL schema migration** — three new tables (`guardrails`, `guardrail_bindings`,
+  `guardrail_runs`) in `sql/init.sql` for fresh installs, plus the idempotent
+  `sql/20261214-guardrails.sql` for in-place upgrades. No existing table is altered; SQLite
+  continues to be handled by `AutoMigrate`. Deployment, operations and the v1 known limits are
+  documented in `docs/guardrail.zh-CN.md`.
+- **The caller cannot weaken a guardrail through the request.** `metadata.guardrails` only
+  *names* guardrails to enable and is stripped before forwarding; there is no opt-out key, so
+  disabling a guardrail is an admin-console action (`enabled=false` or removing bindings).
+
 ### Fixed
 
 - **The provider form no longer discards an API key silently.** Typing a key without a

@@ -29,6 +29,8 @@ import (
 
 	"aigate/internal/callback"
 	"aigate/internal/event"
+	"aigate/internal/guardrail"
+	"aigate/internal/guardrail/preset"
 	"aigate/internal/httpx"
 	"aigate/internal/model"
 	"aigate/internal/provider"
@@ -77,6 +79,26 @@ type Handler struct {
 	// maxBodyBytes 是数据面请求体上限（-max-request-body-mb）；0 表示沿用 httpx.MaxBodyBytes。
 	// 装配阶段由 SetMaxRequestBodyBytes 设置，运行期只读，故不需要加锁。
 	maxBodyBytes int64
+
+	// guardrails 是护栏引擎（设计 §数据面调用顺序）；nil 表示本次部署未启用护栏，
+	// 入口的所有护栏步骤被跳过，行为与接入前完全一致。
+	// 装配阶段由 SetGuardrailEngine 设置，运行期只读（引擎自身并发安全），故不需要加锁。
+	guardrails *guardrail.Engine
+}
+
+// SetGuardrailEngine 装配护栏引擎。传入 nil 表示关闭护栏（所有护栏步骤跳过）。
+//
+// 这里会显式预热 preset 数据：预置模式的加载在首次 Lookup/Names 触发（sync.Once），
+// 其数据错误以 panic 形式暴露。必须在启动期把它触发出来，而不是让首个命中
+// patterns[].preset 的请求去承担一次进程级 panic。
+func (h *Handler) SetGuardrailEngine(eng *guardrail.Engine) {
+	if eng == nil {
+		h.guardrails = nil
+		return
+	}
+	h.guardrails = eng
+	// 预热只为触发加载与数据校验，返回值不用。
+	_ = preset.Names()
 }
 
 // SetMaxRequestBodyBytes 设置数据面请求体上限（字节）；n <= 0 时恢复默认 httpx.MaxBodyBytes。
@@ -162,8 +184,26 @@ func (h *Handler) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 	}
 	isStreaming, _ := reqBody["stream"].(bool)
 
-	// 4. 按模型类型分派到上游 provider（失败时按 L1 重试 → L3 fallback 依次尝试）。
-	h.forwardChatWithFallback(w, r, key, resolved, reqBody, modifiedBody, isStreaming, start)
+	// 4. 护栏 pre_call（设计 §数据面调用顺序 第 4 步）：引擎为 nil 时原样返回，
+	//    后续路径与未接入护栏时完全一致。
+	pre, ok := h.runChatPreCall(w, r, key, resolved, reqBody, modifiedBody, isStreaming)
+	if !ok {
+		return
+	}
+	modifiedBody = pre.body
+
+	// 5. 按模型类型分派到上游 provider（失败时按 L1 重试 → L3 fallback 依次尝试）。
+	//    sink 挂在整个降级/重试循环之外：非流式在这里只累积 body，循环返回后
+	//    由 Commit 统一跑 post_call 并下发（设计 §响应侧接入点 不变式 1）。
+	if h.guardrails == nil {
+		// 未启用护栏：writer 原样透传，行为与接入前逐字一致。
+		h.forwardChatWithFallback(w, r, key, resolved, reqBody, modifiedBody, isStreaming, start)
+		return
+	}
+	sink := newGuardrailSink(w, h.guardrails, pre.meta)
+	sink.ctx = r.Context()
+	h.forwardChatWithFallback(sink, r, key, resolved, reqBody, modifiedBody, isStreaming, start)
+	_ = sink.Commit(newChatResponseSurface)
 }
 
 // forwardChatWithFallback 把 chat 请求交给 provider 管线，并在**首字节写出之前**按
@@ -189,6 +229,7 @@ func (h *Handler) forwardChatWithFallback(
 		target := h.nextFallbackTarget(chain, tried)
 		if target == nil {
 			// 链已用尽：按最后一次失败回写（调用方在循环内已处理，这里只是防御）。
+			abortGuardrailSink(w, nil)
 			httpx.WriteError(w, http.StatusBadGateway, msgUpstreamConnect)
 			return
 		}
@@ -225,7 +266,13 @@ func (h *Handler) forwardChatWithFallback(
 			}
 			h.observeAttempt(target, outcome)
 			if outcome.err != nil && !wrote {
+				abortGuardrailSink(w, outcome.err)
 				httpx.WriteError(w, http.StatusBadGateway, msgUpstreamConnect)
+			}
+			// 上游流中途失败且已写出字节：内层按 committed 语义收尾，缓冲内容
+			// 必须丢弃，Commit 不再跑 After（§5.4）。
+			if outcome.err != nil && wrote {
+				abortGuardrailSink(w, outcome.err)
 			}
 			return
 		}
@@ -247,13 +294,20 @@ func (h *Handler) forwardChatWithFallback(
 			if isUpstreamBodyReadError(outcome.err) {
 				h.logUsage(ctx, key, target, nil, http.StatusInternalServerError, start)
 			}
+			abortGuardrailSink(w, outcome.err)
 			httpx.WriteError(w, http.StatusBadGateway, msgUpstreamConnect)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(statusCode)
 		_, _ = w.Write(result.Body)
-		h.logUsage(ctx, key, target, result.Usage, statusCode, start)
+		// 降级循环写出非 2xx 时以错误收尾：Abort 保留内层错误响应、令 Commit 直接放行。
+		if statusCode >= http.StatusBadRequest {
+			abortGuardrailSink(w, nil)
+		}
+		// 护栏启用时把记账推迟到 sink.Commit：post_call 可能把结论改成 block（400），
+		// 而 token 已经在上游消耗，用量行必须记最终状态码（设计 §5.1、§5.7）。
+		h.logUsageDeferred(ctx, w, key, target, result.Usage, statusCode, start)
 		return
 	}
 }
@@ -294,7 +348,9 @@ func (h *Handler) chatStreamAttempt(
 		usage = result.Usage
 	}
 	if result != nil || statusCode != 0 {
-		h.logUsage(ctx, key, target, usage, statusCode, start)
+		// 护栏启用时 w 是 sink：推迟到 Commit 按最终状态码记账（§5.7），
+		// buffer block 的 400 才能进用量行；引擎为 nil 时逐字等价于原 logUsage。
+		h.logUsageDeferred(ctx, w, key, target, usage, statusCode, start)
 	}
 	return attemptOutcome{committed: sw.wrote}, sw.wrote
 }

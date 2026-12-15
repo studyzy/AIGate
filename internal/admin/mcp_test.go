@@ -87,7 +87,7 @@ func newMCPFixture(t *testing.T) mcpFixture {
 	src := billing.NewStoreSource(store)
 	gw := mcp.NewGateway(store)
 	mux := http.NewServeMux()
-	admin.Register(mux, store, src, nil, gw)
+	admin.Register(mux, store, src, nil, gw, nil)
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	_, token := seedAdmin(t, store)

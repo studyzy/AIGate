@@ -52,6 +52,8 @@ import (
 	"time"
 
 	"aigate/internal/callback"
+	"aigate/internal/event"
+	"aigate/internal/guardrail"
 	"aigate/internal/httpx"
 	"aigate/internal/model"
 	"aigate/internal/provider"
@@ -63,6 +65,9 @@ const (
 
 	// responsesIDPrefix 是网关生成的响应 ID 前缀；随机部分为 32 位十六进制。
 	responsesIDPrefix = "resp_"
+
+	// responsesRoute 是 Responses 入口的护栏路由标识（设计 §5.3）。
+	responsesRoute = "responses"
 )
 
 // Responses 入口专用错误文案（恒英文）。
@@ -160,6 +165,14 @@ func (h *Handler) handleResponses(w http.ResponseWriter, r *http.Request) {
 	// 原样下发会被上游 400。这里按模型声明再收敛一次，只收紧、不放大。
 	capOutputBudgetByModel(reqBody, resolved)
 
+	// 护栏 pre_call（设计 §5.3）：必须在 background 分支**之前**，且排在
+	//    prepareResponsesState 之后（扫描的 input 已含拼好的历史）。mask 只原地改写 reqBody，
+	//    三条转发路径各自从 reqBody 派生 body，入口胶水不再调任何转换器（否则双重转换）。
+	pre, ok := h.runResponsesPreCall(w, r, key, resolved, reqBody, isStream)
+	if !ok {
+		return
+	}
+
 	// 7. background:true：落 queued 行 → 立即返回 → goroutine 后台执行（design §5.6）。
 	//    必须排在 §5.4.1 第 4/5 步**之后**：模型解析与配额拒绝属于「请求未被受理」，
 	//    先建行会让被拒请求在表里留下永远 queued 的孤儿行。
@@ -171,7 +184,140 @@ func (h *Handler) handleResponses(w http.ResponseWriter, r *http.Request) {
 		h.startResponsesBackground(w, r, key, resolved, state, reqBody, requestedModel)
 		return
 	}
-	h.forwardResponsesWithFallback(w, r, key, resolved, reqBody, requestedModel, isStream, start, state)
+	// 6. 按上游协议分派；sink 挂在整个降级/重试循环之外，循环返回后由 Commit
+	//    统一跑响应侧 post_call（设计 §5.3、§响应侧接入点）。引擎为 nil 时 writer
+	//    原样透传，行为与接入前逐字一致。
+	if h.guardrails == nil {
+		h.forwardResponsesWithFallback(w, r, key, resolved, reqBody, requestedModel, isStream, start, state)
+		return
+	}
+	sink := newGuardrailSink(w, h.guardrails, pre)
+	sink.ctx = r.Context()
+	h.forwardResponsesWithFallback(sink, r, key, resolved, reqBody, requestedModel, isStream, start, state)
+	_ = sink.Commit(newResponsesResponseSurface)
+}
+
+// runResponsesPreCall 在 Responses 原生 body 上执行 pre_call 护栏。
+//
+// 返回 false 表示已写出响应、调用方必须 return。引擎为 nil 时全部跳过（连
+// metadata.guardrails 都不读不剥离），未启用护栏的部署行为完全不变。
+//
+// 与 chat 入口的差别只有两处：Surface 用 NewResponsesRequestSurface；mask 命中后
+// 只调 ApplyDecision 原地改写 reqBody，不重新生成转发字节——直通/转换/messages 三条
+// 路径都在各自函数内部从 reqBody 派生 body，再调一次转换器就是双重转换。
+//
+// 返回响应侧要复用的 Meta（供入口层构造 sink）；引擎为 nil 时返回零值 Meta。
+func (h *Handler) runResponsesPreCall(
+	w http.ResponseWriter,
+	r *http.Request,
+	key *model.APIKey,
+	resolved *model.Resolved,
+	reqBody map[string]any,
+	isStream bool,
+) (guardrail.Meta, bool) {
+	if h.guardrails == nil {
+		return guardrail.Meta{}, true
+	}
+	// 1. 读取 metadata 点名的护栏（只点名启用，无关闭键），读后剥离控制键。
+	named := namedGuardrailsFromBody(reqBody)
+	guardrail.StripGuardrailMetadata(reqBody)
+
+	meta := guardrail.Meta{
+		RequestID:  guardrailRequestID(w),
+		Route:      responsesRoute,
+		Event:      guardrail.EventPreCall,
+		InputType:  "request",
+		Stream:     isStream,
+		APIKeyID:   key.ID,
+		UserID:     key.UserID,
+		GroupID:    key.GroupID,
+		Model:      resolved.ModelID,
+		AIModelID:  resolved.AIModelID,
+		Guardrails: named,
+	}
+	surface := guardrail.NewResponsesRequestSurface(reqBody)
+	// logging_only 的请求副本在 pre_call 之后投递（§5.5）：defer 覆盖 block/error
+	// 等全部提前返回；副本只含字符串，不持有 Surface 或 body 的 map 引用。
+	defer submitGuardrailRequestLogCopy(h.guardrails, meta, reqBody)
+	// 流式结论要到流结束才产生，首字节前只写 X-AIGate-Guardrails（§5.6）。
+	writeOutcome := !isStream
+	dec, err := h.guardrails.Before(r.Context(), surface, meta)
+	if err != nil {
+		status, typ, message := guardrailErrorResponse(err)
+		slog.Warn("guardrail pre_call failed",
+			"error", err, "request_id", meta.RequestID, "route", meta.Route, "status", status)
+		emitGuardrailEngineError(meta, err)
+		if writeOutcome {
+			setGuardrailOutcomeHeader(w.Header(), guardrail.ActionError)
+		}
+		writeGuardrailError(w, status, guardrailErrorDetail{
+			Type: typ, Message: message, Stage: string(guardrail.EventPreCall),
+		})
+		// 被 pre_call 拦截的请求不记主请求用量（§5.7）：未产生上游调用。
+		return guardrail.Meta{}, false
+	}
+
+	setGuardrailNamesHeader(w.Header(), dec)
+	emitGuardrailDecisionEvents(meta, dec)
+	if writeOutcome && dec != nil {
+		setGuardrailOutcomeHeader(w.Header(), dec.Action)
+	}
+
+	if dec != nil && dec.Action == guardrail.ActionBlock {
+		writeGuardrailError(w, http.StatusBadRequest, guardrailErrorDetail{
+			Type:          guardrailViolationType,
+			Message:       guardrailBlockedMessage(dec),
+			GuardrailName: firstGuardrailName(dec),
+			GuardrailKind: firstGuardrailKind(dec),
+			Stage:         string(guardrail.EventPreCall),
+			Categories:    decisionCategories(dec),
+		})
+		return guardrail.Meta{}, false
+	}
+
+	// fail_closed 的护栏运行期失败被引擎聚合成 ActionError（不是 error 返回）。
+	// 必须按 §5.6 回 503 guardrail_unavailable，绝不能落到末尾按 allow 放行。
+	if dec != nil && dec.Action == guardrail.ActionError {
+		slog.Warn("guardrail pre_call unavailable, failing closed",
+			"request_id", meta.RequestID, "route", meta.Route,
+			"guardrail", firstGuardrailName(dec))
+		emitGuardrailEvent(event.TypeGuardrailError, guardrailEventFields{
+			requestID:     meta.RequestID,
+			guardrailName: firstGuardrailName(dec),
+			kind:          firstGuardrailKind(dec),
+			stage:         string(guardrail.EventPreCall),
+			model:         meta.Model,
+			errorType:     errorTypeEvaluateFailed,
+		})
+		writeGuardrailError(w, http.StatusServiceUnavailable, guardrailErrorDetail{
+			Type:          guardrailUnavailableType,
+			Message:       msgGuardrailUnavailable,
+			GuardrailName: firstGuardrailName(dec),
+			GuardrailKind: firstGuardrailKind(dec),
+			Stage:         string(guardrail.EventPreCall),
+		})
+		return guardrail.Meta{}, false
+	}
+
+	if dec != nil && dec.Action == guardrail.ActionMask {
+		if err := guardrail.ApplyDecision(surface, dec); err != nil {
+			slog.Error("guardrail pre_call rewrite rejected",
+				"error", err, "request_id", meta.RequestID)
+			emitGuardrailEvent(event.TypeGuardrailError, guardrailEventFields{
+				requestID: meta.RequestID, stage: string(guardrail.EventPreCall),
+				model: meta.Model, errorType: errorTypeRewriteFailed,
+			})
+			if writeOutcome {
+				setGuardrailOutcomeHeader(w.Header(), guardrail.ActionError)
+			}
+			writeGuardrailError(w, http.StatusInternalServerError, guardrailErrorDetail{
+				Type: "error", Message: msgGuardrailRewriteError, Stage: string(guardrail.EventPreCall),
+			})
+			return guardrail.Meta{}, false
+		}
+		// 没有 body 重建：mask 已经原地改写 reqBody，转发路径各自从它派生字节。
+	}
+	return meta, true
 }
 
 // forwardResponsesWithFallback 在 Responses 入口按 L1 重试 → L3 fallback 的顺序尝试候选模型。
@@ -240,7 +386,12 @@ func (h *Handler) forwardResponsesWithFallback(
 		}
 		if outcome.err != nil && !outcome.committed {
 			// 链已用尽且尚未写出任何字节：回写 502。细节只进日志，不回显内网地址/拓扑。
+			abortGuardrailSink(w, outcome.err)
 			httpx.WriteError(w, http.StatusBadGateway, msgUpstreamConnect)
+		}
+		// 上游流中途失败（已写出字节）：缓冲由 sink 丢弃，内层照常按 committed 收尾。
+		if outcome.err != nil && outcome.committed {
+			abortGuardrailSink(w, outcome.err)
 		}
 		return
 	}
@@ -405,7 +556,7 @@ func (h *Handler) forwardViaChatConversion(
 			slog.Debug("upstream stream ended after terminal event", "error", err, "model", resolved.ModelID)
 			h.persistResponsesStream(r, key, state, respID, requestedModel, reqBody,
 				tw.responsesStreamTranslator)
-			h.logUsage(ctx, key, resolved, streamResultUsage(result), http.StatusOK, start)
+			h.logUsageDeferred(ctx, w, key, resolved, streamResultUsage(result), http.StatusOK, start)
 			return attemptOutcome{committed: true}
 		}
 		if err != nil {
@@ -422,10 +573,13 @@ func (h *Handler) forwardViaChatConversion(
 			// 「出错」不等于「没成本」（与取消/后台失败同一口径），漏记会让同步与后台
 			// 两条路径的配额/计费口径不一致。记账放在写出错误响应之前，与下面
 			// 「上游状态码异常」分支的形态一致。
-			h.logUsage(ctx, key, resolved, streamResultUsage(result), http.StatusBadGateway, start)
+			h.logUsageDeferred(ctx, w, key, resolved, streamResultUsage(result), http.StatusBadGateway, start)
 			// 读取出错（连接重置、单行超限、超时等）且已写出部分事件：内容可能不完整，
 			// 必须以 response.failed 收尾，否则客户端只拿到半截事件、永远等不到终态。
 			// 注意这条路径**不**调用 Finish()：干净 EOF 才走 Finish（正常完成）。
+			// 上游中途失败：先丢弃 sink 已缓冲的半截 SSE，再让翻译器补收尾事件
+			// （两者都是内层既有语义，不改动 committed 判据）。
+			abortGuardrailSink(w, err)
 			tw.Abort("upstream stream read error: " + err.Error())
 			return attemptOutcome{committed: true}
 		}
@@ -437,7 +591,7 @@ func (h *Handler) forwardViaChatConversion(
 				failure := upstreamFailure{retryable: true, status: statusCode}
 				return attemptOutcome{failure: &failure}
 			}
-			h.logUsage(ctx, key, resolved, streamResultUsage(result), statusCode, start)
+			h.logUsageDeferred(ctx, w, key, resolved, streamResultUsage(result), statusCode, start)
 			// 上游已经写出了状态码与错误体（provider 会把 4xx 的 body 原样透传到 w），只是翻译器
 			// 尚未产出任何 Responses 事件。此时若再用本地拼的 "upstream returned status N" 覆盖，
 			// 调用方就永远看不到真实原因（配额耗尽 / max_tokens 超限 / 参数非法）。
@@ -450,7 +604,7 @@ func (h *Handler) forwardViaChatConversion(
 		tw.Finish()
 		h.persistResponsesStream(r, key, state, respID, requestedModel, reqBody,
 			tw.responsesStreamTranslator)
-		h.logUsage(ctx, key, resolved, streamResultUsage(result), statusCode, start)
+		h.logUsageDeferred(ctx, w, key, resolved, streamResultUsage(result), statusCode, start)
 		return attemptOutcome{committed: true}
 	}
 
@@ -488,12 +642,12 @@ func (h *Handler) forwardViaChatConversion(
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(statusCode)
 		_, _ = w.Write(upstreamBody)
-		h.logUsage(ctx, key, resolved, completionResultUsage(result), statusCode, start)
+		h.logUsageDeferred(ctx, w, key, resolved, completionResultUsage(result), statusCode, start)
 		return attemptOutcome{committed: true}
 	}
 	out, err := chatResponseToResponsesWithTools(result.Body, requestedModel, respID, tools)
 	if err != nil {
-		h.logUsage(ctx, key, resolved, completionResultUsage(result), http.StatusBadGateway, start)
+		h.logUsageDeferred(ctx, w, key, resolved, completionResultUsage(result), http.StatusBadGateway, start)
 		slog.Error("chat to responses conversion failed", "error", err, "model", resolved.ModelID)
 		httpx.WriteError(w, http.StatusBadGateway, msgResponsesInvalidUpstream)
 		return attemptOutcome{committed: true}
@@ -510,7 +664,7 @@ func (h *Handler) forwardViaChatConversion(
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(out)
-	h.logUsage(ctx, key, resolved, completionResultUsage(result), http.StatusOK, start)
+	h.logUsageDeferred(ctx, w, key, resolved, completionResultUsage(result), http.StatusOK, start)
 	return attemptOutcome{committed: true}
 }
 
@@ -702,7 +856,7 @@ func (h *Handler) forwardResponsesPassthrough(
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(resp.StatusCode)
 		_, _ = w.Write(respBody)
-		h.logUsage(ctx, key, resolved, providerUsageFromResponsesBody(respBody), resp.StatusCode, start)
+		h.logUsageDeferred(ctx, w, key, resolved, providerUsageFromResponsesBody(respBody), resp.StatusCode, start)
 		return attemptOutcome{committed: true}
 	}
 
@@ -733,7 +887,7 @@ func (h *Handler) forwardResponsesPassthrough(
 		h.persistResponsesState(r.Context(), key, respID, state, requestedModel, items,
 			marshalJSONOrEmpty(terminal))
 	}
-	h.logUsage(ctx, key, resolved, sink.usage, resp.StatusCode, start)
+	h.logUsageDeferred(ctx, w, key, resolved, sink.usage, resp.StatusCode, start)
 	return attemptOutcome{committed: true}
 }
 

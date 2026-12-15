@@ -277,7 +277,12 @@ type env struct {
 }
 
 // newEnv 组装一套完整夹具（含用量写入器并在用例结束排空）。
-func newEnv(t *testing.T, respond func(w http.ResponseWriter, r *http.Request)) *env {
+// middleware 可选：按传入顺序由外向内包裹数据面 mux（请求 ID 关联断言用）。
+func newEnv(
+	t *testing.T,
+	respond func(w http.ResponseWriter, r *http.Request),
+	middleware ...func(http.Handler) http.Handler,
+) *env {
 	t.Helper()
 	allowPrivateUpstreams(t)
 
@@ -292,7 +297,11 @@ func newEnv(t *testing.T, respond func(w http.ResponseWriter, r *http.Request)) 
 	handler := proxy.NewHandler(store, usage, 429)
 	handler.SetAutoPriceSource(billing.NewStoreSource(store))
 	handler.Register(mux)
-	server := httptest.NewServer(mux)
+	var gateway http.Handler = mux
+	for i := len(middleware) - 1; i >= 0; i-- {
+		gateway = middleware[i](gateway)
+	}
+	server := httptest.NewServer(gateway)
 	t.Cleanup(server.Close)
 
 	e := &env{

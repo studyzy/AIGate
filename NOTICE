@@ -4,3 +4,23 @@ Copyright (C) 2026 Tencent. All rights reserved.
 Tencent is pleased to support the open source community by making Tencent Cloud AIGate available.
 
 Tencent Cloud AIGate is licensed under the Apache-2.0. Tencent Cloud AIGate does not impose any additional restrictions beyond those specified in the license.
+
+Portions of this software include third-party content licensed under the MIT License
+(Copyright (c) 2023 Berri AI). The MIT license text is included in
+internal/guardrail/preset/data/LICENSE.third-party-data.
+
+The third-party content consists of:
+
+  - internal/guardrail/preset/data/patterns.json — the 85 prebuilt content
+    filter regex patterns;
+  - internal/guardrail/preset/data/policy_templates.json — the 16 guardrail
+    policy templates, with
+    category_file paths rewritten to the embedded JSON layout;
+  - internal/guardrail/preset/data/categories/*.json and
+    internal/guardrail/preset/data/policy_categories/*.json — the 60 content
+    filter category datasets, converted to JSON;
+  - the ported matching logic for the 8 patterns RE2 cannot compile, see
+    internal/guardrail/preset/lookaround.go.
+
+See internal/guardrail/preset/data/README.md for the data format, the list of
+modifications and regeneration steps.

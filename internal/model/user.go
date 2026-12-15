@@ -109,8 +109,11 @@ func (s *Store) UpdateUser(ctx context.Context, id uint, fields map[string]any) 
 	return s.GetUserByID(ctx, id)
 }
 
-// DeleteUser 删除用户，并级联删除其名下的数据面密钥（含绑定）。
+// DeleteUser 删除用户，并级联删除其名下的数据面密钥（含模型绑定与护栏绑定）。
 // 历史用量日志保留（api_key_id 作为历史引用）。
+//
+// 密钥用裸 SQL 批量删除、不经过 DeleteAPIKey，所以护栏绑定必须在这里单独清理，
+// 否则删用户会留下指向已不存在密钥的 scope=key 悬空绑定（见设计 §需要修改的现有文件）。
 func (s *Store) DeleteUser(ctx context.Context, id uint) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var keyIDs []uint
@@ -120,6 +123,10 @@ func (s *Store) DeleteUser(ctx context.Context, id uint) error {
 		if len(keyIDs) > 0 {
 			if err := tx.Where("api_key_id IN ?", keyIDs).Delete(&APIKeyModel{}).Error; err != nil {
 				return fmt.Errorf("delete key bindings: %w", err)
+			}
+			if err := tx.Where("scope = ? AND target_id IN ?", GuardrailScopeKey, keyIDs).
+				Delete(&GuardrailBinding{}).Error; err != nil {
+				return fmt.Errorf("delete guardrail bindings: %w", err)
 			}
 			if err := tx.Where("id IN ?", keyIDs).Delete(&APIKey{}).Error; err != nil {
 				return fmt.Errorf("delete keys: %w", err)

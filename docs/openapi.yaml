@@ -2546,6 +2546,418 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  # ------------------------------------------------------------------
+  # 管理面：护栏（Guardrails）
+  # ------------------------------------------------------------------
+  /admin/guardrails:
+    get:
+      tags: [admin]
+      summary: 列出护栏
+      description: |
+        每项含存储态、绑定与本实例运行态 `runtime`（`invalid` / `last_error` /
+        `effective_stream_mode` / `downgrade_reason`）。`runtime` 是进程内状态，
+        多实例部署下每个实例各自一份，不是全集群事实。包裹键为 `items`。
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: 护栏列表（无护栏时 `items` 为空数组）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GuardrailList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [admin]
+      summary: 创建护栏
+      description: |
+        `name` 唯一（1–128 字符），`kind` 必须是已注册类型，`event_hooks` 非空且只含
+        `pre_call` / `post_call` / `logging_only`。`config` 由对应 Kind 用
+        `DisallowUnknownFields` 校验；`http` 写了顶层 `action`、`llm_judge` 写了
+        `failure_mode` 一律拒绝。出现 `bindings` 时整体替换绑定。写成功后当前实例同步
+        Reload 快照，失败返回 500 且 `type=guardrail_reload_failed`（数据已落库）。
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GuardrailCreateRequest'
+      responses:
+        '201':
+          description: 已创建的护栏（配置里的密钥类值已脱敏）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Guardrail'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/GuardrailReloadFailed'
+
+  /admin/guardrails/kinds:
+    get:
+      tags: [admin]
+      summary: 列出护栏类型与能力
+      description: |
+        每个已注册类型一项：支持的 `actions` / `events`、`supports_mask`、允许的
+        `failure_modes` 与 `default_failure_mode`、能否用于 `buffer`（`buffer_ok`）。
+        v1 注册四类：`keyword` / `llm_judge` / `decision_model` / `http`。
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: 类型能力表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GuardrailKindList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /admin/guardrails/presets:
+    get:
+      tags: [admin]
+      summary: 列出内嵌预置模式库
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: 预置模式（名称、分类、描述、内嵌 / 上下文约束、默认动作）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GuardrailPresetList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /admin/guardrails/templates:
+    get:
+      tags: [admin]
+      summary: 列出策略模板
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: 16 个内嵌模板的摘要（含是否需要参数与是否可用）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GuardrailTemplateList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          description: 内嵌模板数据不可用（加载失败）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /admin/guardrails/templates/{id}/instantiate:
+    parameters:
+      - $ref: '#/components/parameters/GuardrailTemplateID'
+    post:
+      tags: [admin]
+      summary: 从模板实例化护栏
+      description: |
+        单事务批量创建；产出的护栏恒 `enabled=false` 且无绑定，需要管理员逐条 review
+        后启用。需要参数的模板会经 `llm_enrichment` 发起两次真实上游调用，失败则整次
+        实例化回滚（502），不会留下空词表护栏。
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GuardrailInstantiateRequest'
+      responses:
+        '200':
+          description: 创建与跳过清单
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GuardrailInstantiateResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: 未知模板
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/GuardrailReloadFailed'
+        '502':
+          description: '`llm_enrichment` 上游调用失败（整次回滚）'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/GuardrailUnavailable'
+
+  /admin/guardrails/{id}:
+    parameters:
+      - $ref: '#/components/parameters/PathID'
+    get:
+      tags: [admin]
+      summary: 读取单个护栏
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: 护栏详情（含脱敏配置、绑定与运行态）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Guardrail'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    put:
+      tags: [admin]
+      summary: 局部更新护栏
+      description: |
+        指针字段区分「未传」与「显式零值」；`bindings` 出现时整体替换，`[]` 清空。
+        绑定替换失败时护栏行已落库，响应文案为
+        `guardrail saved, but bindings were not replaced: …`。
+        所有字段均可省略（例如只发 `{"enabled": false}`）；`config` 里的密钥类值在
+        读接口已脱敏，掩码不可原样回写，见 docs/API.md §3.13。
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GuardrailUpdateRequest'
+      responses:
+        '200':
+          description: 更新后的护栏
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Guardrail'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/GuardrailReloadFailed'
+    delete:
+      tags: [admin]
+      summary: 删除护栏及其绑定
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: 已删除
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ok'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/GuardrailReloadFailed'
+
+  /admin/guardrails/{id}/bindings:
+    parameters:
+      - $ref: '#/components/parameters/PathID'
+    get:
+      tags: [admin]
+      summary: 读取护栏绑定
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: 绑定列表（无绑定时 `bindings` 为空数组）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GuardrailBindingList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    put:
+      tags: [admin]
+      summary: 整体替换护栏绑定
+      description: |
+        `bindings` 必填。`scope` ∈ `site|model|key`；`scope=site` 要求 `target_id=0`；
+        `model`/`key` 的目标必须存在；同一护栏内 `(scope,target_id)` 不可重复。
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GuardrailBindingReplaceRequest'
+      responses:
+        '200':
+          description: 落库后的绑定列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GuardrailBindingList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/GuardrailReloadFailed'
+
+  /admin/guardrails/{id}/test:
+    parameters:
+      - $ref: '#/components/parameters/PathID'
+    post:
+      tags: [admin]
+      summary: 用给定文本试运行护栏
+      description: |
+        使用护栏当前配置，即使 `enabled=false` 也可测试，且不受 `event_hooks` 限制。
+        **不写 `guardrail_runs`、不发 webhook，但 `llm_judge` / `decision_model` / `http`
+        三类会真实调用并消耗上游**，因此按管理员维度限流（每分钟 20 次）。哨兵错误映射：`ErrUnknownGuardrail` /
+        `ErrInvalidConfig` → 400，`ErrGuardrailUnavailable` → 503。
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GuardrailTestRequest'
+      responses:
+        '200':
+          description: 试运行裁决与逐条结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GuardrailTestResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '429':
+          description: 超过 `/test` 的按管理员限流（每分钟 20 次真实上游调用）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/GuardrailUnavailable'
+
+  /admin/guardrail-runs:
+    get:
+      tags: [admin]
+      summary: 分页查询护栏运行记录
+      description: |
+        按时间倒序。`detail` 是结构化 JSON，绝不含原文；`request_id` 与响应头
+        `X-AIGate-Request-Id` 及请求日志行 `id` 一致，用于关联排查。
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/GuardrailRunRequestID'
+        - $ref: '#/components/parameters/GuardrailRunGuardrailID'
+        - $ref: '#/components/parameters/GuardrailRunAction'
+        - $ref: '#/components/parameters/StartDateTime'
+        - $ref: '#/components/parameters/EndDateTime'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: 运行记录分页（包裹键 `runs`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GuardrailRunList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /admin/guardrail-runs/{id}:
+    parameters:
+      - $ref: '#/components/parameters/PathID'
+    get:
+      tags: [admin]
+      summary: 读取单条护栏运行记录
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: 运行记录详情（含 `detail` JSON）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GuardrailRun'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /api/user/me:
     get:
       tags: [user]
@@ -3090,6 +3502,35 @@ components:
       schema:
         type: string
         pattern: '^[0-9a-f]{32}$'
+    GuardrailTemplateID:
+      name: id
+      in: path
+      required: true
+      description: 内嵌策略模板 ID（字符串，非自增护栏 ID）；未知模板返回 404。
+      schema:
+        type: string
+    GuardrailRunRequestID:
+      name: request_id
+      in: query
+      required: false
+      description: 精确匹配 `X-AIGate-Request-Id`（32 位十六进制）
+      schema:
+        type: string
+    GuardrailRunGuardrailID:
+      name: guardrail_id
+      in: query
+      required: false
+      description: 按护栏 ID 过滤；非数字返回 400 `invalid guardrail_id`
+      schema:
+        type: integer
+        format: uint
+    GuardrailRunAction:
+      name: action
+      in: query
+      required: false
+      description: 精确匹配裁决动作（`allow` / `flag` / `mask` / `block` / `error`）
+      schema:
+        type: string
 
   responses:
     BadRequest:
@@ -3207,6 +3648,23 @@ components:
       description: |
         Responses 行不存在、不属于本用户，或已被保留期清理。三者同码同文
         （`previous response not found`），用于防止枚举他人的响应 ID。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    GuardrailUnavailable:
+      description: |
+        护栏不可用（503）。数据面 `fail_closed` 护栏失败时 `type=guardrail_unavailable`；
+        管理面测试接口未装配引擎或命中 `ErrGuardrailUnavailable` 时同样为 503。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    GuardrailReloadFailed:
+      description: |
+        500。护栏写操作已落库，但当前实例同步 Reload 快照失败：
+        `type=guardrail_reload_failed`，文案为
+        `guardrail saved, but this instance failed to reload: …`；30 秒 TTL 会自愈。
       content:
         application/json:
           schema:
@@ -5814,3 +6272,507 @@ components:
         response:
           $ref: '#/components/schemas/ResponsesObject'
       required: [error]
+
+    # ------------------------------------------------------------------
+    # 管理面：护栏（Guardrails）
+    # ------------------------------------------------------------------
+    GuardrailRuntime:
+      type: object
+      description: |
+        本实例的进程内运行态，不是数据库字段；多实例部署下每个实例各自一份。
+        未装配引擎时全为零值 / 空串。
+      properties:
+        invalid:
+          type: boolean
+          description: 快照加载期校验失败；命中该护栏的请求按 503 处理
+        last_error:
+          type: string
+          description: 最近一次快照加载的校验错误（无则省略）
+        effective_stream_mode:
+          type: string
+          description: 快照期裁决后的实际流式模式
+        downgrade_reason:
+          type: string
+          description: 发生降级时的原因（无则省略）
+      required: [invalid, effective_stream_mode]
+
+    GuardrailBinding:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: uint
+        guardrail_id:
+          type: integer
+          format: uint
+        scope:
+          type: string
+          enum: [site, model, key]
+        target_id:
+          type: integer
+          format: uint
+          description: '`scope=site` 时恒为 0'
+        enabled:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+      required: [id, guardrail_id, scope, target_id, enabled, created_at]
+
+    GuardrailBindingInput:
+      type: object
+      description: 绑定写入项；`enabled` 省略按 true 处理。整体替换语义，`[]` 清空绑定。
+      properties:
+        scope:
+          type: string
+          enum: [site, model, key]
+        target_id:
+          type: integer
+          format: uint
+        enabled:
+          type: boolean
+          default: true
+      required: [scope]
+
+    GuardrailBindingList:
+      type: object
+      description: 绑定列表读响应与整体替换后的返回形状。
+      properties:
+        bindings:
+          type: array
+          items:
+            $ref: '#/components/schemas/GuardrailBinding'
+      required: [bindings]
+
+    GuardrailBindingReplaceRequest:
+      type: object
+      description: '`PUT /admin/guardrails/{id}/bindings` 的请求体；`bindings` 必填，`[]` 清空绑定。'
+      properties:
+        bindings:
+          type: array
+          items:
+            $ref: '#/components/schemas/GuardrailBindingInput'
+      required: [bindings]
+
+    Guardrail:
+      type: object
+      description: |
+        护栏对外表示。`config` 里的密钥类值一律掩码后返回；
+        `runtime` 是本实例视角的运行态，多实例部署下不是全集群事实。
+      properties:
+        id:
+          type: integer
+          format: uint
+        name:
+          type: string
+        kind:
+          type: string
+          enum: [keyword, llm_judge, decision_model, http]
+        enabled:
+          type: boolean
+        event_hooks:
+          type: array
+          items:
+            type: string
+            enum: [pre_call, post_call, logging_only]
+        action:
+          type: string
+          description: 默认处置，省略时服务端按 block 落库
+        action_effective:
+          type: boolean
+          description: true 表示顶层 action 是动作来源（仅 `llm_judge`）；否则只作展示
+        failure_mode:
+          type: string
+          enum: [fail_open, fail_closed]
+        stream_mode:
+          type: string
+          enum: [off, observe, buffer]
+        timeout_ms:
+          type: integer
+        config:
+          type: object
+          description: 类型专属配置，密钥类值已脱敏
+        bindings:
+          type: array
+          items:
+            $ref: '#/components/schemas/GuardrailBinding'
+        runtime:
+          $ref: '#/components/schemas/GuardrailRuntime'
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required: [id, name, kind, enabled, event_hooks, action, action_effective,
+                 failure_mode, stream_mode, timeout_ms, config, bindings, runtime,
+                 created_at, updated_at]
+
+    GuardrailList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Guardrail'
+      required: [items]
+
+    GuardrailUpdateRequest:
+      type: object
+      description: |
+        局部更新：任一字段都可省略，指针字段区分「未传」与「显式零值」。`http` 不接受
+        `action`、`llm_judge` 不接受 `failure_mode`（「写了即拒绝」）。`config` 的未知键
+        一律拒绝；详情接口返回的 `config` 含掩码，不是可直接回写的 payload。省略字段沿用
+        库中当前值，因此此处不声明创建期默认值。
+      properties:
+        name:
+          type: string
+          description: 唯一，1–128 字符
+        kind:
+          type: string
+          enum: [keyword, llm_judge, decision_model, http]
+        enabled:
+          type: boolean
+        event_hooks:
+          type: array
+          description: 非空、不重复
+          items:
+            type: string
+            enum: [pre_call, post_call, logging_only]
+        action:
+          type: string
+        failure_mode:
+          type: string
+          enum: [fail_open, fail_closed]
+        stream_mode:
+          type: string
+          enum: [off, observe, buffer]
+        timeout_ms:
+          type: integer
+          minimum: 100
+          maximum: 60000
+        config:
+          type: object
+          description: 类型专属配置；`http` 的 url 不得指向 `/v1/*`
+        bindings:
+          type: array
+          description: 出现时整体替换绑定
+          items:
+            $ref: '#/components/schemas/GuardrailBindingInput'
+
+    GuardrailCreateRequest:
+      type: object
+      description: |
+        创建请求；字段形状与 `GuardrailUpdateRequest` 一致，但四项必填。
+        `http` 不接受 `action`、`llm_judge` 不接受 `failure_mode`（「写了即拒绝」）。
+      properties:
+        name:
+          type: string
+          description: 唯一，1–128 字符
+        kind:
+          type: string
+          enum: [keyword, llm_judge, decision_model, http]
+        enabled:
+          type: boolean
+          default: true
+        event_hooks:
+          type: array
+          description: 非空、不重复
+          items:
+            type: string
+            enum: [pre_call, post_call, logging_only]
+        action:
+          type: string
+          default: block
+        failure_mode:
+          type: string
+          enum: [fail_open, fail_closed]
+        stream_mode:
+          type: string
+          enum: [off, observe, buffer]
+          default: observe
+        timeout_ms:
+          type: integer
+          minimum: 100
+          maximum: 60000
+          default: 5000
+        config:
+          type: object
+          description: 类型专属配置；`http` 的 url 不得指向 `/v1/*`
+        bindings:
+          type: array
+          description: 出现时整体替换绑定
+          items:
+            $ref: '#/components/schemas/GuardrailBindingInput'
+      required: [name, kind, event_hooks, config]
+
+    GuardrailKind:
+      type: object
+      properties:
+        name:
+          type: string
+        actions:
+          type: array
+          items:
+            type: string
+        supports_mask:
+          type: boolean
+        events:
+          type: array
+          items:
+            type: string
+        failure_modes:
+          type: array
+          items:
+            type: string
+        default_failure_mode:
+          type: string
+        buffer_ok:
+          type: boolean
+      required: [name, actions, supports_mask, events, failure_modes,
+                 default_failure_mode, buffer_ok]
+
+    GuardrailKindList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/GuardrailKind'
+      required: [items]
+
+    GuardrailPreset:
+      type: object
+      properties:
+        name:
+          type: string
+        category:
+          type: string
+        description:
+          type: string
+        embedded:
+          type: boolean
+        contextual:
+          type: boolean
+        default_action:
+          type: string
+      required: [name, category, description, embedded, contextual, default_action]
+
+    GuardrailPresetList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/GuardrailPreset'
+      required: [items]
+
+    GuardrailTemplate:
+      type: object
+      description: 内嵌策略模板摘要。`available=false` 表示含不支持的定义（实例化时跳过）。
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        description:
+          type: string
+        complexity:
+          type: string
+        tags:
+          type: array
+          items:
+            type: string
+        definition_count:
+          type: integer
+        requires_parameters:
+          type: boolean
+        parameters:
+          type: array
+          description: 需要填写的参数（省略表示无参）
+          items:
+            type: object
+        estimated_latency_ms:
+          type: integer
+        available:
+          type: boolean
+          description: 模板是否可实例化
+      required: [id, title, description, complexity, tags, definition_count,
+                 requires_parameters, estimated_latency_ms, available]
+
+    GuardrailTemplateList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/GuardrailTemplate'
+      required: [items]
+
+    GuardrailInstantiateRequest:
+      type: object
+      description: 所有字段均可省略；空请求体等价于全默认值。
+      properties:
+        parameters:
+          type: object
+          additionalProperties:
+            type: string
+        model_id:
+          type: integer
+          format: uint
+          description: '`llm_enrichment` 使用的 chat 模型'
+        name_prefix:
+          type: string
+          description: 逐字前加在模板产出的护栏名前
+
+    GuardrailInstantiateResult:
+      type: object
+      properties:
+        created:
+          type: array
+          description: 新建护栏的名字列表（恒停用且无绑定）
+          items:
+            type: string
+        skipped:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              reason:
+                type: string
+        note:
+          type: string
+      required: [created, skipped, note]
+
+    GuardrailTestMetadata:
+      type: object
+      properties:
+        model:
+          type: string
+        stage:
+          type: string
+          enum: [pre_call, post_call, logging_only]
+          default: pre_call
+        route:
+          type: string
+        input_type:
+          type: string
+          enum: [request, response]
+        request_id:
+          type: string
+        stream:
+          type: boolean
+
+    GuardrailTestRequest:
+      type: object
+      properties:
+        texts:
+          type: array
+          description: 必填且非空；只在内存中使用，不落库
+          items:
+            type: string
+        metadata:
+          $ref: '#/components/schemas/GuardrailTestMetadata'
+      required: [texts]
+
+    GuardrailTestResult:
+      type: object
+      properties:
+        guardrail_name:
+          type: string
+        kind:
+          type: string
+        action:
+          type: string
+        event:
+          type: string
+        reason:
+          type: string
+        categories:
+          type: array
+          items:
+            type: string
+        score:
+          type: number
+          nullable: true
+        latency_ms:
+          type: integer
+      required: [guardrail_name, kind, action, reason, latency_ms]
+
+    GuardrailTestResponse:
+      type: object
+      properties:
+        action:
+          type: string
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/GuardrailTestResult'
+        note:
+          type: string
+          description: 明示不受 event_hooks 限制、不落 runs / 不发 webhook，且会真实消耗上游
+      required: [action, results, note]
+
+    GuardrailRun:
+      type: object
+      description: |
+        一次护栏执行记录。`detail` 只存规则名、分类、分数、耗时、错误类型等结构化信息，
+        绝不含原文或脱敏前的值；`request_id` 与 `X-AIGate-Request-Id` 一致。
+      properties:
+        id:
+          type: integer
+          format: uint
+        request_id:
+          type: string
+        api_key_id:
+          type: integer
+          format: uint
+        user_id:
+          type: integer
+          format: uint
+        group_id:
+          type: integer
+          format: uint
+        model:
+          type: string
+        guardrail_id:
+          type: integer
+          format: uint
+        guardrail_name:
+          type: string
+        kind:
+          type: string
+        stage:
+          type: string
+        action:
+          type: string
+        latency_ms:
+          type: integer
+        score:
+          type: number
+          nullable: true
+        detail:
+          type: object
+          description: 结构化细节（含 `input_type` / `stream`），非法时退化为 `{}`
+        created_at:
+          type: string
+          format: date-time
+      required: [id, request_id, api_key_id, user_id, group_id, model, guardrail_id,
+                 guardrail_name, kind, stage, action, latency_ms, score, detail, created_at]
+
+    GuardrailRunList:
+      type: object
+      properties:
+        runs:
+          type: array
+          items:
+            $ref: '#/components/schemas/GuardrailRun'
+        total:
+          type: integer
+        page:
+          type: integer
+        page_size:
+          type: integer
+      required: [runs, total, page, page_size]

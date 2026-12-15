@@ -384,3 +384,64 @@ CREATE TABLE IF NOT EXISTS `mcp_tool_calls` (
     KEY `idx_mcp_tool_calls_mcp_server_id` (`mcp_server_id`),
     KEY `idx_mcp_tool_calls_created_at` (`created_at`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- Guardrails: one row per guardrail policy. `kind` selects the implementation and the shape of
+-- `config` (JSON). `event_hooks` is a JSON array of pre_call / post_call / logging_only.
+-- `failure_mode` intentionally has no column default: the default differs per kind and is written
+-- explicitly by the admin layer (see docs/plans/2026-12-14-guardrail-design.md §6.1).
+CREATE TABLE IF NOT EXISTS `guardrails` (
+    `id`           BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `name`         VARCHAR(128)    NOT NULL DEFAULT '',
+    `kind`         VARCHAR(32)     NOT NULL DEFAULT '',
+    `enabled`      TINYINT(1)      NOT NULL DEFAULT 1,
+    `event_hooks`  VARCHAR(255)    NOT NULL DEFAULT '',
+    `action`       VARCHAR(16)     NOT NULL DEFAULT 'block',
+    `failure_mode` VARCHAR(16)     NOT NULL,
+    `stream_mode`  VARCHAR(16)     NOT NULL DEFAULT 'observe',
+    `timeout_ms`   INT             NOT NULL DEFAULT 5000,
+    `config`       TEXT            NOT NULL,
+    `created_at`   DATETIME(3)     NOT NULL,
+    `updated_at`   DATETIME(3)     NOT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_guardrails_name` (`name`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- Guardrail bindings: where a guardrail applies. scope is site (target_id = 0), model (ai_models.id)
+-- or key (api_keys.id); (guardrail_id, scope, target_id) is unique. Bindings are removed in the same
+-- transaction when the guardrail, its target model, or its target key (including via user deletion).
+CREATE TABLE IF NOT EXISTS `guardrail_bindings` (
+    `id`           BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `guardrail_id` BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    `scope`        VARCHAR(16)     NOT NULL DEFAULT 'site',
+    `target_id`    BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    `enabled`      TINYINT(1)      NOT NULL DEFAULT 1,
+    `created_at`   DATETIME(3)     NOT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_guardrail_binding` (`guardrail_id`, `scope`, `target_id`),
+    KEY `idx_guardrail_bindings_scope_target` (`scope`, `target_id`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- Guardrail runs: one row per guardrail execution, written asynchronously (bounded queue).
+-- `detail` holds structured rule names / categories / scores only -- never the scanned text.
+-- score is NULL for kinds that do not produce a numeric score.
+CREATE TABLE IF NOT EXISTS `guardrail_runs` (
+    `id`             BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `request_id`     VARCHAR(64)     NOT NULL DEFAULT '',
+    `api_key_id`     BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    `user_id`        BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    `group_id`       BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    `model`          VARCHAR(191)    NOT NULL DEFAULT '',
+    `guardrail_id`   BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    `guardrail_name` VARCHAR(128)    NOT NULL DEFAULT '',
+    `kind`           VARCHAR(32)     NOT NULL DEFAULT '',
+    `stage`          VARCHAR(16)     NOT NULL DEFAULT '',
+    `action`         VARCHAR(16)     NOT NULL DEFAULT '',
+    `latency_ms`     INT             NOT NULL DEFAULT 0,
+    `score`          DOUBLE          NULL,
+    `detail`         TEXT            NOT NULL,
+    `created_at`     DATETIME(3)     NOT NULL,
+    PRIMARY KEY (`id`),
+    KEY `idx_guardrail_runs_request` (`request_id`),
+    KEY `idx_guardrail_runs_created` (`created_at`),
+    KEY `idx_guardrail_runs_guardrail` (`guardrail_id`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;

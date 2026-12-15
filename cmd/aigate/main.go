@@ -32,6 +32,11 @@ import (
 	"aigate/internal/config"
 	"aigate/internal/crypto"
 	"aigate/internal/event"
+	"aigate/internal/guardrail"
+	_ "aigate/internal/guardrail/decision"  // 空导入：init() 注册 decision_model kind
+	_ "aigate/internal/guardrail/httpguard" // 空导入：init() 注册 http kind
+	_ "aigate/internal/guardrail/keyword"   // 空导入：init() 注册 keyword kind，Start 加载快照前必须完成
+	_ "aigate/internal/guardrail/llmjudge"  // 空导入：init() 注册 llm_judge kind
 	"aigate/internal/httpx"
 	"aigate/internal/mcp"
 	"aigate/internal/model"
@@ -130,6 +135,20 @@ func run() error {
 		return err
 	}
 
+	// 护栏引擎：全进程唯一实例。Start 首次加载快照失败必须拒绝启动——
+	// 否则引擎会带着空快照静默运行（既没有 TTL 刷新，也没有运行记录写入器）。
+	eng := guardrail.NewEngine(store)
+	if err := eng.Start(context.Background()); err != nil {
+		return fmt.Errorf("start guardrail engine: %w", err)
+	}
+	// 运行记录保留期（0 = 不清理）；保留期 > 0 时启动即清一次，此后每小时一次。
+	// stop 由 defer 调用，保证任何返回路径都不留下操作已关闭 store 的 goroutine。
+	stopGuardrailRunRetention := startGuardrailRunRetention(
+		store,
+		time.Duration(cfg.GuardrailRunRetentionDays)*24*time.Hour,
+	)
+	defer stopGuardrailRunRetention()
+
 	// 计价数据源：数据面与计费写操作共用同一个实例，管理面写入后经它失效进程内缓存。
 	billingSource := billing.NewStoreSource(store)
 	// 计价只在异步消费侧进行（队列满即丢，绝不阻塞数据面）。
@@ -185,6 +204,7 @@ func run() error {
 
 	// Responses 有状态能力：站点级存储开关 + 保留期清理循环（保留期 0 = 永不清理）。
 	proxyHandler := proxy.NewHandler(store, usage, cfg.QuotaExceededStatus)
+	proxyHandler.SetGuardrailEngine(eng)
 	// auto 伪模型路由取价目：与记账共用同一个 billingSource，复用其缓存与失效机制。
 	proxyHandler.SetAutoPriceSource(billingSource)
 	proxyHandler.SetMaxRequestBodyBytes(int64(cfg.MaxRequestBodyMB) << 20)
@@ -207,7 +227,8 @@ func run() error {
 	}
 	// MCP 网关：在 proxy.NewHandler 之后装配，骨架始终构造以便停机路径统一排空；
 	// 仅启用时装载注册表、注册下游路由并启动审计写入器（装配期设参数、运行期只读、不加锁）。
-	gw, err := registerMCPGateway(context.Background(), mux, store, billingSource, reader, cfg)
+	// admin.Register 由它统一调用，同时传入护栏引擎以注册 /admin/guardrails/* 与运行记录路由。
+	gw, err := registerMCPGateway(context.Background(), mux, store, billingSource, reader, cfg, eng)
 	if err != nil {
 		return err
 	}
@@ -260,6 +281,8 @@ func run() error {
 			cfg.ResponseRetentionDays,
 			"response_background_timeout",
 			cfg.ResponseBackgroundTimeout.String(),
+			"guardrail_run_retention_days",
+			cfg.GuardrailRunRetentionDays,
 			"request_log",
 			cfg.RequestLog,
 			"callback",
@@ -270,13 +293,17 @@ func run() error {
 		}
 	}()
 
+	// 监听失败也要走同一条停机序列：否则 eng.Stop 被跳过，运行记录写入器不排空，
+	// 尾部审计静默丢失。错误在序列跑完后原样返回。
+	var runErr error
 	select {
 	case err := <-errCh:
-		return err
+		runErr = err
 	case <-ctx.Done():
 	}
 
-	// 优雅停机：停新请求 → 排空请求日志与回调事件 → 卸载事件投递器 → 排空用量与事件队列（共用同一 10s 停机预算）→ 退出。
+	// 优雅停机：停新请求 → 关闭 MCP 下游会话并排空审计队列 → 排空请求日志与回调事件 →
+	// 卸载事件投递器 → 排空护栏运行记录、用量与事件队列（共用同一 10s 停机预算）→ 退出。
 	slog.Info("shutting down")
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -294,6 +321,9 @@ func run() error {
 	// 排空回调事件：callbackDispatcher.Stop 负责 Close 插件，同样受停机预算约束。
 	callbackDispatcher.Stop(shutdownCtx)
 	event.SetDefault(nil)
+	// 共用同一 10s 预算，且排在 srv.Shutdown 排空数据面 handler 之后：
+	// 先排空 logging_only 队列，再停引擎运行记录写入器（顺序见 stopGuardrail）。
+	stopGuardrail(shutdownCtx, eng)
 	usage.Stop(shutdownCtx)
 	dispatcher.Stop(shutdownCtx)
 	slog.Info("stopped",
@@ -303,13 +333,85 @@ func run() error {
 		"callback_dropped", callbackDispatcher.Dropped(),
 		"mcp_dropped", gw.Dropped(),
 	)
-	return nil
+	return runErr
+}
+
+// guardrailRunPruneInterval 是护栏运行记录的清理周期（与 webhook 投递记录清理一致，每小时一次）。
+const guardrailRunPruneInterval = time.Hour
+
+// stopGuardrail 执行护栏侧的停机序列：先排空 logging_only 队列，再停引擎。
+//
+// eng.Stop 只排空 guardrail_runs 写入器；LoggingDispatcher 是独立的有界队列，
+// 不排空它的话尾部日志副本审计会静默丢失。顺序不可交换：dispatcher 的异步扫描
+// 还会写运行记录，必须先等它跑完再 close 运行记录队列。两者共用停机 ctx 预算，
+// 错误只记 Warn，不中断其余 shutdown 步骤。
+func stopGuardrail(ctx context.Context, eng *guardrail.Engine) {
+	if err := eng.LoggingDispatcher().Stop(ctx); err != nil {
+		slog.Warn("guardrail logging dispatcher drain incomplete", "error", err)
+	}
+	if err := eng.Stop(ctx); err != nil {
+		slog.Warn("guardrail engine stop incomplete", "error", err)
+	}
+}
+
+// guardrailRunPruneStopTimeout 是清理循环退出等待的兜底上界：
+// 这个 defer 在 10s 停机预算之外执行，不能让底层驱动忽略 cancel 时无限挂住 run()。
+const guardrailRunPruneStopTimeout = 5 * time.Second
+
+// startGuardrailRunRetention 在 retention > 0 时启动过期运行记录清理循环。
+// 返回停用函数（cancel + 有界等待 goroutine 退出），由调用方 defer；≤ 0 时不启动任何 goroutine。
+// 清理 DB 调用必须带可取消的 ctx：cancel 能中止在途 DELETE，循环才会及时退出
+// （既有 prune 循环用 Background 但不等待 goroutine，等待方不能照抄）。
+func startGuardrailRunRetention(store *model.Store, retention time.Duration) func() {
+	if retention <= 0 {
+		return func() {}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	// 启动即清一次（覆盖停机期间累积的旧记录），不依赖 goroutine 的调度时序；
+	// 形态照 event/dispatcher.go 的 pruneLoop（周期清理 + 失败只 slog.Warn）。
+	pruneGuardrailRuns(ctx, store, retention)
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(guardrailRunPruneInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				pruneGuardrailRuns(ctx, store, retention)
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(guardrailRunPruneStopTimeout):
+			slog.Warn("guardrail run retention loop did not stop in time")
+		}
+	}
+}
+
+// pruneGuardrailRuns 删除创建时间早于「现在 − 保留期」的运行记录；失败只记 Warn（不中断循环）。
+func pruneGuardrailRuns(ctx context.Context, store *model.Store, retention time.Duration) {
+	before := time.Now().UTC().Add(-retention)
+	n, err := store.DeleteGuardrailRunsBefore(ctx, before)
+	if err != nil {
+		slog.Warn("prune guardrail runs failed", "error", err)
+		return
+	}
+	if n > 0 {
+		slog.Info("pruned guardrail runs", "rows", n, "retention", retention.String())
+	}
 }
 
 // registerMCPGateway 按站点开关装配 MCP 网关与管理面路由，返回 Gateway 供停机排空。
 //
-// 未启用时 admin.Register 收到 nil，MCP 管理与下游路由一律 404；返回的 Gateway 始终非空，
-// 只是注册表为空，停机路径无需区分开关。启用失败时拒绝启动，避免暴露空注册表路由。
+// guardrails 一并传给 admin.Register 以注册护栏管理路由。
+// 未启用时 admin.Register 收到的 MCP 网关为 nil，MCP 管理与下游路由一律 404；返回的
+// Gateway 始终非空，只是注册表为空，停机路径无需区分开关。启用失败时拒绝启动，避免暴露空注册表路由。
 func registerMCPGateway(
 	ctx context.Context,
 	mux *http.ServeMux,
@@ -317,6 +419,7 @@ func registerMCPGateway(
 	src *billing.StoreSource,
 	logs requestlog.Reader,
 	cfg *config.Config,
+	guardrails *guardrail.Engine,
 ) (*mcp.Gateway, error) {
 	gw := mcp.NewGateway(store)
 	var adminGW *mcp.Gateway
@@ -328,7 +431,7 @@ func registerMCPGateway(
 		gw.Start(cfg.MCPCallRetentionDays)
 		adminGW = gw
 	}
-	admin.Register(mux, store, src, logs, adminGW)
+	admin.Register(mux, store, src, logs, adminGW, guardrails)
 	return gw, nil
 }
 

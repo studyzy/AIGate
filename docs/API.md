@@ -2085,6 +2085,225 @@ Deleting a credential still referenced by an MCP server makes `DELETE /admin/cre
 return `409 credential is referenced by %d mcp server(s); detach them before deleting`
 (model references use `... %d model(s) ...`; both are checked, MCP references first).
 
+### 3.14 Guardrails
+
+Guardrails inspect request and response text at `pre_call`, `post_call` and `logging_only`
+stages. Configuration lives in three MySQL tables (`guardrails`, `guardrail_bindings`,
+`guardrail_runs`); the deployment and operations runbook is
+[docs/guardrail.zh-CN.md](guardrail.zh-CN.md). All routes below require the admin token
+(`auth.RequireAdmin`). Writes persist first and then synchronously reload the engine snapshot
+on the current instance; other instances converge within the 30 s snapshot TTL.
+
+Four kinds are registered: `keyword` (local keywords/regex), `llm_judge` (LLM judge),
+`decision_model` (decision model) and `http` (generic remote HTTP guardrail).
+
+**Guardrail object** (returned by the list, detail, create and update routes):
+
+| Field | Type | Notes |
+|-------|------|-------|
+| `id` | integer | Server-assigned. |
+| `name` | string | Unique, 1–128 characters. |
+| `kind` | string | One of the registered kinds. |
+| `enabled` | bool | Only an admin can disable a guardrail. |
+| `event_hooks` | array | Non-empty subset of `pre_call`, `post_call`, `logging_only`. |
+| `action` | string | Default action (`block` when omitted); `action_effective=false` means it is display-only for this kind. |
+| `action_effective` | bool | `true` only for `llm_judge`, whose top-level action is the action source. |
+| `failure_mode` | string | `fail_open` / `fail_closed`, explicitly stored; `keyword` is always `fail_closed`, `llm_judge` always `fail_open`. |
+| `stream_mode` | string | `off` / `observe` / `buffer` (stored value). |
+| `timeout_ms` | integer | 100–60000, default 5000. |
+| `config` | object | Kind-specific JSON, validated with `DisallowUnknownFields`; secret values are masked on read, so **`config` from a read is not a write-back payload**. |
+| `bindings` | array | Binding objects, `[]` when unbound. |
+| `runtime` | object | **This instance's** runtime state: `invalid`, `last_error` (optional), `effective_stream_mode`, `downgrade_reason` (optional). Not a database field. |
+| `created_at` / `updated_at` | string | RFC 3339 timestamps. |
+
+**Binding object**: `id`, `guardrail_id`, `scope` (`site` / `model` / `key`), `target_id`
+(`0` for `site`), `enabled`, `created_at`. Deleting a model or key also deletes its bindings.
+
+**Run object** (`guardrail_runs`): `id`, `request_id`, `api_key_id`, `user_id`, `group_id`,
+`model`, `guardrail_id`, `guardrail_name`, `kind`, `stage`, `action`, `latency_ms`,
+`score` (nullable), `detail` (structured JSON; never contains the original text), `created_at`.
+
+#### GET /admin/guardrails
+
+```json
+{"items": [ /* guardrail objects with bindings and runtime */ ]}
+```
+
+`items` is `[]` (never `null`). The `runtime` sub-object is per instance; in a multi-instance
+deployment a downgrade seen here is not a cluster-wide fact.
+
+#### POST /admin/guardrails
+
+| Field | Type | Required | Default | Notes |
+|-------|------|----------|---------|-------|
+| `name` | string | **yes** | — | Unique, 1–128 characters. |
+| `kind` | string | **yes** | — | Must be a registered kind. |
+| `enabled` | bool | no | `true` | |
+| `event_hooks` | array | **yes** | — | Non-empty, only `pre_call` / `post_call` / `logging_only`; duplicates rejected. |
+| `action` | string | no | `block` | `llm_judge` / `decision_model` only accept `block` / `log`; `keyword` / `decision_model` reject `mask`; `http` **rejects the field when present**. |
+| `failure_mode` | string | no | kind default | `keyword` only `fail_closed`; `decision_model` / `http` accept `fail_open` / `fail_closed`; `llm_judge` **rejects the field when present** (always fail-open). |
+| `stream_mode` | string | no | `observe` | `off` / `observe` / `buffer`. |
+| `timeout_ms` | integer | no | `5000` | 100–60000; a kind-specific `config.timeout` takes precedence. |
+| `config` | object | **yes** | — | Validated by the kind; unknown keys are rejected. `http` also rejects a `url` pointing at `/v1/*` and an unknown `credential_id`. |
+| `bindings` | array | no | — | Whole-set binding replacement; each item is `{scope, target_id, enabled}`. |
+
+```bash
+curl -X POST http://127.0.0.1:8080/admin/guardrails \
+  -H "Authorization: Bearer <ADMIN_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "prompt-injection-filter", "kind": "keyword",
+       "event_hooks": ["pre_call"], "failure_mode": "fail_closed",
+       "config": {"words": [{"value": "ignore previous instructions", "action": "block"}]},
+       "bindings": [{"scope": "site", "target_id": 0, "enabled": true}]}'
+```
+
+Response `201 Created` — a guardrail object. Statuses: `400` (invalid JSON, unknown field,
+validation failure, duplicate name, bad binding), `401`, `403`, `500` (storage error or
+`guardrail_reload_failed`).
+
+#### GET /admin/guardrails/{id}
+
+Response `200 OK` — one guardrail object with its full (masked) config and bindings.
+`400` (invalid path id), `401`, `403`, `404` (`guardrail not found`), `500`.
+
+#### PUT /admin/guardrails/{id}
+
+Partial update; any field of the create body may appear. Pointer fields distinguish "absent"
+from an explicit zero value, so `enabled: false`, `config: {}` and `bindings: []` are honoured.
+`bindings`, when present, replaces the whole set; if the guardrail row was saved but the binding
+replacement failed, the response is `400`/`500` with a `guardrail saved, but bindings were not
+replaced: …` message. Response `200 OK` — the updated guardrail object.
+
+**Do not PUT back the `config` from a `GET`**: secret-like values are masked on read (e.g.
+`header_secrets.Authorization: "api_key"` becomes `"ap***ey"`), and writing a mask back would
+replace the real credential key and break the guardrail at runtime (`has no usable header secret`,
+503 under `fail_closed`). Such a `config` is rejected with `400`; either re-send the original
+secret keys or omit `config` to keep the stored value (the same applies to `POST`).
+
+#### DELETE /admin/guardrails/{id}
+
+Deletes the guardrail and its bindings; returns `200 OK` `{"ok": true}`.
+`400`/`401`/`403`/`404`/`500` as above.
+
+#### GET /admin/guardrails/kinds
+
+```json
+{"items": [{"name": "keyword", "actions": ["allow", "flag", "mask", "block"],
+            "supports_mask": true,
+            "events": ["pre_call", "post_call", "logging_only"],
+            "failure_modes": ["fail_closed"], "default_failure_mode": "fail_closed",
+            "buffer_ok": false}]}
+```
+
+One item per registered kind (sorted): supported `actions`, `supports_mask`, supported `events`,
+allowed `failure_modes`, `default_failure_mode` and whether the kind may run with
+`stream_mode=buffer` (`buffer_ok`).
+
+#### GET /admin/guardrails/presets
+
+```json
+{"items": [{"name": "us_ssn", "category": "PII", "description": "…",
+            "embedded": true, "contextual": false, "default_action": "block"}]}
+```
+
+The embedded preset pattern library; `embedded` marks an in-gateway implementation,
+`contextual` a pattern with a nearby-keyword constraint, and `default_action` a preset's
+built-in action (9 presets carry one).
+
+#### GET /admin/guardrails/templates
+
+```json
+{"items": [ /* template summaries: id, title, description, complexity, tags,
+              definition count, parameters, availability */ ]}
+```
+
+Lists the 16 embedded policy templates. Statuses: `401`, `403`, `503` (embedded template data
+could not be loaded).
+
+#### POST /admin/guardrails/templates/{id}/instantiate
+
+Instantiates one template in a single transaction. Body (all fields optional):
+`parameters` (string map), `model_id` (chat model used by `llm_enrichment`), `name_prefix`.
+
+```json
+{"created": [ /* names of the created guardrails */ ],
+ "skipped": [{"name": "…", "reason": "name already exists"}],
+ "note": "created guardrails are disabled and unbound; review and enable them individually; …"}
+```
+
+Created guardrails are **always `enabled=false` and unbound**. `llm_enrichment` templates make
+two real upstream calls and abort the whole instantiation (rolled back) on failure.
+Statuses: `400` (invalid body / parameter), `401`, `403`, `404` (unknown template),
+`500`, `502` (`llm_enrichment` failure), `503` (dependency unavailable).
+
+#### GET /admin/guardrails/{id}/bindings
+
+```json
+{"bindings": [ /* binding objects */ ]}
+```
+
+`400` (invalid path id), `401`, `403`, `404` (`guardrail not found`), `500`.
+
+#### PUT /admin/guardrails/{id}/bindings
+
+Whole-set replacement; `bindings` is required and may be `[]` to unbind everything.
+`scope` ∈ `site|model|key`; `scope=site` requires `target_id=0`, `model`/`key` must reference
+an existing target; `(scope, target_id)` must not repeat. Response `200 OK` —
+`{"bindings": [...]}` with the stored rows.
+
+#### POST /admin/guardrails/{id}/test
+
+```json
+{"texts": ["用户提示词"], "metadata": {"model": "gpt-4o", "stage": "pre_call"}}
+```
+
+`texts` is required and non-empty; `metadata` may carry `model`, `stage` (default `pre_call`),
+`route`, `input_type`, `request_id`, `stream`. The test uses the guardrail's **current**
+configuration even when `enabled=false`, is not restricted by `event_hooks`, does **not**
+write `guardrail_runs` and does **not** send webhooks — but `llm_judge`, `decision_model` and
+`http` guardrails **make real upstream calls and consume them**.
+
+```json
+{"action": "block",
+ "results": [{"guardrail_name": "pii", "kind": "keyword", "action": "block",
+              "event": "pre_call", "reason": "…", "categories": ["secret"],
+              "score": null, "latency_ms": 2}],
+ "note": "test is not restricted by event_hooks; …"}
+```
+
+Statuses: `400` (invalid body, unknown guardrail or invalid config), `401`, `403`,
+`429` (per-admin rate limit: 20 calls per minute), `500`,
+`503` (guardrail unavailable / engine not assembled).
+
+#### GET /admin/guardrail-runs
+
+Paginated run records, newest first. Optional query parameters: `request_id`, `guardrail_id`,
+`action`, `start` / `end` (`YYYY-MM-DD` or RFC3339, normalised to the half-open UTC interval
+`[start, end)`), `page` (default `1`), `page_size` (default `50`, cap `500`).
+
+```json
+{"runs": [ /* run objects; detail is structured JSON, never the original text */ ],
+ "total": 42, "page": 1, "page_size": 50}
+```
+
+Statuses: `400` (invalid filter), `401`, `403`, `500`.
+
+#### GET /admin/guardrail-runs/{id}
+
+Response `200 OK` — one run object including `detail`. `400` (invalid path id), `401`, `403`,
+`404` (`guardrail run not found`), `500`.
+
+**Data-plane contract.** Guardrails add three incremental response headers:
+`X-AIGate-Request-Id` (32 hex, shared with `guardrail_runs.request_id` and the request log),
+`X-AIGate-Guardrails` (comma-separated names of guardrails executed in `pre_call`, by ID) and
+`X-AIGate-Guardrail-Outcome` (`allow` / `flag` / `mask` / `block` / `error`, when the decision
+is known). Errors use the standard `{"error": {...}}` envelope with `type` set to
+`guardrail_violation` (`400` on a `block`), `guardrail_unavailable` (`503` under
+`fail_closed`) or `unknown_guardrail` (`400`); a failed admin-plane snapshot reload uses
+`guardrail_reload_failed` (`500`). The error detail may add `guardrail_name`,
+`guardrail_kind`, `stage` and `categories`. Request `metadata.guardrails` may **name**
+guardrails to enable but has no key to disable them; the key is stripped before forwarding.
+
 ## 4. User plane
 
 Prefix `/api/user/*`. Any enabled user token (`user` or `admin`) may authenticate. A `user`-role token is forced to act on its own data (its `user_id` is ignored); an `admin`-role token may target another user with `?user_id=`.
@@ -2353,6 +2572,7 @@ Response `200 OK`:
 | 409 | admin plane | Credential is still referenced by a model or MCP server and cannot be deleted; duplicate MCP server name/prefix; a price or currency rate already exists at that `effective_at`. |
 | 429 / 403 | data plane | Quota exceeded; the exact status is `-quota-exceeded-status` (default `429`) and a `Retry-After` header is set. The body carries `unit` (`token` / `cost`) and, for cost rules, `currency` (§3.10). |
 | 500 | all planes | Internal error. |
+| 503 | data plane / guardrail admin test | A `fail_closed` guardrail failed (`guardrail_unavailable`), or the guardrail engine is unavailable. |
 | 502 | data plane | Upstream connection failure or an untranslatable upstream response. |
 
 ### Authentication failures: 401 vs 403
@@ -2414,6 +2634,9 @@ Verify the signature by computing HMAC-SHA256 over the **raw request body** with
 | `quota.exceeded` | A request is rejected by a quota check. | `api_key_id`, `user_id`, `group_id`, `model`, `kind` (`global` / `model` / `user` / `key`), `limit`, `used` |
 | `key.disabled` | An admin disables or deletes a key. | `key_id`, `name`, `user_id`, `reason` (`disabled` / `deleted`) |
 | `key.expired` | A key is used after its `expires_at` (emitted once per validity window, on the first rejection). | `key_id`, `name`, `user_id` |
+| `guardrail.blocked` | A `pre_call` or `post_call` guardrail rejects content. | `request_id`, `guardrail`, `kind`, `stage`, `model`, `categories` |
+| `guardrail.flagged` | A guardrail matches but only records the hit (`log` / `flag`). | `request_id`, `guardrail`, `kind`, `stage`, `model`, `categories` |
+| `guardrail.error` | A guardrail fails (including `fail_closed` unavailability). | `request_id`, `guardrail`, `kind`, `stage`, `model`, `categories`, `error_type` |
 
 Only enabled subscriptions whose `event_types` is empty or contains the event type receive it.
 
