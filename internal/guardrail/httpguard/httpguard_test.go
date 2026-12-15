@@ -188,6 +188,18 @@ func TestActionMapping(t *testing.T) {
 			wantAction: guardrail.ActionBlock,
 			wantReason: "Content violates policy",
 		},
+		{
+			name:       "BLOCKED + 不等长 texts 仍阻断（非 BLOCKED 才判硬失败）",
+			response:   `{"action":"BLOCKED","blocked_reason":"policy hit","texts":["only-one"]}`,
+			wantAction: guardrail.ActionBlock,
+			wantReason: "policy hit",
+		},
+		{
+			name:       "BLOCKED + tool_calls 仍阻断",
+			response:   `{"action":"BLOCKED","tool_calls":[{"id":"call_1"}]}`,
+			wantAction: guardrail.ActionBlock,
+			wantReason: "Content violates policy",
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -559,6 +571,16 @@ func TestStructuredEchoDetection(t *testing.T) {
 			t.Fatalf("纯双向包含下多键行不是 echo，实得 %+v", v)
 		}
 	})
+	t.Run("过松：真实丢键行不得当成 echo", func(t *testing.T) {
+		endpoint, _ := remote(t, `{"structured_messages":[{"role":"system"},{"role":"user","content":"hello"},{"role":"assistant","content":"world"}]}`)
+		v := evaluate(t, k, configFor(endpoint), base)
+		if v.Action != guardrail.ActionMask || len(v.MaskedMessages) != 3 {
+			t.Fatalf("纯双向包含下丢键行不是 echo，实得 %+v", v)
+		}
+		if v.MaskedMessages[0].Content != "" {
+			t.Errorf("丢 content 的行应按返回行采用，实得 %+v", v.MaskedMessages[0])
+		}
+	})
 	t.Run("返回行无法表达成 Message 时硬失败", func(t *testing.T) {
 		endpoint, _ := remote(t, `{"structured_messages":[{"role":"user","content":[{"type":"text","text":"x"}]}]}`)
 		v := evaluate(t, k, configFor(endpoint), base)
@@ -584,6 +606,16 @@ func withArguments() *guardrail.EvalInput {
 // 结构化通道不覆盖 arguments，且引擎 rows 胜出即丢弃 texts 链，唯一能静默漏脱敏的路径。
 func TestStructuredRewriteBlockedWithToolCallArguments(t *testing.T) {
 	k := mustKind(t, nil)
+	t.Run("echo texts + 非 echo structured + args 单元 → 硬失败且无改写", func(t *testing.T) {
+		endpoint, _ := remote(t, `{"action":"GUARDRAIL_INTERVENED","structured_messages":[{"role":"user","content":"[REDACTED]"}],"texts":["call secret","{\"token\":\"secret\"}"]}`)
+		v := evaluate(t, k, configFor(endpoint), withArguments())
+		if !isHardFailure(v) {
+			t.Fatalf("echo texts 不能覆盖 arguments 脱敏，实得 %+v", v)
+		}
+		if len(v.MaskedMessages) != 0 || len(v.MaskedTexts) != 0 {
+			t.Errorf("硬失败不得携带改写: %+v", v)
+		}
+	})
 	t.Run("非 echo 结构化回写且无 texts 时硬失败", func(t *testing.T) {
 		endpoint, _ := remote(t, `{"action":"GUARDRAIL_INTERVENED","structured_messages":[{"role":"user","content":"[REDACTED]"}]}`)
 		v := evaluate(t, k, configFor(endpoint), withArguments())

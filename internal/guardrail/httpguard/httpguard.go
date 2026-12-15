@@ -245,13 +245,18 @@ func (k *kind) settingsFor(cfg json.RawMessage) (*settings, error) {
 	if cached := k.cache.Load(); cached != nil && bytes.Equal(cached.raw, cfg) {
 		return cached, nil
 	}
+	k.cacheMu.Lock()
+	defer k.cacheMu.Unlock()
+	// 锁内二次检查：并发 warm-up 时只保留一份 settings，避免每个 goroutine
+	// 各建一个信号量，把 max_concurrency 放大到 N×配置值。
+	if cached := k.cache.Load(); cached != nil && bytes.Equal(cached.raw, cfg) {
+		return cached, nil
+	}
 	s, err := parseConfig(cfg)
 	if err != nil {
 		return nil, err
 	}
-	k.cacheMu.Lock()
 	k.cache.Store(s)
-	k.cacheMu.Unlock()
 	return s, nil
 }
 
@@ -441,16 +446,9 @@ func (k *kind) applyCredentialHeaders(ctx context.Context, req *http.Request, s 
 func decide(in *guardrail.EvalInput, got *inbound) *guardrail.Verdict {
 	classification := classifyAction(got.Action)
 
-	// 响应形态的两条硬失败与 failure_mode 无关：返回 error 会被 fail_open 放行，
-	// 因此返回「不可应用的裁决」，由引擎的契约违约通道（hardFail）兜成 503。
-	if len(got.Texts) > 0 && len(got.Texts) != len(in.Texts) {
-		return hardFailure(fmt.Sprintf("texts length mismatch: got %d, want %d", len(got.Texts), len(in.Texts)))
-	}
-	if len(got.ToolCalls) > 0 {
-		return hardFailure("tool_calls returned without being sent")
-	}
-
-	// BLOCKED 优先：改写结果丢弃。
+	// BLOCKED 优先：设计 §733-737 把逐字段回写（含长度不等、tool_calls）
+	// 限定在「非 BLOCKED」条件，§744 明确改写结果丢弃。远端明确的策略命中
+	// 必须保留 blocked_reason 报 block，不能被降级成 503 guardrail_unavailable。
 	if got.Action == actionBlocked {
 		reason := truncateRunes(got.BlockedReason, maxDetailReasonRunes)
 		if reason == "" {
@@ -461,6 +459,15 @@ func decide(in *guardrail.EvalInput, got *inbound) *guardrail.Verdict {
 			Reason: reason,
 			Detail: detail(classification, "block", "none"),
 		}
+	}
+
+	// 响应形态的两条硬失败与 failure_mode 无关：返回 error 会被 fail_open 放行，
+	// 因此返回「不可应用的裁决」，由引擎的契约违约通道（hardFail）兜成 503。
+	if len(got.Texts) > 0 && len(got.Texts) != len(in.Texts) {
+		return hardFailure(fmt.Sprintf("texts length mismatch: got %d, want %d", len(got.Texts), len(in.Texts)))
+	}
+	if len(got.ToolCalls) > 0 {
+		return hardFailure("tool_calls returned without being sent")
 	}
 
 	if len(got.StructuredMessages) > 0 {
@@ -474,7 +481,9 @@ func decide(in *guardrail.EvalInput, got *inbound) *guardrail.Verdict {
 			// 存在 arguments 单元时禁止走结构化回写：优先用严格等长的 texts，
 			// 没有可用 texts 就硬失败，绝不静默放过明文参数。
 			if hasToolCallArguments(in) {
-				if len(got.Texts) > 0 {
+				// texts 是 echo 时对 args 单元没有实际改写：此时若放行，
+				// 动作记 mask 而 ApplyMask 是 no-op，明文参数会发往上游。
+				if argsTextsRewritten(in, got.Texts) {
 					return maskedTexts(got.Texts, detail(classification, "mask", "texts"))
 				}
 				return hardFailure("structured_messages rewrite cannot cover tool_calls.arguments")
@@ -616,11 +625,30 @@ func containsAll(outer, inner map[string]any) bool {
 // Path 由 Surface 生成，形状为 "...tool_calls.N.function.arguments"。
 func hasToolCallArguments(in *guardrail.EvalInput) bool {
 	for _, u := range in.Units {
-		if strings.Contains(u.Path, ".tool_calls.") && strings.HasSuffix(u.Path, ".arguments") {
+		if isToolCallArgumentsPath(u.Path) {
 			return true
 		}
 	}
 	return false
+}
+
+// isToolCallArgumentsPath 报告一个 unit 路径是否指向 tool_calls 参数。
+func isToolCallArgumentsPath(path string) bool {
+	return strings.Contains(path, ".tool_calls.") && strings.HasSuffix(path, ".arguments")
+}
+
+// argsTextsRewritten 断言 texts 改写真的覆盖了全部 tool_calls.arguments 单元。
+// in.Texts 与 in.Units 由引擎一一对应生成；长度不自洽时按未改写处理（硬失败）。
+func argsTextsRewritten(in *guardrail.EvalInput, texts []string) bool {
+	if len(texts) != len(in.Texts) || len(in.Units) != len(in.Texts) {
+		return false
+	}
+	for i, u := range in.Units {
+		if isToolCallArgumentsPath(u.Path) && texts[i] == in.Texts[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // truncateRunes 按字符（而非字节）截断不可信外部文本。
