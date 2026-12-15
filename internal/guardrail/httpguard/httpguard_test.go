@@ -590,6 +590,146 @@ func TestStructuredEchoDetection(t *testing.T) {
 	})
 }
 
+// chatBodyWithToolRows 构造带 assistant.tool_calls 与 tool.tool_call_id 的 chat 请求。
+func chatBodyWithToolRows() map[string]any {
+	return map[string]any{
+		"model": "mock-a",
+		"messages": []any{
+			map[string]any{"role": "user", "content": "look up the secret"},
+			map[string]any{
+				"role":    "assistant",
+				"content": "calling lookup",
+				"tool_calls": []any{map[string]any{
+					"id": "call_1", "type": "function",
+					"function": map[string]any{"name": "lookup", "arguments": `{"q":"secret"}`},
+				}},
+			},
+			map[string]any{"role": "tool", "tool_call_id": "call_1", "name": "lookup", "content": "tool result"},
+		},
+	}
+}
+
+// surfaceInput 从 chat Surface 派生 EvalInput，模拟引擎给出的 Texts/Units/Messages。
+func surfaceInput(body map[string]any) *guardrail.EvalInput {
+	s := guardrail.NewChatRequestSurface(body)
+	units := s.Units()
+	texts := make([]string, len(units))
+	for i := range units {
+		texts[i] = units[i].Text
+	}
+	in := input(texts...)
+	in.Units = units
+	in.Messages = s.Messages()
+	return in
+}
+
+// TestOutboundStructuredMessagesStrictRemote 是跨任务必办 H 的集成用例：
+// 严格按 OpenAI 消息类型解析的远端对裁剪行返回 400，
+// fail_closed 下会让 tool 流量整站 503；出站必须带完整行。
+func TestOutboundStructuredMessagesStrictRemote(t *testing.T) {
+	var mu sync.Mutex
+	var rows []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		parsed, _ := body["structured_messages"].([]any)
+		for _, raw := range parsed {
+			row, ok := raw.(map[string]any)
+			if !ok {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			switch row["role"] {
+			case "tool":
+				if _, ok := row["tool_call_id"].(string); !ok {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+			case "assistant":
+				if _, ok := row["tool_calls"].([]any); !ok {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+			}
+		}
+		mu.Lock()
+		for _, raw := range parsed {
+			if row, ok := raw.(map[string]any); ok {
+				rows = append(rows, row)
+			}
+		}
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"action":"NONE"}`)
+	}))
+	defer srv.Close()
+
+	in := surfaceInput(chatBodyWithToolRows())
+	v := evaluate(t, mustKind(t, nil), configFor(srv.URL+"/guard/evaluate"), in)
+	if v.Action != guardrail.ActionAllow {
+		t.Fatalf("严格远端应放行，实得 %+v", v)
+	}
+	mu.Lock()
+	got := append([]map[string]any(nil), rows...)
+	mu.Unlock()
+	if len(got) != 3 {
+		t.Fatalf("structured_messages = %v, want 3 完整行", got)
+	}
+	if _, ok := got[1]["tool_calls"].([]any); !ok {
+		t.Errorf("assistant 行缺 tool_calls: %v", got[1])
+	}
+	if got[2]["tool_call_id"] != "call_1" || got[2]["name"] != "lookup" {
+		t.Errorf("tool 行缺 tool_call_id/name: %v", got[2])
+	}
+	if _, ok := got[0]["tool_calls"]; ok {
+		t.Errorf("普通 user 行不应凭空带 tool_calls: %v", got[0])
+	}
+}
+
+// TestStructuredFullRowEchoIsNotRewrite：发送行现在带工具字段，远端原样回显
+// 完整行时必须判为 echo，不能被当成结构化改写（否则含 args 单元会硬失败）。
+func TestStructuredFullRowEchoIsNotRewrite(t *testing.T) {
+	const echo = `{"action":"NONE","structured_messages":[` +
+		`{"role":"assistant","content":"calling lookup","tool_calls":[{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{}"}}]},` +
+		`{"role":"tool","content":"tool result","tool_call_id":"call_1","name":"lookup"}]}`
+	endpoint, _ := remote(t, echo)
+	in := input("calling lookup", "tool result")
+	in.Messages = []guardrail.Message{
+		{Role: "assistant", Content: "calling lookup", ToolCalls: json.RawMessage(`[{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{}"}}]`)},
+		{Role: "tool", Content: "tool result", ToolCallID: "call_1", Name: "lookup"},
+	}
+	v := evaluate(t, mustKind(t, nil), configFor(endpoint), in)
+	if v.Action != guardrail.ActionAllow || len(v.MaskedMessages) != 0 {
+		t.Fatalf("完整行回显不得当成改写，实得 %+v", v)
+	}
+}
+
+// TestStructuredRewritePreservesToolMetadata：结构化改写后的 MaskedMessages
+// 必须留着工具字段，否则串行链里的下一个护栏又会发出裁剪行。
+func TestStructuredRewritePreservesToolMetadata(t *testing.T) {
+	endpoint, _ := remote(t, `{"action":"NONE","structured_messages":[`+
+		`{"role":"assistant","content":"calling lookup","tool_calls":[{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{}"}}]},`+
+		`{"role":"tool","content":"[M]tool result","tool_call_id":"call_1","name":"lookup"}]}`)
+	in := input("calling lookup", "tool result")
+	in.Messages = []guardrail.Message{
+		{Role: "assistant", Content: "calling lookup", ToolCalls: json.RawMessage(`[{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{}"}}]`)},
+		{Role: "tool", Content: "tool result", ToolCallID: "call_1", Name: "lookup"},
+	}
+	v := evaluate(t, mustKind(t, nil), configFor(endpoint), in)
+	if v.Action != guardrail.ActionMask || len(v.MaskedMessages) != 2 {
+		t.Fatalf("结构化改写应产出 2 行，实得 %+v", v)
+	}
+	if string(v.MaskedMessages[0].ToolCalls) != string(in.Messages[0].ToolCalls) {
+		t.Errorf("assistant 行丢了 tool_calls: %+v", v.MaskedMessages[0])
+	}
+	if v.MaskedMessages[1].ToolCallID != "call_1" || v.MaskedMessages[1].Name != "lookup" {
+		t.Errorf("tool 行丢了元数据: %+v", v.MaskedMessages[1])
+	}
+}
+
 // withArguments 构造含 tool_calls.arguments 单元的请求（与 surface_chat 的 Path 形状一致）。
 func withArguments() *guardrail.EvalInput {
 	in := input("call secret", "{\"token\":\"secret\"}")

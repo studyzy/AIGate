@@ -261,9 +261,15 @@ func (k *kind) settingsFor(cfg json.RawMessage) (*settings, error) {
 }
 
 // outboundMessage 是发给远端的 OpenAI 格式消息行（只保留已声明键）。
+// 工具字段只在原消息带它们时出现：role=tool 需要 tool_call_id、assistant 的
+// tool_calls 需要 tool_calls，严格按消息类型解析的远端（含 AllMessageValues）
+// 对缺键行会 400，fail_closed 下会让整站 tool 流量 503。
 type outboundMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role       string          `json:"role"`
+	Content    string          `json:"content"`
+	Name       string          `json:"name,omitempty"`
+	ToolCallID string          `json:"tool_call_id,omitempty"`
+	ToolCalls  json.RawMessage `json:"tool_calls,omitempty"`
 }
 
 // requestData 只放已脱敏的身份维度（设计 §内置护栏规格 4）。
@@ -365,7 +371,10 @@ func (k *kind) outboundFor(ctx context.Context, in *guardrail.EvalInput) *outbou
 	}
 	rows := make([]outboundMessage, 0, len(in.Messages))
 	for _, m := range in.Messages {
-		rows = append(rows, outboundMessage{Role: m.Role, Content: m.Content})
+		rows = append(rows, outboundMessage{
+			Role: m.Role, Content: m.Content,
+			Name: m.Name, ToolCallID: m.ToolCallID, ToolCalls: m.ToolCalls,
+		})
 	}
 	data := requestData{
 		UserAPIKeyUserID: strconv.FormatUint(uint64(in.UserID), 10),
@@ -560,24 +569,21 @@ type responseRow struct {
 func structuredRows(sent []guardrail.Message, returned []map[string]any) (rows []guardrail.Message, structured bool, fail string) {
 	converted := make([]responseRow, 0, len(returned))
 	for _, row := range returned {
-		if row == nil {
-			return nil, false, "structured_messages contains a non-object row"
+		msg, err := messageFromRow(row)
+		if err != "" {
+			return nil, false, err
 		}
-		role, ok := row["role"].(string)
-		if !ok {
-			return nil, false, "structured_messages row has no string role"
+		converted = append(converted, responseRow{raw: row, msg: msg})
+	}
+	// echo 检测必须按「发出去的完整行」判定，否则远端原样回显带工具字段的行
+	// 会被当成改写，含 args 单元时进一步升级成硬失败。
+	shown := make([]map[string]any, len(sent))
+	for i := range sent {
+		var err string
+		shown[i], err = declaredRow(sent[i])
+		if err != "" {
+			return nil, false, err
 		}
-		content := ""
-		switch v := row["content"].(type) {
-		case nil:
-		case string:
-			content = v
-		default:
-			// Message.Content 是字符串，无法无损采用数组等非字符串内容；
-			// 静默丢弃会漏脱敏，按硬失败处理。
-			return nil, false, "structured_messages row has non-string content"
-		}
-		converted = append(converted, responseRow{raw: row, msg: guardrail.Message{Role: role, Content: content}})
 	}
 
 	if len(converted) != len(sent) {
@@ -590,11 +596,23 @@ func structuredRows(sent []guardrail.Message, returned []map[string]any) (rows [
 
 	rows = make([]guardrail.Message, len(sent))
 	for i := range sent {
-		if isEcho(sent[i], converted[i].raw) {
+		if isEcho(shown[i], converted[i].raw) {
 			rows[i] = sent[i]
 			continue
 		}
-		rows[i] = converted[i].msg
+		// 远端返回行丢掉工具键时以发出去的元数据补齐：结构化通道只改写 content，
+		// 串行链里的下一个护栏仍要能发出完整行。
+		merged := converted[i].msg
+		if merged.Name == "" {
+			merged.Name = sent[i].Name
+		}
+		if merged.ToolCallID == "" {
+			merged.ToolCallID = sent[i].ToolCallID
+		}
+		if len(merged.ToolCalls) == 0 {
+			merged.ToolCalls = sent[i].ToolCalls
+		}
+		rows[i] = merged
 		structured = true
 	}
 	if !structured {
@@ -603,10 +621,72 @@ func structuredRows(sent []guardrail.Message, returned []map[string]any) (rows [
 	return rows, true, ""
 }
 
+// messageFromRow 把远端结构化行折成 Message；工具字段按原 JSON 保留。
+func messageFromRow(row map[string]any) (guardrail.Message, string) {
+	if row == nil {
+		return guardrail.Message{}, "structured_messages contains a non-object row"
+	}
+	role, ok := row["role"].(string)
+	if !ok {
+		return guardrail.Message{}, "structured_messages row has no string role"
+	}
+	var m guardrail.Message
+	m.Role = role
+	switch v := row["content"].(type) {
+	case nil:
+	case string:
+		m.Content = v
+	default:
+		// Message.Content 是字符串，无法无损采用数组等非字符串内容；
+		// 静默丢弃会漏脱敏，按硬失败处理。
+		return guardrail.Message{}, "structured_messages row has non-string content"
+	}
+	if v, ok := row["name"]; ok {
+		s, ok := v.(string)
+		if !ok {
+			return guardrail.Message{}, "structured_messages row has non-string name"
+		}
+		m.Name = s
+	}
+	if v, ok := row["tool_call_id"]; ok {
+		s, ok := v.(string)
+		if !ok {
+			return guardrail.Message{}, "structured_messages row has non-string tool_call_id"
+		}
+		m.ToolCallID = s
+	}
+	if v, ok := row["tool_calls"]; ok && v != nil {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return guardrail.Message{}, "structured_messages row has invalid tool_calls"
+		}
+		m.ToolCalls = raw
+	}
+	return m, ""
+}
+
+// declaredRow 还原发出去的完整行，供 echo 的双向包含判定使用。
+func declaredRow(m guardrail.Message) (map[string]any, string) {
+	shown := map[string]any{"role": m.Role, "content": m.Content}
+	if m.Name != "" {
+		shown["name"] = m.Name
+	}
+	if m.ToolCallID != "" {
+		shown["tool_call_id"] = m.ToolCallID
+	}
+	if len(m.ToolCalls) > 0 {
+		var calls any
+		if err := json.Unmarshal(m.ToolCalls, &calls); err != nil {
+			return nil, "sent structured_messages row has invalid tool_calls"
+		}
+		shown["tool_calls"] = calls
+	}
+	return shown, ""
+}
+
 // isEcho 用纯双向包含判定回显（不实现宽松的 _is_echo 变体）：
-// 发送行声明 role/content，返回行多键少键或值不同都不是 echo。
-func isEcho(sent guardrail.Message, returned map[string]any) bool {
-	shown := map[string]any{"role": sent.Role, "content": sent.Content}
+// 发送行声明的全部键（含工具字段），返回行多键少键或值不同都不是 echo。
+func isEcho(shown, returned map[string]any) bool {
 	return containsAll(shown, returned) && containsAll(returned, shown)
 }
 

@@ -638,3 +638,55 @@ func TestBranchBoundaryInvariants(t *testing.T) {
 		}
 	}
 }
+
+// TestMatcherMetadata 钉住 /kinds 与 /presets 需要的两个导出元数据：
+// description 与 patterns.json 原样一致，Contextual() 恰好覆盖 21 条上下文型。
+func TestMatcherMetadata(t *testing.T) {
+	entries, err := loadPatterns()
+	if err != nil {
+		t.Fatalf("loadPatterns: %v", err)
+	}
+	byName := make(map[string]patternEntry, len(entries))
+	for _, e := range entries {
+		byName[e.Name] = e
+	}
+	contextual := 0
+	declared := 0
+	for _, name := range Names() {
+		m, ok := Lookup(name)
+		if !ok {
+			t.Fatalf("Lookup(%q) 失败", name)
+		}
+		want, ok := byName[name]
+		if !ok {
+			t.Fatalf("预置 %q 不在 patterns.json 里", name)
+		}
+		if m.Description() != want.Description {
+			t.Errorf("%s: Description() = %q, want %q", name, m.Description(), want.Description)
+		}
+		if want.KeywordPattern != "" {
+			declared++
+		}
+		if m.Contextual() {
+			contextual++
+		}
+		if m.Contextual() != (want.KeywordPattern != "") {
+			t.Errorf("%s: Contextual() = %v, keyword_pattern 存在 = %v",
+				name, m.Contextual(), want.KeywordPattern != "")
+		}
+	}
+	if len(Names()) != 85 || declared != 21 || contextual != 21 {
+		t.Fatalf("元数据覆盖：共 %d 条、数据声明上下文型 %d 条、Contextual()=true %d 条，want 85/21/21",
+			len(Names()), declared, contextual)
+	}
+	// 8 条断言型不是上下文型，换实现也不会让它们被误标。
+	for _, name := range re2IncompatibleNames {
+		m, ok := Lookup(name)
+		if !ok {
+			t.Fatalf("Lookup(%q) 失败", name)
+		}
+		if m.Contextual() {
+			t.Errorf("断言型 %q 不应报 Contextual()=true", name)
+		}
+	}
+}

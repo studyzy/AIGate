@@ -95,6 +95,7 @@ func newContextualMatcher(e patternEntry) (Matcher, error) {
 		regexMatcher: regexMatcher{
 			name:          e.Name,
 			category:      e.Category,
+			description:   e.Description,
 			defaultAction: e.Action,
 			re:            newBoundaryPattern(e.Name, e.Pattern),
 		},
@@ -102,6 +103,9 @@ func newContextualMatcher(e patternEntry) (Matcher, error) {
 		allowWordNumbers: e.AllowWordNumbers != nil && *e.AllowWordNumbers,
 	}, nil
 }
+
+// Contextual 见 Matcher：21 条上下文约束型恒为 true。
+func (*contextualMatcher) Contextual() bool { return true }
 
 // FindAll 实现上游 _find_pattern_spans：先用 pattern 定位，再对每个命中做邻近校验；
 // allow_word_numbers 时额外扫拼写数字串；最后合并重叠区间。

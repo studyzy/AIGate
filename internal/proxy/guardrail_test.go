@@ -744,18 +744,47 @@ func TestGuardrailWebhookEvents(t *testing.T) {
 		t.Fatalf("guardrail.blocked data = %v", blockData)
 	}
 
-	// guardrail.error：护栏失败（点名未知护栏），带 error_type。
-	failed := e.postChat(t, token,
-		`{"model":"mock-a","messages":[{"role":"user","content":"hi"}],`+
-			`"metadata":{"guardrails":["nope"]}}`, nil)
+	// guardrail.error：真实的护栏失败（Evaluate 返回 error），带 error_type。
+	// 点名未知护栏是调用方错误、不是护栏失败，不该进失败率监控，见下一条用例。
+	proxy.CreateFailingGuardrailForTest(t, e.store, "event-failing-g", `["pre_call"]`)
+	proxy.ReloadGuardrailEngineForTest(t, eng)
+	failed := e.postChat(t, token, reqWithModel("mock-a"), nil)
 	defer failed.Body.Close()
-	if failed.StatusCode != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400 (body=%s)", failed.StatusCode, readBody(t, failed))
+	if failed.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503 (body=%s)", failed.StatusCode, readBody(t, failed))
 	}
 	errData := capture.waitEvent(t, "guardrail.error")
 	assertGuardrailEventFields(t, errData, failed.Header.Get("X-AIGate-Request-Id"))
-	if errData["error_type"] != "unknown_guardrail" {
-		t.Fatalf("guardrail.error data.error_type = %v, want unknown_guardrail", errData["error_type"])
+	if errData["error_type"] != "internal_error" {
+		t.Fatalf("guardrail.error data.error_type = %v, want internal_error（复用 guardrailErrorType 口径）", errData["error_type"])
+	}
+	if errData["guardrail"] != "event-failing-g" || errData["stage"] != "pre_call" {
+		t.Fatalf("guardrail.error data = %v", errData)
+	}
+}
+
+// TestUnknownGuardrailDoesNotEmitErrorEvent：unknown_guardrail 是调用方点名错误，
+// 不是护栏失败，不该给护栏失败率监控制造误报（§可观测性与事件）。
+func TestUnknownGuardrailDoesNotEmitErrorEvent(t *testing.T) {
+	e, _ := newGuardrailEnv(t, respondConstantJSON(http.StatusOK, okChatBodyHello))
+	capture := installGuardrailEventCapture(t, e)
+	_, _, token := bindMockModel(t, e, "mock-a")
+
+	resp := e.postChat(t, token,
+		`{"model":"mock-a","messages":[{"role":"user","content":"hi"}],`+
+			`"metadata":{"guardrails":["nope"]}}`, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400 (body=%s)", resp.StatusCode, readBody(t, resp))
+	}
+	if got := readBody(t, resp); !strings.Contains(got, "unknown_guardrail") {
+		t.Fatalf("错误体 = %s, want unknown_guardrail", got)
+	}
+	time.Sleep(200 * time.Millisecond) // 给异步投递留出窗口
+	for _, evt := range capture.snapshot() {
+		if evt.Type == "guardrail.error" {
+			t.Fatalf("调用方点名错误不应发 guardrail.error，实得 %+v", evt)
+		}
 	}
 }
 
@@ -821,8 +850,9 @@ func TestGuardrailPostCallBlockedEventSingleEmission(t *testing.T) {
 	}
 }
 
-// TestGuardrailPostCallErrorEvent：After 出错走 emitGuardrailEngineError，
-// error_type 与 model/stage 齐全，且不与错误写回双发。
+// TestGuardrailPostCallErrorEvent：After 的运行期失败经 Result 走
+// emitGuardrailDecisionEvents，error_type 由 Reason 按 guardrailErrorType 分类，
+// model/stage 齐全，且不与错误写回双发。
 func TestGuardrailPostCallErrorEvent(t *testing.T) {
 	e, eng := newGuardrailEnv(t, respondConstantJSON(http.StatusOK, okChatBodyHello))
 	capture := installGuardrailEventCapture(t, e)
@@ -838,7 +868,7 @@ func TestGuardrailPostCallErrorEvent(t *testing.T) {
 	data := capture.waitEvent(t, "guardrail.error")
 	assertGuardrailEventFields(t, data, resp.Header.Get("X-AIGate-Request-Id"))
 	if data["guardrail"] != "post-failing-g" || data["kind"] != proxy.FailingKindName ||
-		data["stage"] != "post_call" || data["error_type"] != "guardrail_unavailable" {
+		data["stage"] != "post_call" || data["error_type"] != "internal_error" {
 		t.Fatalf("guardrail.error data = %v", data)
 	}
 }

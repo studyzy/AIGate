@@ -241,6 +241,23 @@ func guardrailErrorType(err error) string {
 	}
 }
 
+// resultError 把 ActionError 结果的 Reason 还原成可判定的错误值。
+//
+// 引擎的 Result 不带 error 字段，但 Reason 就是 err.Error()，包装过的哨兵错误
+// 因此保留着 "unknown guardrail" / "guardrail unavailable" / "invalid guardrail
+// config" 前缀。按前缀重建包装，就能让 emitGuardrailDecisionEvents 复用
+// guardrailErrorType 的同一套分类，而不是把所有失败都记成 guardrail_unavailable。
+func resultError(reason string) error {
+	for _, sentinel := range []error{
+		guardrail.ErrUnknownGuardrail, guardrail.ErrGuardrailUnavailable, guardrail.ErrInvalidConfig,
+	} {
+		if strings.Contains(reason, sentinel.Error()) {
+			return fmt.Errorf("%w: %s", sentinel, reason)
+		}
+	}
+	return errors.New(reason)
+}
+
 // guardrailEventFields 是 webhook 事件 data 的字段集合（§可观测性与事件）。
 // 全部为元数据，绝不含原文或被扫描的响应文本。
 type guardrailEventFields struct {
@@ -287,7 +304,12 @@ func emitGuardrailDecisionEvents(meta guardrail.Meta, dec *guardrail.Decision) {
 		case guardrail.ActionFlag:
 			typ = event.TypeGuardrailFlagged
 		case guardrail.ActionError:
-			typ, errorType = event.TypeGuardrailError, errorTypeUnavailable
+			err := resultError(r.Reason)
+			// 点名未知护栏是调用方错误，不是护栏失败，不进失败率监控。
+			if errors.Is(err, guardrail.ErrUnknownGuardrail) {
+				continue
+			}
+			typ, errorType = event.TypeGuardrailError, guardrailErrorType(err)
 		default:
 			continue
 		}
@@ -303,7 +325,12 @@ func emitGuardrailDecisionEvents(meta guardrail.Meta, dec *guardrail.Decision) {
 }
 
 // emitGuardrailEngineError 发引擎直接返回错误（没有 Decision）时的 error 事件。
+// unknown_guardrail 是调用方点名错误、不是护栏失败，按 §可观测性与事件的口径跳过，
+// 避免给护栏失败率监控制造误报；它已经由 400 unknown_guardrail 错误体告知调用方。
 func emitGuardrailEngineError(meta guardrail.Meta, err error) {
+	if errors.Is(err, guardrail.ErrUnknownGuardrail) {
+		return
+	}
 	emitGuardrailEvent(event.TypeGuardrailError, guardrailEventFields{
 		requestID: meta.RequestID, stage: string(meta.Event), model: meta.Model,
 		errorType: guardrailErrorType(err),

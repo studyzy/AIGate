@@ -13,7 +13,10 @@
 
 package guardrail
 
-import "fmt"
+import (
+	"encoding/json"
+	"fmt"
+)
 
 // TextUnit 是一个待扫描的文本片段。Path 是稳定定位符，用于审计与回写，
 // 例如 "messages.3.content"、"messages.0.tool_calls.0.function.arguments"。
@@ -27,9 +30,17 @@ type TextUnit struct {
 
 // Message 是 role 结构化的一行，对应 structured_messages 视图。
 // 裁判护栏靠它取「末尾连续 user 块」与对话上下文，远程护栏靠它收发 structured_messages。
+//
+// 除 role/content 外还带 OpenAI 消息行的可选工具字段：严格按消息类型解析的远端
+// （严格消息类型）要求 role=tool 行带 tool_call_id、assistant 的
+// tool_calls 行带 tool_calls，缺键会 400。ToolCalls 存原始 JSON，避免契约层
+// 复制一份 OpenAI tool_call 结构；它是只读值，Surface 只改写 Content。
 type Message struct {
-	Role    string
-	Content string
+	Role       string
+	Content    string
+	Name       string
+	ToolCallID string
+	ToolCalls  json.RawMessage
 }
 
 // Surface 是一次请求或响应的可扫描视图。

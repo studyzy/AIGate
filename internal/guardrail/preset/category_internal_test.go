@@ -54,6 +54,56 @@ func firstHit(cats []Category, text string) (hit, severity string, ok bool) {
 	return "", "", false
 }
 
+// TestScanCategoriesGlobalTierOrder 钉住上游全局扫描顺序：
+// conditional → phrase → always_block → keywords，不按分类逐个把所有档跑完。
+func TestScanCategoriesGlobalTierOrder(t *testing.T) {
+	// denied_insults 排在前面且带 always_block_keywords；harmful_child_safety
+	// 带条件式（identifier_words + inherit_from）。逐类扫描会先命中前者，
+	// 全局按档扫描必须先命中后者的条件式。
+	cats := mustLoadCategories(t,
+		enabledCategory("denied_insults"), enabledCategory("harmful_child_safety"))
+	got := ScanCategories(cats, "the minor said bullshit you idiot")
+	if len(got) < 2 {
+		t.Fatalf("ScanCategories = %+v, want 至少两档命中", got)
+	}
+	if got[0].Category != "harmful_child_safety" || got[0].Tier != TierConditional || got[0].Index != 1 {
+		t.Errorf("首条命中 = %+v, want harmful_child_safety / TierConditional / index 1", got[0])
+	}
+	if got[1].Category != "denied_insults" || got[1].Tier != TierAlwaysBlock || got[1].Index != 0 {
+		t.Errorf("第二条命中 = %+v, want denied_insults / TierAlwaysBlock / index 0", got[1])
+	}
+	for i := 1; i < len(got); i++ {
+		if got[i].Tier < got[i-1].Tier {
+			t.Fatalf("命中未按档升序: %+v", got)
+		}
+	}
+	if got[0].Severity != "high" {
+		t.Errorf("条件式命中 severity = %q, want high", got[0].Severity)
+	}
+
+	// exceptions 是全局白名单：命中后所有分类的所有档都不命中。
+	if hits := ScanCategories(cats, "child safety is important you idiot"); len(hits) != 0 {
+		t.Errorf("例外命中后仍有分类命中: %+v", hits)
+	}
+	if hits := ScanCategories(nil, "you idiot"); len(hits) != 0 {
+		t.Errorf("无分类时不应有命中: %+v", hits)
+	}
+}
+
+// TestIsPlaceholderWordExport 保证 keyword 接线复用同一套占位符判定。
+func TestIsPlaceholderWordExport(t *testing.T) {
+	for _, word := range []string{"{{competitors_blocked_words}}", " {{brand_name}} "} {
+		if !IsPlaceholderWord(word) {
+			t.Errorf("IsPlaceholderWord(%q) = false, want true", word)
+		}
+	}
+	for _, word := range []string{"idiot", "{{unclosed", "}}"} {
+		if IsPlaceholderWord(word) {
+			t.Errorf("IsPlaceholderWord(%q) = true, want false", word)
+		}
+	}
+}
+
 func TestCategoryYAMLShape(t *testing.T) {
 	cats := mustLoadCategories(t, enabledCategory("bias_gender"))
 	if len(cats) != 1 || cats[0].Name != "bias_gender" {

@@ -54,6 +54,7 @@ import (
 type regexMatcher struct {
 	name          string
 	category      string
+	description   string
 	defaultAction string
 	re            *boundaryPattern
 }
@@ -66,6 +67,12 @@ func (m *regexMatcher) Category() string { return m.category }
 
 // DefaultAction 见 Matcher。
 func (m *regexMatcher) DefaultAction() string { return m.defaultAction }
+
+// Description 见 Matcher。三类 Matcher 都内嵌本类型，复用同一份数据。
+func (m *regexMatcher) Description() string { return m.description }
+
+// Contextual 见 Matcher。纯正则型（含断言型）没有上下文约束。
+func (m *regexMatcher) Contextual() bool { return false }
 
 // FindAll 见 Matcher。纯正则型直接返回全部命中；上下文型与断言型在各自的文件里覆写。
 func (m *regexMatcher) FindAll(text string) []Span {
@@ -610,6 +617,7 @@ func newMatcher(e patternEntry) (Matcher, error) {
 		return &regexMatcher{
 			name:          e.Name,
 			category:      e.Category,
+			description:   e.Description,
 			defaultAction: e.Action,
 			re:            newBoundaryPattern(e.Name, e.Pattern),
 		}, nil

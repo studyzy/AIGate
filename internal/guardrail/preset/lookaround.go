@@ -99,6 +99,7 @@ func newLookaroundMatcher(e patternEntry) (Matcher, error) {
 		regexMatcher: regexMatcher{
 			name:          e.Name,
 			category:      e.Category,
+			description:   e.Description,
 			defaultAction: e.Action,
 		},
 		coarse:   compileCoarseRegex(e.Name+" coarse", coarse),

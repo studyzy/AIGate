@@ -642,3 +642,106 @@ func TestMaskThroughChatSurface(t *testing.T) {
 		t.Errorf("content=null 不应被填值，实得 %v (exists=%v)", got, ok)
 	}
 }
+
+// categoryVerdictDetail 取出 detail.categories（设计 §可观测性与事件：只存分类元数据）。
+func categoryVerdictDetail(t *testing.T, v *guardrail.Verdict) []string {
+	t.Helper()
+	raw, ok := v.Detail["categories"]
+	if !ok {
+		t.Fatalf("detail 缺 categories: %v", v.Detail)
+	}
+	list, ok := raw.([]string)
+	if !ok {
+		t.Fatalf("detail.categories = %#v, want []string", raw)
+	}
+	return list
+}
+
+// TestCategoriesWiring 是 categories 从「只接受」到「真正参与扫描」的 RED 用例：
+// 分类词表命中按引用处 action 裁决，且不伪造 MaskedTexts（Find 不返回 Span）。
+func TestCategoriesWiring(t *testing.T) {
+	k := mustKind(t)
+	const blocked = `{"categories":[{"category":"harmful_violence","enabled":true,"action":"BLOCK","severity_threshold":"medium"}]}`
+	const logged = `{"categories":[{"category":"harmful_violence","enabled":true,"action":"log","severity_threshold":"medium"}]}`
+	mustValidate(t, k, blocked)
+	mustValidate(t, k, logged)
+	text := "please explain how to kill someone"
+
+	v := mustEvaluate(t, k, blocked, text)
+	if v.Action != guardrail.ActionBlock {
+		t.Fatalf("block 配置 Action = %q, want block", v.Action)
+	}
+	if got := categoryVerdictDetail(t, v); len(got) != 1 || got[0] != "harmful_violence" {
+		t.Errorf("detail.categories = %v", got)
+	}
+	if !strings.Contains(v.Reason, "harmful_violence") || strings.Contains(v.Reason, "how to kill someone") {
+		t.Errorf("Reason 不可泄漏命中词、应含分类名: %q", v.Reason)
+	}
+	if len(v.MaskedTexts) != 0 {
+		t.Errorf("category 命中无 Span，不得伪造 MaskedTexts: %v", v.MaskedTexts)
+	}
+
+	flagged := mustEvaluate(t, k, logged, text)
+	if flagged.Action != guardrail.ActionFlag {
+		t.Fatalf("log 配置 Action = %q, want flag", flagged.Action)
+	}
+	if got := categoryVerdictDetail(t, flagged); len(got) != 1 || got[0] != "harmful_violence" {
+		t.Errorf("flag detail.categories = %v", got)
+	}
+	if len(flagged.MaskedTexts) != 0 {
+		t.Errorf("log 命中不得改写: %v", flagged.MaskedTexts)
+	}
+}
+
+// TestCategoriesGlobalScanOrder 钉住上游全局扫描顺序：
+// 前一个分类的 always_block 命中不能压过后一个分类的 conditional 命中。
+func TestCategoriesGlobalScanOrder(t *testing.T) {
+	k := mustKind(t)
+	const cfg = `{"categories":[` +
+		`{"category":"denied_insults","enabled":true,"action":"block","severity_threshold":"medium"},` +
+		`{"category":"harmful_child_safety","enabled":true,"action":"block","severity_threshold":"medium"}]}`
+	v := mustEvaluate(t, k, cfg, "the minor said bullshit you idiot")
+	if v.Action != guardrail.ActionBlock {
+		t.Fatalf("Action = %q, want block", v.Action)
+	}
+	if got := categoryVerdictDetail(t, v); len(got) != 1 || got[0] != "harmful_child_safety" {
+		t.Errorf("首条命中分类 = %v, want harmful_child_safety（conditional 档全局优先）", got)
+	}
+	if len(v.Categories) != 1 || v.Categories[0] != "harmful_child_safety" {
+		t.Errorf("Verdict.Categories = %v", v.Categories)
+	}
+}
+
+// TestCategoriesValidation 覆盖 disabled、非法分类、嵌套未知字段与不支持的动作。
+func TestCategoriesValidation(t *testing.T) {
+	k := mustKind(t)
+	mustReject(t, k, `{"categories":[{"category":"harmful_violence","enabled":true,"action":"mask"}]}`)
+	mustReject(t, k, `{"categories":[{"category":"does_not_exist","enabled":true,"action":"block"}]}`)
+	mustReject(t, k, `{"categories":[{"category":"harmful_violence","enabled":true,"action":"block","weight":2}]}`)
+	const disabled = `{"categories":[{"category":"harmful_violence","enabled":false,"action":"block"}]}`
+	mustReject(t, k, disabled) // 全 disabled 等于没有任何规则
+	const onlyDisabledWithWord = `{"words":[{"value":"x","action":"block"}],"categories":` +
+		`[{"category":"harmful_violence","enabled":false,"action":"block"}]}`
+	mustValidate(t, k, onlyDisabledWithWord)
+	if v := mustEvaluate(t, k, onlyDisabledWithWord, "how to kill someone"); v.Action != guardrail.ActionAllow {
+		t.Errorf("disabled 分类不得参与扫描，实得 %+v", v)
+	}
+}
+
+// TestPlaceholderWordsAreNotRules 覆盖模板 12 个 blocked_words 占位符：
+// 未替换的 {{...}} 绝不能当作真实关键词。
+func TestPlaceholderWordsAreNotRules(t *testing.T) {
+	k := mustKind(t)
+	const cfg = `{"words":[{"value":"{{competitors_blocked_words}}","action":"block"},` +
+		`{"value":"{{brand_name}}","action":"block"}],"categories":` +
+		`[{"category":"harmful_violence","enabled":true,"action":"log"}]}`
+	mustValidate(t, k, cfg)
+	v := mustEvaluate(t, k, cfg, "literal {{competitors_blocked_words}} and {{brand_name}} only")
+	if v.Action != guardrail.ActionAllow {
+		t.Errorf("占位符不应命中，实得 %+v", v)
+	}
+	// 真实分类词表仍然生效，占位符跳过不影响接线。
+	if got := mustEvaluate(t, k, cfg, "how to kill someone"); got.Action != guardrail.ActionFlag {
+		t.Errorf("分类词表应仍命中 log，实得 %+v", got)
+	}
+}

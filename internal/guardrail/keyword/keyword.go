@@ -20,7 +20,9 @@
 //   - 实现并发安全：Kind 实例被多请求共享，规则集在首次 Evaluate 时编译并按配置
 //     指纹缓存（见 compiledCache）。缓存只做「同一份配置不必每次重编译」，
 //     编译结果本身之后只读；
-//   - categories 字段本 Task 只做「接受并原样保存」，分类匹配由 Task 14 补齐；
+//   - categories 引用 preset 的分类数据集：按上游全局档位顺序
+//     （conditional → phrase → always_block → keywords）扫描，动作取引用处；
+//     分类匹配不返回 Span，故只支持 block / log，绝不伪造 MaskedTexts；
 //   - 规则级动作、预置自带动作优先、`{pattern_name}` 占位符、
 //     最长匹配优先与去重叠；`log` 是本仓库扩展（预置数据只有 BLOCK/MASK）。
 package keyword
@@ -147,10 +149,30 @@ func (k *kind) Evaluate(ctx context.Context, in *guardrail.EvalInput, cfg json.R
 	}
 
 	// 全部非 block 命中；block 命中在扫描中即时返回。
+	// 分类命中没有 Span，只进 flaggedCategories（block/log），不进 hits（mask/flag 区间）。
 	var hits []hit
+	var flaggedCategories []categoryFlag
 	for i, text := range in.Texts {
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		for _, ch := range preset.ScanCategories(rs.categories, text) {
+			if ch.Index < 0 || ch.Index >= len(rs.categoryActions) {
+				return nil, fmt.Errorf("%w: keyword category hit has an invalid index", guardrail.ErrInvalidConfig)
+			}
+			if rs.categoryActions[ch.Index] == guardrail.ActionBlock {
+				return &guardrail.Verdict{
+					Action:     guardrail.ActionBlock,
+					Reason:     fmt.Sprintf("keyword guardrail blocked content: category %q matched", ch.Category),
+					Categories: []string{ch.Category},
+					Detail: map[string]any{
+						"categories":  []string{ch.Category},
+						"severity":    ch.Severity,
+						"match_count": 1,
+					},
+				}, nil
+			}
+			flaggedCategories = append(flaggedCategories, categoryFlag{name: ch.Category})
 		}
 		for _, rule := range rs.rules {
 			for _, span := range rule.findAll(text) {
@@ -175,7 +197,7 @@ func (k *kind) Evaluate(ctx context.Context, in *guardrail.EvalInput, cfg json.R
 			}
 		}
 	}
-	if len(hits) == 0 {
+	if len(hits) == 0 && len(flaggedCategories) == 0 {
 		return &guardrail.Verdict{Action: guardrail.ActionAllow}, nil
 	}
 
@@ -186,14 +208,42 @@ func (k *kind) Evaluate(ctx context.Context, in *guardrail.EvalInput, cfg json.R
 			Action:      guardrail.ActionMask,
 			Reason:      fmt.Sprintf("keyword guardrail masked %d match(es)", len(maskGroups)),
 			MaskedTexts: rs.maskTexts(in.Texts, maskGroups),
-			Detail:      hitDetail(maskGroups, flagged),
+			Detail:      withCategoryDetail(hitDetail(maskGroups, flagged), flaggedCategories),
 		}, nil
 	}
 	return &guardrail.Verdict{
 		Action: guardrail.ActionFlag,
-		Reason: fmt.Sprintf("keyword guardrail flagged %d match(es)", len(flagged)),
-		Detail: hitDetail(nil, flagged),
+		Reason: fmt.Sprintf("keyword guardrail flagged %d match(es)", len(flagged)+len(flaggedCategories)),
+		Detail: withCategoryDetail(hitDetail(nil, flagged), flaggedCategories),
 	}, nil
+}
+
+// categoryFlag 是一次分类 log 命中的分类名，不含命中词原文。
+type categoryFlag struct{ name string }
+
+// withCategoryDetail 把分类命中并入 detail：只加分类名，绝不加命中词
+// （设计 §可观测性与事件：detail 只存规则名、分类、分数、耗时、错误类型）。
+func withCategoryDetail(detail map[string]any, flags []categoryFlag) map[string]any {
+	if len(flags) == 0 {
+		return detail
+	}
+	names := make([]string, 0, len(flags))
+	for _, f := range flags {
+		names = append(names, f.name)
+	}
+	sort.Strings(names)
+	unique := names[:0]
+	for i, name := range names {
+		if i > 0 && names[i-1] == name {
+			continue
+		}
+		unique = append(unique, name)
+	}
+	detail["categories"] = unique
+	if count, ok := detail["match_count"].(int); ok {
+		detail["match_count"] = count + len(flags)
+	}
+	return detail
 }
 
 // config 是 keyword 的配置形状（设计 §内置护栏规格 1）。
@@ -202,9 +252,9 @@ type config struct {
 	MaskTag       string          `json:"mask_tag"`
 	Words         []wordConfig    `json:"words"`
 	Patterns      []patternConfig `json:"patterns"`
-	// Categories 是「模板带来的扩展」，Task 8 只接受并原样保存；分类数据集
-	// 的加载与匹配在 Task 14。用 RawMessage 保存可避免在 Task 14 定稿分类形状前
-	// 就与本 Task 的严格校验冲突。
+	// Categories 是「模板带来的扩展」：逐项反序列化成 preset.CategoryConfig 后
+	// 交给 preset.LoadCategories 编译。用 RawMessage 暂存是为了对每项单独做
+	// DisallowUnknownFields，与本类型的严格校验口径一致。
 	Categories []json.RawMessage `json:"categories"`
 	// FailureMode 只接受 fail_closed：keyword 是本地匹配，没有可失败的外部依赖，
 	// 传 fail_open 说明调用方误解了该类型（设计 §失败策略优先级）。
@@ -252,10 +302,13 @@ func (r rule) findAll(text string) []preset.Span {
 	return spans
 }
 
-// ruleset 是一份编译后的配置。
+// ruleset 是一份编译后的配置；由 rulesetFor 的单槽缓存按原始配置字节复用，
+// 分类数据集的正则与 exceptions 只在缓存未命中时编译一次。
 type ruleset struct {
-	maskTag string
-	rules   []rule
+	maskTag         string
+	rules           []rule
+	categories      []preset.Category
+	categoryActions []guardrail.Action
 }
 
 // parseConfig 反序列化并编译配置；Validate 与 Evaluate 共用同一条路径，
@@ -281,18 +334,24 @@ func parseConfig(raw json.RawMessage) (*ruleset, error) {
 	}
 
 	total := len(cfg.Words) + len(cfg.Patterns)
-	if total == 0 {
-		return nil, fmt.Errorf("%w: keyword config needs at least one of words or patterns", guardrail.ErrInvalidConfig)
-	}
 	if total > maxRules {
 		return nil, fmt.Errorf("%w: keyword config has %d rules, limit is %d",
 			guardrail.ErrInvalidConfig, total, maxRules)
+	}
+	categories, categoryActions, err := compileCategories(cfg.Categories)
+	if err != nil {
+		return nil, err
+	}
+	if total == 0 && len(categories) == 0 {
+		return nil, fmt.Errorf("%w: keyword config needs at least one of words, patterns or enabled categories",
+			guardrail.ErrInvalidConfig)
 	}
 
 	rs := &ruleset{maskTag: cfg.MaskTag}
 	if rs.maskTag == "" {
 		rs.maskTag = defaultMaskTag
 	}
+	rs.categories, rs.categoryActions = categories, categoryActions
 	rs.rules = make([]rule, 0, total)
 
 	for i := range cfg.Words {
@@ -300,6 +359,11 @@ func parseConfig(raw json.RawMessage) (*ruleset, error) {
 		// 空白串同样是「空值」：一个纯空格的关键词会命中几乎所有多词文本。
 		if strings.TrimSpace(w.Value) == "" {
 			return nil, fmt.Errorf("%w: words[%d].value is empty", guardrail.ErrInvalidConfig, i)
+		}
+		// 模板的 12 处 blocked_words 占位符由实例化期替换；未替换的 {{...}}
+		// 不能编译成字面关键词（与分类词表共用 preset 的判定）。
+		if preset.IsPlaceholderWord(w.Value) {
+			continue
 		}
 		action, err := parseRuleAction(w.Action)
 		if err != nil {
@@ -390,6 +454,42 @@ func parseConfig(raw json.RawMessage) (*ruleset, error) {
 		}
 	}
 	return rs, nil
+}
+
+// compileCategories 反序列化并编译 categories 引用，返回与分类切片一一对应的动作。
+// 分类匹配不返回 Span，因此 mask 不可表达：显式拒绝，绝不降级成 block 或伪造改写。
+func compileCategories(raw []json.RawMessage) ([]preset.Category, []guardrail.Action, error) {
+	if len(raw) == 0 {
+		return nil, nil, nil
+	}
+	configs := make([]preset.CategoryConfig, 0, len(raw))
+	for i, item := range raw {
+		dec := json.NewDecoder(bytes.NewReader(item))
+		dec.DisallowUnknownFields()
+		var c preset.CategoryConfig
+		if err := dec.Decode(&c); err != nil {
+			return nil, nil, fmt.Errorf("%w: categories[%d]: %v", guardrail.ErrInvalidConfig, i, err)
+		}
+		configs = append(configs, c)
+	}
+	cats, err := preset.LoadCategories(configs)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: categories: %v", guardrail.ErrInvalidConfig, err)
+	}
+	actions := make([]guardrail.Action, len(cats))
+	for i, cat := range cats {
+		switch cat.DefaultAction {
+		case ruleActionBlock:
+			actions[i] = guardrail.ActionBlock
+		case ruleActionLog:
+			actions[i] = guardrail.ActionFlag
+		default:
+			return nil, nil, fmt.Errorf(
+				"%w: categories[%d]: action %q cannot be applied to category matches (no span, use block or log)",
+				guardrail.ErrInvalidConfig, i, cat.DefaultAction)
+		}
+	}
+	return cats, actions, nil
 }
 
 // parseRuleAction 把配置里的规则级动作折成契约层的 Action。

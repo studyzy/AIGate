@@ -22,8 +22,9 @@ package guardrail
 //
 // 两条视图的关系：
 //   - Units() 覆盖全部待扫描文本，包括 tool_calls.arguments；
-//   - Messages() 只覆盖「消息内容」——role + content，对应
-//     structured_messages（裁判的 get_last_user_message 与远程护栏都用这个形状）。
+//   - Messages() 只覆盖「消息内容」——role + content 加同一行的 OpenAI 工具字段，
+//     对应 structured_messages 视图（裁判的 get_last_user_message 与远程护栏
+//     都用这个形状；工具字段让严格按消息类型解析的远端仍能收下完整行）。
 //     tool_calls.arguments 没有 role 结构化视图的表达位置，因此只出现在 Units()
 //     里，回写它只能走 ApplyMask 通道。
 //
@@ -228,7 +229,8 @@ func (s *chatSurface) ApplyMessages(rows []Message) error {
 				return err
 			}
 		}
-		s.rows[i].msg = Message{Role: row.Role, Content: row.Content}
+		// 整行复制：工具字段属于消息元数据，不能因结构化改写丢失。
+		s.rows[i].msg = row
 	}
 	s.wroteChannel = MaskedMessages
 	s.rescan()
@@ -410,14 +412,34 @@ func (s *chatSurface) scanMessage(msg map[string]any, path string) {
 		for i, u := range contentUnits {
 			texts[i] = u.text
 		}
+		name, callID, calls := messageMetadata(msg)
 		s.rows = append(s.rows, chatMessageRow{
-			msg:       Message{Role: role, Content: joinTexts(texts)},
+			msg: Message{
+				Role: role, Content: joinTexts(texts),
+				Name: name, ToolCallID: callID, ToolCalls: calls,
+			},
 			unitStart: unitStart,
 			unitCount: len(contentUnits),
 			owner:     msg,
 		})
 	}
 	s.units = append(s.units, scanToolCalls(msg, role, path)...)
+}
+
+// messageMetadata 取一行消息的 OpenAI 可选工具字段。tool_calls 是 body 里的
+// []any（JSON 解码产物），转成只读的原始 JSON 交给契约层，不复制其结构。
+func messageMetadata(msg map[string]any) (name, callID string, calls json.RawMessage) {
+	name, _ = msg["name"].(string)
+	callID, _ = msg["tool_call_id"].(string)
+	switch v := msg["tool_calls"].(type) {
+	case []any:
+		if raw, err := json.Marshal(v); err == nil {
+			calls = raw
+		}
+	case json.RawMessage:
+		calls = append(json.RawMessage(nil), v...)
+	}
+	return name, callID, calls
 }
 
 // scanContent 扫描一条消息的 content 并返回其中的文本 unit。

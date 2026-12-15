@@ -663,6 +663,66 @@ func TestChatMaskChannelsStayConsistent(t *testing.T) {
 	}
 }
 
+// TestChatSurfaceMessageToolMetadata 钉住结构化行携带 OpenAI 工具字段：
+// role=tool 的 tool_call_id/name 与 assistant 的 tool_calls 必须随 Messages()
+// 一起给出，否则严格按 OpenAI 消息类型解析的远端会 400。
+func TestChatSurfaceMessageToolMetadata(t *testing.T) {
+	body := newChatRequestBody()
+	msgs := body["messages"].([]any)
+	mustMap(t, msgs[2], "messages[2]")["content"] = "calling lookup"
+	mustMap(t, msgs[3], "messages[3]")["name"] = "lookup"
+	s := guardrail.NewChatRequestSurface(body)
+	rows := s.Messages()
+	if len(rows) != 4 {
+		t.Fatalf("Messages() = %d 行, want 4: %#v", len(rows), rows)
+	}
+	wantCalls, err := json.Marshal(mustMap(t, msgs[2], "messages[2]")["tool_calls"])
+	if err != nil {
+		t.Fatalf("序列化 tool_calls: %v", err)
+	}
+	if string(rows[2].ToolCalls) != string(wantCalls) {
+		t.Errorf("assistant 行 ToolCalls = %s, want %s", rows[2].ToolCalls, wantCalls)
+	}
+	if rows[3].ToolCallID != "call_1" || rows[3].Name != "lookup" {
+		t.Errorf("tool 行元数据 = (%q, %q), want (call_1, lookup)", rows[3].ToolCallID, rows[3].Name)
+	}
+	if len(rows[0].ToolCalls) != 0 || rows[0].ToolCallID != "" || rows[0].Name != "" {
+		t.Errorf("普通行不应凭空多出工具字段: %#v", rows[0])
+	}
+
+	// 回显（含工具字段）保持幂等，且 ApplyMessages 改写 content 不剥离这些键。
+	before, err := json.Marshal(body)
+	if err != nil {
+		t.Fatalf("序列化失败: %v", err)
+	}
+	if err := s.ApplyMessages(s.Messages()); err != nil {
+		t.Fatalf("ApplyMessages(回显) 失败: %v", err)
+	}
+	after, err := json.Marshal(body)
+	if err != nil {
+		t.Fatalf("序列化失败: %v", err)
+	}
+	if string(before) != string(after) {
+		t.Errorf("回显不应改动 body\nbefore=%s\nafter=%s", before, after)
+	}
+
+	s2 := guardrail.NewChatRequestSurface(body)
+	rewritten := s2.Messages()
+	rewritten[3].Content = "[M]tool result"
+	if err := s2.ApplyMessages(rewritten); err != nil {
+		t.Fatalf("ApplyMessages(改写) 失败: %v", err)
+	}
+	got := decodeBody(t, s2)
+	gotMsgs := mustSlice(t, got["messages"], "messages")
+	tool := mustMap(t, gotMsgs[3], "messages[3]")
+	if tool["tool_call_id"] != "call_1" || tool["name"] != "lookup" {
+		t.Errorf("结构化改写剥离了 tool 行元数据: %v", tool)
+	}
+	if _, ok := mustMap(t, gotMsgs[2], "messages[2]")["tool_calls"]; !ok {
+		t.Errorf("结构化改写剥离了 assistant 的 tool_calls: %v", gotMsgs[2])
+	}
+}
+
 // TestStripGuardrailMetadata 覆盖 §5.1 的控制键剥离。
 func TestStripGuardrailMetadata(t *testing.T) {
 	t.Run("删除 guardrails 并保留其它 metadata 键", func(t *testing.T) {

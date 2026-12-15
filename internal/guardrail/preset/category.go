@@ -84,10 +84,86 @@ type Category struct {
 	DefaultAction string
 	// Matchers 按上游扫描顺序排列：条件式 → phrase_patterns → always_block → keywords。
 	Matchers []categoryMatcher
+	// tiers 与 Matchers 一一对应，标出每个 matcher 属于哪一道全局扫描档位。
+	// 分类文件缺某一类数据时 Matchers 不会占位，所以不能靠下标当档位。
+	tiers []CategoryTier
 	// exceptions 是生效的白名单。LoadCategories 用全部已加载分类的 exceptions 合集
 	// （上游 all_exceptions）；单分类查询用该文件自己的 exceptions。
 	exceptions []string
 }
+
+// CategoryTier 是上游全局扫描顺序的一档（设计 §内置护栏规格 1）。
+// 46 处模板引用里 32 个是条件式文件，按分类逐个扫会把这些档位的优先级打乱。
+type CategoryTier int
+
+const (
+	TierConditional CategoryTier = iota
+	TierPhrase
+	TierAlwaysBlock
+	TierKeywords
+)
+
+// CategoryHit 是某档某分类的首条命中。只带元数据，不带命中词原文：
+// 该结构会流进护栏裁决与事件，原文不能进审计链路（设计 §安全要求 3）。
+type CategoryHit struct {
+	// Category 是分类名，Index 是它在传入分类切片里的下标（动作由引用处按它取）。
+	Category string
+	Index    int
+	Tier     CategoryTier
+	Severity string
+}
+
+// ScanCategories 按上游全局优先级跨全部分类扫描一段文本：
+// conditional → phrase_patterns → always_block_keywords → keywords，
+// 每一档先按分类顺序逐条判定（不是按分类逐个把所有档跑完）。
+// 返回每档每分类的首条命中，顺序即上游优先级；exceptions 命中时整体不命中。
+//
+// 分类匹配不返回区间（Find 只有 hit/severity/ok），因此本接口也不返回 Span，
+// 调用方只能据此做 block/log，不能伪造 mask 的字节偏移。
+func ScanCategories(cats []Category, text string) []CategoryHit {
+	if len(cats) == 0 {
+		return nil
+	}
+	// 与 LoadCategories 的 all_exceptions 一致：白名单优先于全部匹配档位。
+	// LoadCategories 会把同一份合集挂到每个分类上，去重后只判一次，避免
+	// 46 个分类 × 812 条例外的重复子串扫描。
+	lower := strings.ToLower(text)
+	seen := make(map[string]bool)
+	for i := range cats {
+		for _, exception := range cats[i].exceptions {
+			if exception == "" || seen[exception] {
+				continue
+			}
+			seen[exception] = true
+			if strings.Contains(lower, exception) {
+				return nil
+			}
+		}
+	}
+	var hits []CategoryHit
+	for tier := TierConditional; tier <= TierKeywords; tier++ {
+		for i := range cats {
+			for j, m := range cats[i].Matchers {
+				if m == nil || j >= len(cats[i].tiers) || cats[i].tiers[j] != tier {
+					continue
+				}
+				_, severity, ok := m.find(text)
+				if !ok {
+					continue
+				}
+				hits = append(hits, CategoryHit{
+					Category: cats[i].Name, Index: i, Tier: tier, Severity: severity,
+				})
+				break // 该分类在该档只取首条命中，与 Category.Find 一致
+			}
+		}
+	}
+	return hits
+}
+
+// IsPlaceholderWord 报告一个词是否是模板实例化期才替换的 {{...}} 占位符。
+// keyword 的 words 与分类词表共用这一判定，未替换占位符不能当真实词表。
+func IsPlaceholderWord(word string) bool { return isPlaceholderWord(word) }
 
 // Find 返回本分类的第一条命中；exceptions 命中时整体不命中。
 func (c *Category) Find(text string) (hit string, severity string, ok bool) {
@@ -533,19 +609,23 @@ func buildCategory(cfg CategoryConfig, rel string) (Category, *categoryFileData,
 		DefaultAction: action,
 		exceptions:    append([]string(nil), data.Exceptions...),
 	}
+	add := func(tier CategoryTier, m categoryMatcher) {
+		cat.Matchers = append(cat.Matchers, m)
+		cat.tiers = append(cat.tiers, tier)
+	}
 	if len(data.IdentifierWords) > 0 && (data.InheritFrom != "" || len(data.AdditionalBlockWords) > 0) {
 		blockWords := inheritedBlockWords(data.InheritFrom, threshold)
 		blockWords = append(blockWords, data.AdditionalBlockWords...)
-		cat.Matchers = append(cat.Matchers, newConditionalMatcher(data.IdentifierWords, blockWords))
+		add(TierConditional, newConditionalMatcher(data.IdentifierWords, blockWords))
 	}
 	if len(data.PhrasePatterns) > 0 {
-		cat.Matchers = append(cat.Matchers, newPhraseMatcher(data.PhrasePatterns))
+		add(TierPhrase, newPhraseMatcher(data.PhrasePatterns))
 	}
 	if words := filterKeywords(data.AlwaysBlockKeywords, threshold); len(words) > 0 {
-		cat.Matchers = append(cat.Matchers, newKeywordMatcher(words))
+		add(TierAlwaysBlock, newKeywordMatcher(words))
 	}
 	if words := filterKeywords(data.Keywords, threshold); len(words) > 0 {
-		cat.Matchers = append(cat.Matchers, newKeywordMatcher(words))
+		add(TierKeywords, newKeywordMatcher(words))
 	}
 	return cat, data, nil
 }

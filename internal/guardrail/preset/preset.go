@@ -70,6 +70,11 @@ type Matcher interface {
 	// DefaultAction 返回该预置自带的动作（如 "MASK" / "BLOCK"），空串表示由引用处决定。
 	// 9 条模式自带动作：模式级动作在加载期就定死，优先于引用处配置。
 	DefaultAction() string
+	// Description 返回 patterns.json 的 description 原文，供 /kinds 与 /presets 展示。
+	Description() string
+	// Contextual 报告该预置是否带 keyword_pattern 上下文约束（21 条）。
+	// 管理面与 WebUI 必须用它判定，不要再按具体实现类型名反射。
+	Contextual() bool
 	// FindAll 返回命中区间（字节偏移，左闭右开），按 Start 升序且互不重叠。
 	// 实现必须并发安全：返回值每次都是新切片，不得复用内部缓冲。
 	FindAll(text string) []Span
