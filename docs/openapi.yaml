@@ -3927,13 +3927,13 @@ components:
                     type: array
                     items:
                       type: string
-                    description: `effort_levels` 去掉 `none`
+                    description: "`effort_levels` 去掉 `none`"
                 required: [supported_levels]
               supported_reasoning_levels:
                 type: array
                 items:
                   type: string
-                description: `effort_levels` 去掉 `minimal`（保留 `none` 作为关闭开关）
+                description: "`effort_levels` 去掉 `minimal`（保留 `none` 作为关闭开关）"
               reasoning:
                 type: object
                 description: 未配置或无可下发档位时省略
