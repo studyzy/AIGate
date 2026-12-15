@@ -46,6 +46,9 @@ const CurrencyRatePage = lazy(() =>
 const ImportPage = lazy(() =>
   import("./pages/import").then((m) => ({ default: m.ImportPage })),
 );
+const GuardrailsPage = lazy(() =>
+  import("./pages/guardrails").then((m) => ({ default: m.GuardrailsPage })),
+);
 
 // 用 Suspense 只包住页面内容，侧边栏等布局在切换时保持可见。
 function page(Component: ComponentType): ReactElement {
@@ -80,6 +83,7 @@ export const router = createBrowserRouter(
             { path: "settings", element: page(SettingsPage) },
             { path: "webhooks", element: page(WebhooksPage) },
             { path: "import", element: page(ImportPage) },
+            { path: "guardrails", element: page(GuardrailsPage) },
           ],
         },
       ],

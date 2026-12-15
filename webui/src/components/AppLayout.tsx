@@ -38,6 +38,10 @@ const GROUPS: { title: MessageKey; items: { key: MessageKey; to: string }[] }[] 
     ],
   },
   {
+    title: "nav.security",
+    items: [{ key: "nav.guardrails", to: "/guardrails" }],
+  },
+  {
     title: "nav.billing",
     items: [
       { key: "nav.billingCalendar", to: "/billing-calendar" },
