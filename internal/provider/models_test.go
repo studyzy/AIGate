@@ -18,11 +18,25 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 
 	"aigate/internal/protocol"
 	"aigate/internal/provider"
 )
+
+// newListingServer 起一个返回固定响应体的上游，并放行私网地址供 SSRF 校验通过。
+func newListingServer(t *testing.T, body string) string {
+	t.Helper()
+	provider.SetAllowPrivateUpstreams(true)
+	t.Cleanup(func() { provider.SetAllowPrivateUpstreams(false) })
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
 
 // Gemini 的列表接口响应是 models[].name 而不是 data[].id。
 func TestListModels_Gemini(t *testing.T) {
@@ -47,7 +61,115 @@ func TestListModels_Gemini(t *testing.T) {
 	if gotKey != "sk" {
 		t.Fatalf("x-goog-api-key = %q", gotKey)
 	}
-	if len(ids) != 2 || ids[0] != "gemini-2.5-flash" || ids[1] != "gemini-2.5-pro" {
+	if len(ids) != 2 || ids[0].ID != "gemini-2.5-flash" || ids[1].ID != "gemini-2.5-pro" {
 		t.Fatalf("ids = %v（应去掉 models/ 前缀）", ids)
+	}
+}
+
+// TestListModels_DiscoveredModels 覆盖各上游形状归一到能力真值形状。
+func TestListModels_DiscoveredModels(t *testing.T) {
+	cases := []struct {
+		name      string
+		modelType string
+		basePath  string
+		body      string
+		want      []provider.DiscoveredModel
+	}{
+		{
+			name:      "DeepSeek 标准形状",
+			modelType: protocol.TypeOpenAICompletions,
+			basePath:  "/v1",
+			body: `{"object":"list","data":[{"id":"deepseek-flash","object":"model","owned_by":"deepseek",` +
+				`"name":"DeepSeek-V4.1-Flash","context_window":1048576,"max_output_tokens":393216,` +
+				`"input_modalities":["text","image"],"output_modalities":["text"],` +
+				`"effort":{"supported_levels":["low","high","max"],"default_level":"high"}}]}`,
+			want: []provider.DiscoveredModel{{
+				ID: "deepseek-flash", Name: "DeepSeek-V4.1-Flash",
+				ContextWindow: 1048576, MaxOutputTokens: 393216,
+				SupportsImage: true, EffortLevels: []string{"low", "high", "max"},
+			}},
+		},
+		{
+			name:      "能力字段形状",
+			modelType: protocol.TypeOpenAICompletions,
+			basePath:  "/v1",
+			body:      `{"data":[{"id":"deepseek-flash","max_input_tokens":524288,"max_output_tokens":393216,"mode":"chat"}]}`,
+			want: []provider.DiscoveredModel{{
+				ID: "deepseek-flash", ContextWindow: 524288, MaxOutputTokens: 393216,
+			}},
+		},
+		{
+			name:      "OpenAI 老形状",
+			modelType: protocol.TypeOpenAICompletions,
+			basePath:  "/v1",
+			body:      `{"data":[{"id":"gpt-a"}]}`,
+			want:      []provider.DiscoveredModel{{ID: "gpt-a"}},
+		},
+		{
+			name:      "Anthropic 形状",
+			modelType: protocol.TypeAnthropicMessages,
+			body:      `{"data":[{"id":"claude-x","display_name":"Claude X"}]}`,
+			want:      []provider.DiscoveredModel{{ID: "claude-x", Name: "Claude X"}},
+		},
+		{
+			name:      "Gemini 形状带 token 上限",
+			modelType: protocol.TypeGeminiGenerateContent,
+			basePath:  "/v1beta",
+			body:      `{"models":[{"name":"models/gemini-2.5-flash","inputTokenLimit":1048576,"outputTokenLimit":65536}]}`,
+			want: []provider.DiscoveredModel{{
+				ID: "gemini-2.5-flash", ContextWindow: 1048576, MaxOutputTokens: 65536,
+			}},
+		},
+		{
+			name:      "models 对象映射",
+			modelType: protocol.TypeOpenAICompletions,
+			basePath:  "/v1",
+			body:      `{"models":{"gpt-map":{"display_name":"Mapped"}}}`,
+			want:      []provider.DiscoveredModel{{ID: "gpt-map", Name: "Mapped"}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			base := newListingServer(t, tc.body)
+			got, err := provider.ListModels(context.Background(), tc.modelType, "sk", base+tc.basePath)
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("models = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestListModels_AliasPriority 固定别名优先级：context_window 先于 max_input_tokens。
+func TestListModels_AliasPriority(t *testing.T) {
+	base := newListingServer(t, `{"data":[{"id":"p","context_window":200000,"max_input_tokens":524288,`+
+		`"max_output_tokens":64000,"max_tokens":999}]}`)
+	got, err := provider.ListModels(context.Background(), protocol.TypeOpenAICompletions, "sk", base+"/v1")
+	if err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	want := []provider.DiscoveredModel{{ID: "p", ContextWindow: 200000, MaxOutputTokens: 64000}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("models = %+v, want %+v", got, want)
+	}
+}
+
+// TestListModels_MalformedCapabilityValues 单行脏值只跳过该字段，不影响其他行与整次请求。
+func TestListModels_MalformedCapabilityValues(t *testing.T) {
+	base := newListingServer(t, `{"data":[{"id":"dirty","context_window":"1M","max_output_tokens":0,`+
+		`"input_modalities":null,"effort":{"supported_levels":["bogus"]}},`+
+		`{"id":"clean","context_window":128000,"max_output_tokens":8192,"input_modalities":["text"]}]}`)
+	got, err := provider.ListModels(context.Background(), protocol.TypeOpenAICompletions, "sk", base+"/v1")
+	if err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	want := []provider.DiscoveredModel{
+		{ID: "dirty"},
+		{ID: "clean", ContextWindow: 128000, MaxOutputTokens: 8192},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("models = %+v, want %+v", got, want)
 	}
 }

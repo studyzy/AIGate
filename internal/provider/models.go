@@ -17,31 +17,64 @@ package provider
 // 拉取可用模型供勾选，避免手工抄写 model_id。出站同样走 SSRF 校验与统一错误分类。
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
+	"aigate/internal/model"
 	"aigate/internal/protocol"
 )
 
 // listModelsTimeout 是查询上游模型列表的超时（列表接口通常很快）。
 const listModelsTimeout = 15 * time.Second
 
-// modelsResponse 是上游 /models 的响应体（OpenAI 兼容与 Anthropic 均为 data[].id）。
-type modelsResponse struct {
-	Data []struct {
-		ID string `json:"id"`
-	} `json:"data"`
+// DiscoveredModel 是上游模型列表归一后的能力真值形状：字段名与 POST /admin/models
+// 的能力字段一致，便于管理面直接展开进创建载荷。别名只在解析输入处出现，不进入这里。
+type DiscoveredModel struct {
+	ID              string   `json:"id"`
+	Name            string   `json:"name,omitempty"`
+	ContextWindow   int      `json:"context_window,omitempty"`
+	MaxOutputTokens int      `json:"max_output_tokens,omitempty"`
+	SupportsImage   bool     `json:"supports_image,omitempty"`
+	EffortLevels    []string `json:"effort_levels,omitempty"`
 }
 
-// ListModels 用给定密钥向上游查询可用模型 ID 列表。
+// listingEnvelope 承接三种上游形状：data[]（通用 /v1/models 系列）、
+// models[]（Gemini）与 models{} 对象映射（键为模型 id）。
+type listingEnvelope struct {
+	Data   []map[string]json.RawMessage `json:"data"`
+	Models json.RawMessage              `json:"models"`
+}
+
+// 别名优先级：first usable wins，全部支持点分路径取嵌套字段。
+var (
+	contextWindowAliases = []string{
+		"context_window", "contextWindow", "context_length", "max_input_tokens",
+		"max_model_len", "limit.context", "inputTokenLimit",
+	}
+	maxOutputAliases = []string{
+		"max_output_tokens", "maxOutputTokens", "max_tokens", "maxTokens",
+		"limit.output", "top_provider.max_completion_tokens", "outputTokenLimit",
+	}
+	inputModalityAliases = []string{
+		"input_modalities", "input", "architecture.input_modalities", "metadata.input_modalities",
+	}
+	effortAliases = []string{
+		"effort.supported_levels", "supported_reasoning_levels",
+		"reasoning.supported_efforts", "effort_levels",
+	}
+)
+
+// ListModels 用给定密钥向上游查询可用模型及其能力声明。
 //
 // url 语义与转发一致：openai-completions 是带 /v1 的 base，anthropic-messages 是 host。
 // 返回的错误为 *ConnectivityError，便于调用方复用既有 error_kind 分类。
-func ListModels(ctx context.Context, modelType, apiKey, apiBase string) ([]string, error) {
+func ListModels(ctx context.Context, modelType, apiKey, apiBase string) ([]DiscoveredModel, error) {
 	if strings.TrimSpace(apiBase) == "" {
 		return nil, &ConnectivityError{Kind: ErrUpstreamClient, Cause: errors.New("empty upstream url")}
 	}
@@ -87,44 +120,165 @@ func ListModels(ctx context.Context, modelType, apiKey, apiBase string) ([]strin
 		return nil, &ConnectivityError{Kind: kind, StatusCode: resp.StatusCode, Snippet: snippetOf(string(body))}
 	}
 
-	if modelType == protocol.TypeGeminiGenerateContent {
-		return geminiModelIDs(body, resp.StatusCode)
-	}
-
-	var parsed modelsResponse
-	if err := json.Unmarshal(body, &parsed); err != nil {
-		return nil, &ConnectivityError{Kind: ErrUpstreamClient, StatusCode: resp.StatusCode, Snippet: snippetOf(string(body))}
-	}
-	ids := make([]string, 0, len(parsed.Data))
-	for _, item := range parsed.Data {
-		if strings.TrimSpace(item.ID) != "" {
-			ids = append(ids, item.ID)
-		}
-	}
-	return ids, nil
+	return parseModelListing(body, resp.StatusCode, modelType)
 }
 
-// geminiModelsResponse 是 Gemini 列表接口的响应体：models[].name 而不是 data[].id。
-type geminiModelsResponse struct {
-	Models []struct {
-		Name string `json:"name"`
-	} `json:"models"`
-}
-
-// geminiModelIDs 解析 Gemini 模型列表并去掉 models/ 前缀。
-func geminiModelIDs(body []byte, status int) ([]string, error) {
-	var parsed geminiModelsResponse
-	if err := json.Unmarshal(body, &parsed); err != nil {
+// parseModelListing 把三种上游形状归一成能力真值形状。单行脏值只跳过该字段，
+// 不让整次拉取失败；非法 JSON 仍按 upstream_client 分类。
+func parseModelListing(body []byte, status int, modelType string) ([]DiscoveredModel, error) {
+	var env listingEnvelope
+	if err := json.Unmarshal(body, &env); err != nil {
 		return nil, &ConnectivityError{Kind: ErrUpstreamClient, StatusCode: status, Snippet: snippetOf(string(body))}
 	}
-	ids := make([]string, 0, len(parsed.Models))
-	for _, item := range parsed.Models {
-		name := strings.TrimPrefix(strings.TrimSpace(item.Name), "models/")
-		if name != "" {
-			ids = append(ids, name)
+
+	rows, idKeys, gemini := listingRows(env)
+	out := make([]DiscoveredModel, 0, len(rows))
+	for i, row := range rows {
+		id := strings.TrimSpace(idKeys[i])
+		if id == "" {
+			id = firstString(row, "id")
+		}
+		if gemini {
+			id = geminiModelName(id)
+		}
+		if id == "" {
+			continue
+		}
+		item := DiscoveredModel{ID: id}
+		if gemini {
+			// Gemini 的 name 是 id（可能带 models/ 前缀），不能同时当展示名。
+			item.Name = firstString(row, "displayName", "display_name")
+		} else {
+			item.Name = firstString(row, "name", "display_name", "displayName")
+		}
+		item.ContextWindow = listingPositiveInt(row, contextWindowAliases)
+		item.MaxOutputTokens = listingPositiveInt(row, maxOutputAliases)
+		for _, modality := range firstStringArray(row, inputModalityAliases) {
+			if strings.EqualFold(strings.TrimSpace(modality), "image") {
+				item.SupportsImage = true
+			}
+		}
+		if levels := normalizedEffortLevels(row); len(levels) > 0 {
+			item.EffortLevels = levels
+		}
+		out = append(out, item)
+	}
+	return out, nil
+}
+
+// listingRows 按 data[] > models{} > models[] 的优先级取出原始行，
+// 同时返回每行预设的 id 与是否为 Gemini 形状。
+func listingRows(env listingEnvelope) ([]map[string]json.RawMessage, []string, bool) {
+	if env.Data != nil {
+		return env.Data, make([]string, len(env.Data)), false
+	}
+	raw := bytes.TrimSpace(env.Models)
+	if len(raw) == 0 || raw[0] == 'n' {
+		return nil, nil, false
+	}
+	if raw[0] == '[' {
+		var rows []map[string]json.RawMessage
+		if json.Unmarshal(raw, &rows) != nil {
+			return nil, nil, false
+		}
+		keys := make([]string, len(rows))
+		for i, row := range rows {
+			keys[i] = firstString(row, "name", "id")
+		}
+		return rows, keys, true
+	}
+	var objects map[string]json.RawMessage
+	if json.Unmarshal(raw, &objects) != nil {
+		return nil, nil, false
+	}
+	rows := make([]map[string]json.RawMessage, 0, len(objects))
+	keys := make([]string, 0, len(objects))
+	for key := range objects {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		value := objects[key]
+		var row map[string]json.RawMessage
+		if json.Unmarshal(value, &row) != nil {
+			row = nil
+		}
+		rows = append(rows, row)
+	}
+	ids := make([]string, len(keys))
+	copy(ids, keys)
+	return rows, ids, false
+}
+
+// rawAt 按点分路径取嵌套字段；路径不存在或中途不是对象时返回 nil。
+func rawAt(row map[string]json.RawMessage, path string) json.RawMessage {
+	var current json.RawMessage
+	for _, key := range strings.Split(path, ".") {
+		var object map[string]json.RawMessage
+		if current == nil {
+			if row == nil {
+				return nil
+			}
+			object = row
+		} else if json.Unmarshal(current, &object) != nil {
+			return nil
+		}
+		current = object[key]
+		if current == nil {
+			return nil
 		}
 	}
-	return ids, nil
+	return current
+}
+
+// firstString 返回第一个非空字符串别名。
+func firstString(row map[string]json.RawMessage, paths ...string) string {
+	for _, path := range paths {
+		var s string
+		if raw := rawAt(row, path); raw != nil && json.Unmarshal(raw, &s) == nil {
+			if s = strings.TrimSpace(s); s != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+// listingPositiveInt 返回第一个正整数别名；字符串、浮点数、null 与 <=0 均视为缺失。
+func listingPositiveInt(row map[string]json.RawMessage, paths []string) int {
+	for _, path := range paths {
+		var n int
+		if raw := rawAt(row, path); raw != nil && json.Unmarshal(raw, &n) == nil && n > 0 {
+			return n
+		}
+	}
+	return 0
+}
+
+// firstStringArray 返回第一个能解析成字符串数组的别名。
+func firstStringArray(row map[string]json.RawMessage, paths []string) []string {
+	for _, path := range paths {
+		var values []string
+		if raw := rawAt(row, path); raw != nil && json.Unmarshal(raw, &values) == nil {
+			return values
+		}
+	}
+	return nil
+}
+
+// normalizedEffortLevels 过滤掉阶梯外的等级，再按既有升序归一。
+func normalizedEffortLevels(row map[string]json.RawMessage) []string {
+	valid := []string{}
+	for _, level := range firstStringArray(row, effortAliases) {
+		level = strings.ToLower(strings.TrimSpace(level))
+		if level != "" && model.ValidateEffortLevels([]string{level}) == "" {
+			valid = append(valid, level)
+		}
+	}
+	if len(valid) == 0 {
+		return nil
+	}
+	return model.SplitEffortLevels(model.JoinEffortLevels(valid))
 }
 
 // probeReplyLimit 是回传给管理面的探测回复长度上限（推理模型可能返回长文本）。

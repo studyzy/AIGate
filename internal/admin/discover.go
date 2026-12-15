@@ -81,7 +81,7 @@ func handleDiscoverModels(store *model.Store) http.HandlerFunc {
 			apiKey = secret
 		}
 
-		ids, err := provider.ListModels(r.Context(), req.ModelType, apiKey, req.URL)
+		models, err := provider.ListModels(r.Context(), req.ModelType, apiKey, req.URL)
 		if err != nil {
 			httpx.WriteJSON(w, http.StatusOK, discoverResponse{
 				OK:        false,
@@ -90,8 +90,9 @@ func handleDiscoverModels(store *model.Store) http.HandlerFunc {
 			})
 			return
 		}
-		if ids == nil {
-			ids = []string{}
+		ids := make([]string, 0, len(models))
+		for _, m := range models {
+			ids = append(ids, m.ID)
 		}
 		httpx.WriteJSON(w, http.StatusOK, discoverResponse{OK: true, Models: ids})
 	}
