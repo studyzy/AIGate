@@ -1,0 +1,137 @@
+//
+//
+// Tencent is pleased to support the open source community by making Tencent Cloud AIGate available.
+//
+// Copyright (C) 2026 Tencent.
+// All rights reserved.
+//
+// If you have downloaded a copy of the Tencent Cloud AIGate source code from Tencent,
+// please note that Tencent Cloud AIGate source code is licensed under the Apache 2.0 License,
+// A copy of the Apache 2.0 License is included in this file.
+//
+//
+
+package guardrail
+
+// 本文件实现裁判 / 决策模型 / 模板 llm_enrichment 共用的「内部直连调用」：
+// 不经过数据面 handler、鉴权、配额与日志，避免递归与副作用（设计 §前置调研结论 2/9/10）。
+//
+// 两步取数必须分开：GetAIModel 返回 *model.AIModel，用来做 Enabled / UserKeyRequired /
+// ModelType 三道校验；ResolveAIModelByID 才返回 *model.Resolved，其 APIKey 已由
+// ResolveAPIKeyForModel 解析凭据引用，可直接传给 provider 直连调用（设计 §总体架构）。
+// 只调其中一个会漏掉校验或拿到空 key。
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+
+	"aigate/internal/model"
+	"aigate/internal/provider"
+)
+
+// ResolveChatModel 解析并校验供裁判 / 模板 enrichment 使用的 chat 模型。
+//
+// 三道校验缺一不可：Store.ResolveAIModelByID 不校验 enabled，provider.GetProvider
+// 对未知 model_type 兜底到 OpenAI，而 user_key_required 模型没有共享密钥可解析。
+func ResolveChatModel(ctx context.Context, store *model.Store, modelID uint) (*model.Resolved, error) {
+	m, err := checkedAIModel(ctx, store, modelID)
+	if err != nil {
+		return nil, err
+	}
+	if provider.IsDecisionModelType(m.ModelType) {
+		return nil, fmt.Errorf("%w: model %d has decision model type %q, expected a chat model type",
+			ErrInvalidConfig, modelID, m.ModelType)
+	}
+	return resolveAIModel(ctx, store, modelID)
+}
+
+// ResolveDecisionModel 解析并校验供 decision_model 护栏使用的决策协议模型。
+// 与 ResolveChatModel 的第三道校验相反：这里必须是决策协议，否则 Decide 无法组包。
+func ResolveDecisionModel(ctx context.Context, store *model.Store, modelID uint) (*model.Resolved, error) {
+	m, err := checkedAIModel(ctx, store, modelID)
+	if err != nil {
+		return nil, err
+	}
+	if !provider.IsDecisionModelType(m.ModelType) {
+		return nil, fmt.Errorf("%w: model %d has model type %q, expected a decision model type",
+			ErrInvalidConfig, modelID, m.ModelType)
+	}
+	return resolveAIModel(ctx, store, modelID)
+}
+
+// CallChatModel 用已解析的模型直连发起一次非流式 chat 调用，返回首条回复文本。
+//
+// customHeaders 恒为 nil：内部调用没有对应的入站请求，透传入站头会绕过
+// extractCustomHeaders 的既有契约（auto 路由的决策调用同样传 nil）。
+// provider.ChatCompletion 在非 200 时 err==nil，因此必须显式判状态码。
+func CallChatModel(ctx context.Context, r *model.Resolved, reqBody []byte) (string, error) {
+	if r == nil {
+		return "", fmt.Errorf("%w: resolved model is nil", ErrGuardrailUnavailable)
+	}
+	result, status, err := provider.GetProvider(r.ModelType).ChatCompletion(
+		ctx, r.APIKey, r.URL, r.ModelID, reqBody, nil)
+	if err != nil {
+		return "", fmt.Errorf("internal chat call failed: %w", err)
+	}
+	if result == nil {
+		return "", fmt.Errorf("internal chat call returned no result (status %d)", status)
+	}
+	if status != http.StatusOK {
+		return "", fmt.Errorf("internal chat call returned status %d", status)
+	}
+	return ChatMessageContent(result.Body)
+}
+
+// ChatMessageContent 取出 OpenAI 兼容 chat 响应体里首条回复的文本。
+// provider 的各实现（含 Anthropic / Gemini / Responses）在 200 时都会转成该形状。
+func ChatMessageContent(body []byte) (string, error) {
+	var parsed struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return "", fmt.Errorf("decode internal chat response: %w", err)
+	}
+	if len(parsed.Choices) == 0 {
+		return "", fmt.Errorf("internal chat response has no choices")
+	}
+	return parsed.Choices[0].Message.Content, nil
+}
+
+// checkedAIModel 是两步取数的第一步：取到 *model.AIModel 并做前两道通用校验。
+func checkedAIModel(ctx context.Context, store *model.Store, modelID uint) (*model.AIModel, error) {
+	if store == nil {
+		return nil, fmt.Errorf("%w: model store is not configured", ErrGuardrailUnavailable)
+	}
+	if modelID == 0 {
+		return nil, fmt.Errorf("%w: model_id is required", ErrInvalidConfig)
+	}
+	m, err := store.GetAIModel(ctx, modelID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: load ai model %d: %v", ErrGuardrailUnavailable, modelID, err)
+	}
+	if !m.Enabled {
+		return nil, fmt.Errorf("%w: ai model %d is disabled", ErrInvalidConfig, modelID)
+	}
+	if m.UserKeyRequired {
+		return nil, fmt.Errorf("%w: ai model %d requires a user-provided key", ErrInvalidConfig, modelID)
+	}
+	return m, nil
+}
+
+// resolveAIModel 是两步取数的第二步：拿已解析凭据的 *model.Resolved。
+func resolveAIModel(ctx context.Context, store *model.Store, modelID uint) (*model.Resolved, error) {
+	r, err := store.ResolveAIModelByID(ctx, modelID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: resolve ai model %d: %v", ErrGuardrailUnavailable, modelID, err)
+	}
+	if r == nil {
+		return nil, fmt.Errorf("%w: resolve ai model %d returned nil", ErrGuardrailUnavailable, modelID)
+	}
+	return r, nil
+}
