@@ -303,6 +303,10 @@ curl http://127.0.0.1:8080/v1/messages \
 
 只返回**启用**的绑定模型，按小写 `model_id` 去重。
 
+**从 `max_input_tokens` 是真实输入上限的上游拉取时**，该数字会被当作上下文窗口，
+因此下游 `max_input_tokens` 等于它减去模型的输出上限。`POST /admin/models/discover` 返回的是上游
+声明的原值，若上游那两个数字是输入上限而非总容量，保存前请先核对 `model_info`。
+
 上述别名都是同一组能力真值的投影。由身份或网关行为即可推出的字段（`name`、`display_name`、
 `input`、`input_modalities`、`output_modalities`、`mode`）每行都发；能力派生字段
 （`context_length`、`max_input_tokens`、`effort`、`supported_reasoning_levels`、`reasoning`）

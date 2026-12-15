@@ -877,10 +877,10 @@ paths:
               properties:
                 model_type:
                   type: string
-                  enum: [openai-completions, anthropic-messages]
+                  enum: [openai-completions, anthropic-messages, gemini-generate-content]
                 url:
                   type: string
-                  description: 与 model.url 语义一致（openai 带 /v1，anthropic 为 host）
+                  description: 与 model.url 语义一致（openai 带 /v1，anthropic 为 host，gemini 带 /v1beta）
                 api_key:
                   type: string
                   description: 直接使用该密钥（尚未落库时）

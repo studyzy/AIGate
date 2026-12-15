@@ -174,6 +174,8 @@ func TestDiscoverModels_ModelInfo(t *testing.T) {
 	if len(got.ModelInfo) != 2 {
 		t.Fatalf("model_info len = %d, want 2: %+v", len(got.ModelInfo), got.ModelInfo)
 	}
+	// 结构不变量：models 与 model_info 一一对应、顺序一致。
+	assertModelInfoAligned(t, got)
 	rich := got.ModelInfo[0]
 	if rich["id"] != "deepseek-flash" || rich["name"] != "DeepSeek-V4.1-Flash" ||
 		rich["context_window"] != float64(1048576) || rich["max_output_tokens"] != float64(393216) ||
@@ -210,6 +212,42 @@ func TestDiscoverModels_ModelInfoOmittedForOldShape(t *testing.T) {
 	}
 	if len(got.ModelInfo) != 1 || len(got.ModelInfo[0]) != 1 || got.ModelInfo[0]["id"] != "gpt-a" {
 		t.Fatalf("model_info = %+v, want only id", got.ModelInfo)
+	}
+	assertModelInfoAligned(t, got)
+}
+
+// TestDiscoverModels_BlankIDRowKeepsAlignment 覆盖空 id 行被跳过时两个数组仍然逐项对齐。
+func TestDiscoverModels_BlankIDRowKeepsAlignment(t *testing.T) {
+	allowPrivateUpstreamsForTest(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"data":[{"id":""},{"id":"ok"},{"id":"  "},{"name":"no-id"}]}`))
+	}))
+	t.Cleanup(upstream.Close)
+
+	srv, _, adminToken := newAdminServer(t)
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/models/discover", adminToken, map[string]any{
+		"model_type": "openai-completions",
+		"url":        upstream.URL + "/v1",
+		"api_key":    "sk-inline",
+	})
+	assertStatus(t, status, http.StatusOK, body)
+	got := mustDecode[discoverResp](t, body)
+	if !got.OK || len(got.Models) != 1 || got.Models[0] != "ok" {
+		t.Fatalf("models = %v, want [ok]", got.Models)
+	}
+	assertModelInfoAligned(t, got)
+}
+
+// assertModelInfoAligned 断言 models[i] 与 model_info[i].id 逐项相等。
+func assertModelInfoAligned(t *testing.T, got discoverResp) {
+	t.Helper()
+	if len(got.Models) != len(got.ModelInfo) {
+		t.Fatalf("len(models)=%d, len(model_info)=%d, want equal", len(got.Models), len(got.ModelInfo))
+	}
+	for i := range got.Models {
+		if got.ModelInfo[i]["id"] != got.Models[i] {
+			t.Fatalf("model_info[%d].id = %v, want %q", i, got.ModelInfo[i]["id"], got.Models[i])
+		}
 	}
 }
 

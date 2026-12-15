@@ -153,18 +153,9 @@ func parseModelListing(body []byte, status int, modelType string) ([]DiscoveredM
 		}
 		item.ContextWindow = listingPositiveInt(row, contextWindowAliases)
 		item.MaxOutputTokens = listingPositiveInt(row, maxOutputAliases)
+		// 未知模态（file/audio/…）只忽略该值，不作废整组——否则含这些 token 的上游
+		// 会让真正支持图片的模型被存成纯文本。
 		for _, modalities := range listingArrays(row, inputModalityAliases) {
-			usable := true
-			for _, modality := range modalities {
-				if !strings.EqualFold(strings.TrimSpace(modality), "text") &&
-					!strings.EqualFold(strings.TrimSpace(modality), "image") {
-					usable = false
-					break
-				}
-			}
-			if !usable {
-				continue
-			}
 			for _, modality := range modalities {
 				if strings.EqualFold(strings.TrimSpace(modality), "image") {
 					item.SupportsImage = true

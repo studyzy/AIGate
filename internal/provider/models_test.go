@@ -266,3 +266,32 @@ func TestListModels_ModelsArrayRequiresGemini(t *testing.T) {
 		t.Fatalf("models = %+v, want %+v", got, want)
 	}
 }
+
+// TestListModels_UnknownModalityIsIgnored 覆盖数组里的未知模态只被忽略，不会抹掉图片能力。
+func TestListModels_UnknownModalityIsIgnored(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "input_modalities 含 file",
+			body: `{"data":[{"id":"m","input_modalities":["text","image","file"]}]}`,
+		},
+		{
+			name: "architecture.input_modalities 含 audio",
+			body: `{"data":[{"id":"m","architecture":{"input_modalities":["text","image","audio"]}}]}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			base := newListingServer(t, tc.body)
+			got, err := provider.ListModels(context.Background(), protocol.TypeOpenAICompletions, "sk", base+"/v1")
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+			if len(got) != 1 || !got[0].SupportsImage {
+				t.Fatalf("models = %+v, want SupportsImage=true", got)
+			}
+		})
+	}
+}

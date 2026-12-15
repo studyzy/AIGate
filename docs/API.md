@@ -292,6 +292,12 @@ List the models available to the presented key, in OpenAI list format.
 
 Only **enabled** bound models are returned, de-duplicated by lower-cased `model_id`.
 
+**Fetching from an upstream whose `max_input_tokens` is a true input ceiling**: that
+number is treated as the context window, so the downstream `max_input_tokens` is that
+value minus the model's output limit. `POST /admin/models/discover` returns exactly what the
+upstream declared, so review `model_info` before saving if the upstream's own numbers are an
+input ceiling rather than a total capacity.
+
 The alias fields are projections of the same four capability declarations. Fields derivable from
 identity or gateway behaviour (`name`, `display_name`, `input`, `input_modalities`,
 `output_modalities`, `mode`) are present on every row; capability-derived fields
