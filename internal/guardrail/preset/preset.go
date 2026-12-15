@@ -299,3 +299,27 @@ func resolveCategoryFile(ref categoryRef) (string, bool) {
 	}
 	return "", false
 }
+
+// LookupCategory 按分类名（嵌入文件名）取一份加载好的分类；名字不存在时返回 false。
+// 单分类查询只用该文件自己的 exceptions，不套用跨分类的白名单合集。
+func LookupCategory(name string) (Category, bool) {
+	byName, _ := categoryRegistry()
+	cat, ok := byName[name]
+	return cat, ok
+}
+
+// CategoryNames 返回两处分类数据集里全部 60 个分类名，按字典序排序。
+func CategoryNames() []string {
+	_, names := categoryRegistry()
+	out := make([]string, len(names))
+	copy(out, names)
+	return out
+}
+
+// CategoryWords 返回分类的有效词表，供 keyword 的 categories 分支接线使用。
+// 参数可以是分类名，也可以是归一化后的 category_file 路径（如
+// "policy_categories/sg_pdpa_do_not_call.json"）；
+// 完整匹配语义（通配、边界、severity、exceptions）请用 LoadCategories + Category.Find。
+func CategoryWords(category string) ([]string, error) {
+	return categoryWordsFor(category)
+}
