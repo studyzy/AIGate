@@ -152,7 +152,7 @@ func TestProxy_UpstreamErrorWithUsageIsBilled(t *testing.T) {
 		t.Fatalf("usage rows = %d, want 1 (upstream error with usage must be billed)", len(logs))
 	}
 	row := logs[0]
-	if row.APIKeyID != key.ID || row.AIModelID != aiModel.ID {
+	if row.APIKeyID != key.ID || row.ProviderModelID != aiModel.ID {
 		t.Fatalf("row identity = %+v, want key=%d model=%d", row, key.ID, aiModel.ID)
 	}
 	if row.StatusCode != http.StatusInternalServerError {

@@ -749,15 +749,16 @@ func (h *Handler) logUsage(
 	start time.Time,
 ) {
 	entry := model.LLMUsageLog{
-		APIKeyID:   key.ID,
-		UserID:     key.UserID,
-		GroupID:    key.GroupID,
-		AIModelID:  resolved.AIModelID,
-		Model:      resolved.ModelID,
-		Provider:   resolved.Provider,
-		StatusCode: statusCode,
-		Latency:    int(time.Since(start).Milliseconds()),
-		CreatedAt:  time.Now().UTC(),
+		APIKeyID:        key.ID,
+		UserID:          key.UserID,
+		GroupID:         key.GroupID,
+		ProviderModelID: resolved.ProviderModelID,
+		ServiceModelID:  resolved.ServiceModelID,
+		Model:           resolved.ModelID,
+		Provider:        resolved.Provider,
+		StatusCode:      statusCode,
+		Latency:         int(time.Since(start).Milliseconds()),
+		CreatedAt:       time.Now().UTC(),
 	}
 	if usage != nil {
 		entry.PromptTokens = usage.PromptTokens

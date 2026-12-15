@@ -93,14 +93,14 @@ func (w *UsageWriter) bill(ctx context.Context, entry *model.LLMUsageLog) {
 	if w.biller == nil {
 		return
 	}
-	res, err := w.biller.Compute(ctx, entry.AIModelID, billing.Input{
+	res, err := w.biller.Compute(ctx, entry.ProviderModelID, billing.Input{
 		At:           entry.CreatedAt,
 		Tokens:       billing.ToTokens(entry.PromptCacheReadTokens, entry.PromptCacheWriteTokens, entry.PromptTokens, entry.CompletionTokens),
 		ReportedCost: entry.ReportedCost,
 	})
 	if err != nil {
 		slog.Warn("usage billing failed, storing zero cost",
-			"error", err, "ai_model_id", entry.AIModelID, "api_key_id", entry.APIKeyID)
+			"error", err, "provider_model_id", entry.ProviderModelID, "api_key_id", entry.APIKeyID)
 	}
 	// 失败时 Result 可能部分有效：保留引擎已算出的模型币种金额，平台金额按结果取值。
 	entry.CostVendorMicros = res.VendorMicros

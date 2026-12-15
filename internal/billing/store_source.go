@@ -112,7 +112,7 @@ func (s *StoreSource) Prices(ctx context.Context, modelID uint) ([]DatedPrice, e
 		if perr != nil {
 			if _, warned := s.warnOnce.LoadOrStore(modelID, struct{}{}); !warned {
 				slog.Warn("invalid peak_hours, billing peak price until fixed",
-					"ai_model_id", modelID, "price_id", r.ID, "error", perr)
+					"provider_model_id", modelID, "price_id", r.ID, "error", perr)
 			}
 			sched = PeakSchedule{}
 		}

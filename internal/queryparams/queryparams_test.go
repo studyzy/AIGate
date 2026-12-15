@@ -111,8 +111,54 @@ func TestParseUsageFilter(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseUsageFilter: %v", err)
 		}
-		if f.UserID != 5 || f.GroupID != 0 || f.APIKeyID != 0 || f.AIModelID != 0 {
+		if f.UserID != 5 || f.GroupID != 0 || f.APIKeyID != 0 ||
+			f.ProviderModelID != 0 || f.ServiceModelID != 0 {
 			t.Fatalf("filter = %+v, want user_id=5 and zeros elsewhere", f)
+		}
+	})
+}
+
+// TestUsageFilterParsesBothModelIDs 钉住双维度过滤参数：provider_model_id 与
+// service_model_id 各自独立解析，并可同时给出；旧参数名 ai_model_id 不再被识别
+// （重构后模型维度只有上游/下游两个 id，不能再有一个含义暧昧的 ai_model_id）。
+func TestUsageFilterParsesBothModelIDs(t *testing.T) {
+	r := httptest.NewRequest("GET", "/x?provider_model_id=1&service_model_id=2", nil)
+	f, err := queryparams.ParseUsageFilter(r, 0)
+	if err != nil {
+		t.Fatalf("ParseUsageFilter: %v", err)
+	}
+	if f.ProviderModelID != 1 || f.ServiceModelID != 2 {
+		t.Fatalf("filter = %+v, want provider_model_id=1 service_model_id=2", f)
+	}
+
+	t.Run("single dimension", func(t *testing.T) {
+		f, err := queryparams.ParseUsageFilter(
+			httptest.NewRequest("GET", "/x?service_model_id=9", nil), 0)
+		if err != nil {
+			t.Fatalf("ParseUsageFilter: %v", err)
+		}
+		if f.ProviderModelID != 0 || f.ServiceModelID != 9 {
+			t.Fatalf("filter = %+v, want only service_model_id=9", f)
+		}
+	})
+
+	t.Run("invalid values rejected", func(t *testing.T) {
+		for _, q := range []string{"?provider_model_id=abc", "?service_model_id=-1"} {
+			if _, err := queryparams.ParseUsageFilter(
+				httptest.NewRequest("GET", "/x"+q, nil), 0); err == nil {
+				t.Fatalf("%s: want error", q)
+			}
+		}
+	})
+
+	t.Run("legacy ai_model_id no longer parsed", func(t *testing.T) {
+		f, err := queryparams.ParseUsageFilter(
+			httptest.NewRequest("GET", "/x?ai_model_id=7", nil), 0)
+		if err != nil {
+			t.Fatalf("ParseUsageFilter: %v", err)
+		}
+		if f.ProviderModelID != 0 || f.ServiceModelID != 0 {
+			t.Fatalf("filter = %+v, want legacy ai_model_id to be ignored", f)
 		}
 	})
 }

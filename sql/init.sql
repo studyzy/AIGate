@@ -96,7 +96,10 @@ CREATE TABLE IF NOT EXISTS `llm_usage_logs` (
     `api_key_id`                BIGINT UNSIGNED NOT NULL DEFAULT 0,
     `user_id`                   BIGINT UNSIGNED NOT NULL DEFAULT 0,
     `group_id`                  BIGINT UNSIGNED NOT NULL DEFAULT 0,
-    `ai_model_id`               BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    -- provider_model_id: the upstream model that served the request (prices and cost key off it).
+    `provider_model_id`         BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    -- service_model_id: the downstream model name the request resolved to (0 = none, e.g. internal calls).
+    `service_model_id`          BIGINT UNSIGNED NOT NULL DEFAULT 0,
     `model`                     VARCHAR(191)    NOT NULL DEFAULT '',
     `provider`                  VARCHAR(64)     NOT NULL DEFAULT '',
     `prompt_tokens`             BIGINT          NOT NULL DEFAULT 0,
@@ -129,7 +132,8 @@ CREATE TABLE IF NOT EXISTS `daily_usage_summaries` (
     `date`                      DATETIME(3)     NOT NULL,
     `user_id`                   BIGINT UNSIGNED NOT NULL DEFAULT 0,
     `api_key_id`                BIGINT UNSIGNED NOT NULL DEFAULT 0,
-    `ai_model_id`               BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    `provider_model_id`         BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    `service_model_id`          BIGINT UNSIGNED NOT NULL DEFAULT 0,
     `group_id`                  BIGINT UNSIGNED NOT NULL DEFAULT 0,
     `prompt_tokens`             BIGINT          NOT NULL DEFAULT 0,
     `completion_tokens`         BIGINT          NOT NULL DEFAULT 0,
@@ -139,10 +143,12 @@ CREATE TABLE IF NOT EXISTS `daily_usage_summaries` (
     `request_count`             BIGINT          NOT NULL DEFAULT 0,
     `cost_vendor_micros`        BIGINT          NOT NULL DEFAULT 0,
     `cost_platform_micros`      BIGINT          NOT NULL DEFAULT 0,
-    -- currency: pricing currency of ai_model_id; set on first insert, never overwritten
+    -- currency: pricing currency of provider_model_id; set on first insert, never overwritten
     `currency`                  VARCHAR(3)      NOT NULL DEFAULT '',
     PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_daily_usage` (`date`, `user_id`, `api_key_id`, `ai_model_id`),
+    -- The rollup key carries both model dimensions: the same upstream reached through two
+    -- downstream names is two distinct consumptions and must not be merged.
+    UNIQUE KEY `uk_daily_usage` (`date`, `user_id`, `api_key_id`, `provider_model_id`, `service_model_id`),
     KEY `idx_daily_usage_summaries_group_id` (`group_id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
@@ -260,7 +266,7 @@ CREATE TABLE IF NOT EXISTS `response_states` (
 -- (days use Go time.Weekday, 0=Sunday; "{}" means no schedule).
 CREATE TABLE IF NOT EXISTS `ai_model_prices` (
     `id`                      BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-    `ai_model_id`             BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    `provider_model_id`       BIGINT UNSIGNED NOT NULL DEFAULT 0,
     -- currency: snapshot of the model currency at insert time, so later model edits do not rewrite history
     `currency`                VARCHAR(3)      NOT NULL DEFAULT '',
     `effective_at`            DATETIME(3)     NOT NULL,
@@ -273,8 +279,8 @@ CREATE TABLE IF NOT EXISTS `ai_model_prices` (
     `offpeak_output_micros`   BIGINT          NOT NULL DEFAULT 0,
     `created_at`              DATETIME(3)     NOT NULL,
     PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_ai_model_prices_effective` (`ai_model_id`, `effective_at`),
-    KEY `idx_ai_model_prices_ai_model_id` (`ai_model_id`)
+    UNIQUE KEY `uk_ai_model_prices_effective` (`provider_model_id`, `effective_at`),
+    KEY `idx_ai_model_prices_provider_model_id` (`provider_model_id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
 -- Billing calendar: workday overrides that correct the weekday matching of peak_hours

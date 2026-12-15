@@ -182,13 +182,14 @@ func CheckGlobal(
 
 // CheckModelDaily 检查模型在业务时区「今天」的用量是否超出 quotaDay（<0 表示不限制）。
 // 用量读取故障 → fail-open：记警告并放行。
-func CheckModelDaily(ctx context.Context, store *model.Store, aiModelID uint, quotaDay int, now time.Time) Status {
+func CheckModelDaily(ctx context.Context, store *model.Store, providerModelID uint, quotaDay int, now time.Time) Status {
 	if quotaDay < 0 {
 		return allowed()
 	}
-	used, err := store.SumModelDailyTokens(ctx, aiModelID)
+	used, err := store.SumModelDailyTokens(ctx, providerModelID)
 	if err != nil {
-		slog.Warn("model daily quota usage read failed, allowing request", "error", err, "ai_model_id", aiModelID)
+		slog.Warn("model daily quota usage read failed, allowing request",
+			"error", err, "provider_model_id", providerModelID)
 		return allowed()
 	}
 	if used >= int64(quotaDay) {
@@ -255,7 +256,7 @@ func CheckKey(ctx context.Context, store *model.Store, apiKeyID uint, rules []Ru
 // CheckRequest 按「全局 → 模型日配额 → 用户 → 密钥」顺序检查一次请求，返回首个超限项；
 // 全部通过返回 Status{Exceeded:false}。
 //
-// 模型日配额按本次实际路由到的模型计量（resolved.AIModelID / resolved.QuotaDay）；
+// 模型日配额按本次实际路由到的上游模型计量（resolved.ProviderModelID / resolved.QuotaDay）；
 // resolved 为 nil 或 quotaDay<0 时跳过；配置读取失败按 fail-open 放行（记警告）。
 //
 // 分组口径：组规则解析与按组统计均使用「密钥的分组快照」（key.GroupID，建密钥时写入）——
@@ -278,7 +279,7 @@ func CheckRequest(
 	}
 
 	if resolved != nil && resolved.QuotaDay >= 0 {
-		if st := CheckModelDaily(ctx, store, resolved.AIModelID, resolved.QuotaDay, now); st.Exceeded {
+		if st := CheckModelDaily(ctx, store, resolved.ProviderModelID, resolved.QuotaDay, now); st.Exceeded {
 			return st
 		}
 	}

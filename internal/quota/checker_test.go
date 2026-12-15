@@ -541,7 +541,25 @@ func TestCheckRequest_GroupScopedGlobal(t *testing.T) {
 
 // ref 构造一次模型解析结果（测试用）。
 func ref(m *model.AIModel, quotaDay int) *model.Resolved {
-	return &model.Resolved{AIModelID: m.ID, QuotaDay: quotaDay, ModelID: m.ModelID}
+	return &model.Resolved{ProviderModelID: m.ID, QuotaDay: quotaDay, ModelID: m.ModelID}
+}
+
+// TestCheckModelDailySpansServiceModels 钉住模型日配额的上游维度：
+// 日聚合键含 service_model_id，模型配额仍按 provider_model_id 跨下游名汇总，
+// 否则同一上游经两个下游名产生的用量就能各自拿到完整额度（配额被放大）。
+func TestCheckModelDailySpansServiceModels(t *testing.T) {
+	store := newTestStore(t)
+	now := localTime(t, "2026-04-03 14:00:00")
+	u := mustCreateUser(t, store, "u-span")
+	m := mustCreateModel(t, store, "m-span", 100)
+
+	// 同一上游模型，两个不同下游名，各记 60 → 合计 120 超过 100。
+	mustSumDailyUsageForService(t, store, u.ID, m.ID, 11, 60)
+	mustSumDailyUsageForService(t, store, u.ID, m.ID, 12, 60)
+
+	assertStatus(t, quota.CheckModelDaily(testCtx(), store, m.ID, 100, now), quota.Status{
+		Exceeded: true, Kind: kindModel, Used: 120, Limit: 100, RetryAfter: 10 * time.Hour,
+	})
 }
 
 // CheckRequest：模型日配额按传入的 resolved 模型计量（而非密钥 primary）。
@@ -633,7 +651,7 @@ func TestCheckRequest_KeyLevel(t *testing.T) {
 	}
 	mustLogKeyUsage(t, store, key.ID, u.ID, 0, 50, now)
 
-	resolved := &model.Resolved{AIModelID: m.ID, ModelID: m.ModelID, QuotaDay: -1}
+	resolved := &model.Resolved{ProviderModelID: m.ID, ModelID: m.ModelID, QuotaDay: -1}
 	st := quota.CheckRequest(testCtx(), store, key, resolved, now)
 	assertStatus(t, st, quota.Status{Exceeded: true, Kind: kindKey, Used: 50, Limit: 50, RetryAfter: 10 * time.Hour})
 
@@ -669,7 +687,7 @@ func TestCheckRequest_GroupGlobalOverride(t *testing.T) {
 
 	keyA := mustCreateKey(t, store, u.ID, gA.ID, m.ID)
 	keyB := mustCreateKey(t, store, u.ID, gB.ID, m.ID)
-	resolved := &model.Resolved{AIModelID: m.ID, QuotaDay: -1}
+	resolved := &model.Resolved{ProviderModelID: m.ID, QuotaDay: -1}
 
 	// 组 A 用量 50 → 命中组级规则被拒；组 B 无用量 → 放行。
 	mustLogKeyUsage(t, store, keyA.ID, u.ID, gA.ID, 50, now)

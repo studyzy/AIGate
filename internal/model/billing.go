@@ -27,15 +27,17 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// AIModelPrice 是一份模型价目快照：六列原始单价（峰/谷 × 命中/未命中/输出）+ 峰谷时段。
+// AIModelPrice 是一份上游模型价目快照：六列原始单价（峰/谷 × 命中/未命中/输出）+ 峰谷时段。
 //
 // 单价语义为「每百万 token 的微元数」，计价时 token × 单价 / 1_000_000 即得微元；
 // 峰谷时段以 JSON 存在 PeakHours，空对象表示该价目没有时段配置。
+// 表名保持 ai_model_prices（价目表随 provider model 一起改名属后续任务），
+// 但模型维度列已改名为 provider_model_id：价目与成本只按上游模型归属。
 type AIModelPrice struct {
-	ID          uint      `gorm:"primaryKey"`
-	AIModelID   uint      `gorm:"not null;default:0;index;uniqueIndex:uk_ai_model_prices_effective,priority:1"`
-	Currency    string    `gorm:"size:3;not null;default:''"` // 冗余快照：改模型币种不影响历史价目
-	EffectiveAt time.Time `gorm:"not null;uniqueIndex:uk_ai_model_prices_effective,priority:2"`
+	ID              uint      `gorm:"primaryKey"`
+	ProviderModelID uint      `gorm:"not null;default:0;index;uniqueIndex:uk_ai_model_prices_effective,priority:1"`
+	Currency        string    `gorm:"size:3;not null;default:''"` // 冗余快照：改模型币种不影响历史价目
+	EffectiveAt     time.Time `gorm:"not null;uniqueIndex:uk_ai_model_prices_effective,priority:2"`
 	// PeakHours 峰谷时段 JSON（时区 + 星期几 + HH:MM 窗口），空对象表示无时段。
 	PeakHours              string    `gorm:"type:text;not null"`
 	PeakInputHitMicros     int64     `gorm:"not null;default:0"`
@@ -92,11 +94,11 @@ func (s *Store) CreateAIModelPrice(ctx context.Context, p *AIModelPrice) error {
 	return nil
 }
 
-// ListAIModelPrices 列出某模型的全部价目快照，按 effective_at 倒序（新快照在前）。
-func (s *Store) ListAIModelPrices(ctx context.Context, aiModelID uint) ([]AIModelPrice, error) {
+// ListAIModelPrices 列出某上游模型的全部价目快照，按 effective_at 倒序（新快照在前）。
+func (s *Store) ListAIModelPrices(ctx context.Context, providerModelID uint) ([]AIModelPrice, error) {
 	var prices []AIModelPrice
 	if err := s.db.WithContext(ctx).
-		Where("ai_model_id = ?", aiModelID).
+		Where("provider_model_id = ?", providerModelID).
 		Order("effective_at DESC").Find(&prices).Error; err != nil {
 		return nil, fmt.Errorf("list ai model prices: %w", err)
 	}

@@ -15,6 +15,7 @@ package admin_test
 
 import (
 	"context"
+	"encoding/csv"
 	"net/http"
 	"strings"
 	"testing"
@@ -27,17 +28,17 @@ import (
 func seedUsage(t *testing.T, store *model.Store, userID, keyID, groupID, modelID uint, total int, createdAt time.Time) {
 	t.Helper()
 	entry := &model.LLMUsageLog{
-		UserID:       userID,
-		APIKeyID:     keyID,
-		GroupID:      groupID,
-		AIModelID:    modelID,
-		Model:        "test-model",
-		Provider:     "mock",
-		PromptTokens: total,
-		TotalTokens:  total,
-		StatusCode:   http.StatusOK,
-		Latency:      42,
-		CreatedAt:    createdAt,
+		UserID:          userID,
+		APIKeyID:        keyID,
+		GroupID:         groupID,
+		ProviderModelID: modelID,
+		Model:           "test-model",
+		Provider:        "mock",
+		PromptTokens:    total,
+		TotalTokens:     total,
+		StatusCode:      http.StatusOK,
+		Latency:         42,
+		CreatedAt:       createdAt,
 	}
 	if err := store.InsertUsageLog(context.Background(), entry); err != nil {
 		t.Fatalf("insert usage log: %v", err)
@@ -89,7 +90,7 @@ func TestUsageSummary_GroupByAndFilters(t *testing.T) {
 		{name: "filter by user", query: "user_id=1", wantGroupBy: "date", wantRows: 1, wantTotal: 150},
 		{name: "filter by group", query: "group_id=22", wantGroupBy: "date", wantRows: 1, wantTotal: 30},
 		{name: "filter by key", query: "api_key_id=11", wantGroupBy: "date", wantRows: 1, wantTotal: 150},
-		{name: "filter by model", query: "ai_model_id=31", wantGroupBy: "date", wantRows: 1, wantTotal: 130},
+		{name: "filter by model", query: "provider_model_id=31", wantGroupBy: "date", wantRows: 1, wantTotal: 130},
 		{
 			name:        "date range includes today",
 			query:       "start=2020-01-01&end=2099-12-31",
@@ -125,7 +126,7 @@ func TestUsageSummary_GroupByAndFilters(t *testing.T) {
 		assertStatus(t, status, http.StatusOK, body)
 		byModel := make(map[uint]int64)
 		for _, row := range mustDecode[usageSummaryResp](t, body).Rows {
-			byModel[row.AIModelID] = row.TotalTokens
+			byModel[row.ProviderModelID] = row.TotalTokens
 		}
 		if byModel[31] != 130 || byModel[32] != 50 {
 			t.Errorf("group by model summary mismatch, got %+v", byModel)
@@ -151,7 +152,7 @@ func TestUsageSummary_GroupByAndFilters(t *testing.T) {
 func TestUsageSummary_IncludesCacheTokens(t *testing.T) {
 	srv, store, adminToken := newAdminServer(t)
 	entry := &model.LLMUsageLog{
-		UserID: 7, APIKeyID: 8, GroupID: 9, AIModelID: 10,
+		UserID: 7, APIKeyID: 8, GroupID: 9, ProviderModelID: 10,
 		PromptTokens: 5, CompletionTokens: 2, TotalTokens: 7,
 		PromptCacheReadTokens: 3, PromptCacheWriteTokens: 4,
 		StatusCode: http.StatusOK, Latency: 11,
@@ -201,7 +202,7 @@ func TestUsageLogs_PaginationAndOrder(t *testing.T) {
 	}
 	first := got.Logs[0]
 	if first.ID == 0 || first.Model != "test-model" || first.Provider != "mock" ||
-		first.UserID != 1 || first.APIKeyID != 11 || first.GroupID != 21 || first.AIModelID != 31 ||
+		first.UserID != 1 || first.APIKeyID != 11 || first.GroupID != 21 || first.ProviderModelID != 31 ||
 		first.StatusCode != http.StatusOK || first.Latency != 42 || first.CreatedAt == "" {
 		t.Errorf("log row fields mismatch, got %+v", first)
 	}
@@ -256,7 +257,7 @@ func seedCostUsage(t *testing.T, store *model.Store, modelID uint, currency stri
 	entry := &model.LLMUsageLog{
 		UserID:             1,
 		APIKeyID:           1,
-		AIModelID:          modelID,
+		ProviderModelID:    modelID,
 		Model:              "cost-model",
 		Provider:           "mock",
 		TotalTokens:        10,
@@ -289,7 +290,7 @@ func TestUsageSummary_IncludesCostTotals(t *testing.T) {
 	}
 
 	// 过滤后合计只覆盖命中行。
-	status, body := doRequest(t, srv, http.MethodGet, "/admin/usage/summary?ai_model_id=2", adminToken, nil)
+	status, body := doRequest(t, srv, http.MethodGet, "/admin/usage/summary?provider_model_id=2", adminToken, nil)
 	assertStatus(t, status, http.StatusOK, body)
 	if got := mustDecode[usageSummaryResp](t, body); got.TotalCostPlatformMicros != 710_000 {
 		t.Fatalf("filtered total = %d, want 710000", got.TotalCostPlatformMicros)
@@ -317,7 +318,7 @@ func TestUsageSummary_MixedCurrencyFlag(t *testing.T) {
 	assertStatus(t, status, http.StatusOK, body)
 	byModel := make(map[uint]usageSummaryRowResp)
 	for _, row := range mustDecode[usageSummaryResp](t, body).Rows {
-		byModel[row.AIModelID] = row
+		byModel[row.ProviderModelID] = row
 	}
 	if r := byModel[1]; r.Currency != "CNY" || r.CostVendorMicros != 500_000 || r.MixedCurrency {
 		t.Errorf("model 1 row = %+v", r)
@@ -374,6 +375,67 @@ func TestUsageExport_HeaderHasCostColumns(t *testing.T) {
 		}
 		if row := got.Logs[0]; row.CostPlatformMicros != 710_000 || row.Currency != "CNY" {
 			t.Fatalf("json export row = %+v", row)
+		}
+	})
+}
+
+// TestUsageExportColumns 钉住导出的模型维度列：CSV 表头与 JSON 明细都带
+// provider_model_id 与 service_model_id 两列，且旧列名 ai_model_id 不再出现。
+func TestUsageExportColumns(t *testing.T) {
+	srv, store, adminToken := newAdminServer(t)
+	entry := &model.LLMUsageLog{
+		UserID: 1, APIKeyID: 2, GroupID: 3,
+		ProviderModelID: 41, ServiceModelID: 42,
+		Model: "upstream-a", Provider: "mock", TotalTokens: 10,
+		StatusCode: http.StatusOK, CreatedAt: time.Now().UTC(),
+	}
+	if err := store.InsertUsageLog(context.Background(), entry); err != nil {
+		t.Fatalf("insert usage log: %v", err)
+	}
+
+	status, body := doRequest(t, srv, http.MethodGet, "/admin/usage/export?format=csv", adminToken, nil)
+	assertStatus(t, status, http.StatusOK, body)
+	rows, err := csv.NewReader(strings.NewReader(string(body))).ReadAll()
+	if err != nil {
+		t.Fatalf("parse csv: %v", err)
+	}
+	header := rows[0]
+	idx := make(map[string]int, len(header))
+	for i, name := range header {
+		idx[name] = i
+	}
+	providerCol, ok := idx["provider_model_id"]
+	if !ok {
+		t.Fatalf("csv header lacks provider_model_id: %v", header)
+	}
+	serviceCol, ok := idx["service_model_id"]
+	if !ok {
+		t.Fatalf("csv header lacks service_model_id: %v", header)
+	}
+	if _, legacy := idx["ai_model_id"]; legacy {
+		t.Fatalf("csv header still carries the legacy ai_model_id column: %v", header)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("csv rows = %d, want header + 1 record", len(rows))
+	}
+	if got := rows[1][providerCol]; got != "41" {
+		t.Fatalf("provider_model_id column = %q, want 41", got)
+	}
+	if got := rows[1][serviceCol]; got != "42" {
+		t.Fatalf("service_model_id column = %q, want 42", got)
+	}
+
+	t.Run("json export carries both dimensions", func(t *testing.T) {
+		status, body := doRequest(t, srv, http.MethodGet, "/admin/usage/export?format=json", adminToken, nil)
+		assertStatus(t, status, http.StatusOK, body)
+		got := mustDecode[struct {
+			Logs []usageLogResp `json:"logs"`
+		}](t, body)
+		if len(got.Logs) != 1 {
+			t.Fatalf("json export logs = %d, want 1", len(got.Logs))
+		}
+		if row := got.Logs[0]; row.ProviderModelID != 41 || row.ServiceModelID != 42 {
+			t.Fatalf("json export dimensions = %d/%d, want 41/42", row.ProviderModelID, row.ServiceModelID)
 		}
 	})
 }

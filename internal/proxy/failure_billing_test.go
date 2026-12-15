@@ -122,7 +122,7 @@ func TestProxy_StreamAbortStillBilled(t *testing.T) {
 		t.Fatalf("llm_usage_logs rows = %d, want 1 (aborted stream must still be billed)", n)
 	}
 	row := latestUsageLog(t, read)
-	if row.APIKeyID != key.ID || row.AIModelID != m.ID {
+	if row.APIKeyID != key.ID || row.ProviderModelID != m.ID {
 		t.Fatalf("usage log identity = %+v, want key=%d model=%d", row, key.ID, m.ID)
 	}
 	if row.StatusCode != http.StatusBadGateway {

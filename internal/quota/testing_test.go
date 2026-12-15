@@ -254,11 +254,11 @@ func mustLogKeyUsage(t *testing.T, store *model.Store, apiKeyID, userID, groupID
 func mustLogUsage(t *testing.T, store *model.Store, userID, groupID, aiModelID uint, tokens int, at time.Time) {
 	t.Helper()
 	entry := &model.LLMUsageLog{
-		UserID:      userID,
-		GroupID:     groupID,
-		AIModelID:   aiModelID,
-		TotalTokens: tokens,
-		CreatedAt:   at.UTC(),
+		UserID:          userID,
+		GroupID:         groupID,
+		ProviderModelID: aiModelID,
+		TotalTokens:     tokens,
+		CreatedAt:       at.UTC(),
 	}
 	if err := store.InsertUsageLog(testCtx(), entry); err != nil {
 		t.Fatalf("insert usage log: %v", err)
@@ -268,7 +268,19 @@ func mustLogUsage(t *testing.T, store *model.Store, userID, groupID, aiModelID u
 // mustSumDailyUsage 向业务时区「今天」的日聚合累计用量。
 func mustSumDailyUsage(t *testing.T, store *model.Store, userID, aiModelID uint, tokens int) {
 	t.Helper()
-	entry := &model.LLMUsageLog{UserID: userID, AIModelID: aiModelID, TotalTokens: tokens}
+	entry := &model.LLMUsageLog{UserID: userID, ProviderModelID: aiModelID, TotalTokens: tokens}
+	if err := store.UpsertDailyUsage(testCtx(), entry); err != nil {
+		t.Fatalf("upsert daily usage: %v", err)
+	}
+}
+
+// mustSumDailyUsageForService 向「今天」的日聚合累计一条带下游名的用量
+// （同一上游模型经不同 service_model_id 落成不同聚合行）。
+func mustSumDailyUsageForService(t *testing.T, store *model.Store, userID, providerModelID, serviceModelID uint, tokens int) {
+	t.Helper()
+	entry := &model.LLMUsageLog{
+		UserID: userID, ProviderModelID: providerModelID, ServiceModelID: serviceModelID, TotalTokens: tokens,
+	}
 	if err := store.UpsertDailyUsage(testCtx(), entry); err != nil {
 		t.Fatalf("upsert daily usage: %v", err)
 	}

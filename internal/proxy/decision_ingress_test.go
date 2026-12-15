@@ -137,7 +137,7 @@ func TestDecisionIngress_QuotaExceeded(t *testing.T) {
 	mustCreateAIModel(t, e.store, m)
 	// 当日已用满 100 token：模型级日配额随即拒绝。
 	if err := e.store.UpsertDailyUsage(ctx(), &model.LLMUsageLog{
-		UserID: e.user.ID, AIModelID: m.ID, Model: m.ModelID, PromptTokens: 100,
+		UserID: e.user.ID, ProviderModelID: m.ID, Model: m.ModelID, PromptTokens: 100,
 		CompletionTokens: 0, TotalTokens: 100,
 	}); err != nil {
 		t.Fatalf("seed daily usage: %v", err)

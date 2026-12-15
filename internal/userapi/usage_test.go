@@ -114,7 +114,7 @@ func TestUsage_ByModel(t *testing.T) {
 	}
 	byModel := make(map[uint]int64)
 	for _, row := range got.Rows {
-		byModel[row.AIModelID] = row.TotalTokens
+		byModel[row.ProviderModelID] = row.TotalTokens
 	}
 	if byModel[31] != 100 || byModel[32] != 50 {
 		t.Errorf("by-model summary mismatch, got %+v", byModel)
@@ -176,7 +176,7 @@ func TestUsage_SummaryCarriesCostTotal(t *testing.T) {
 	// 两行分别属于同一天；金额落在日聚合表（配额与报表的同一数据源）。
 	for _, c := range []int64{1_000_000, 500_000} {
 		if err := store.UpsertDailyUsage(context.Background(), &model.LLMUsageLog{
-			UserID: uidA, APIKeyID: 11, AIModelID: 31, TotalTokens: 10,
+			UserID: uidA, APIKeyID: 11, ProviderModelID: 31, TotalTokens: 10,
 			CostPlatformMicros: c, CreatedAt: now,
 		}); err != nil {
 			t.Fatalf("seed daily usage: %v", err)

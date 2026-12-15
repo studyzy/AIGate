@@ -281,7 +281,8 @@ type usageSummaryRowResp struct {
 	Date                   string `json:"date"`
 	UserID                 uint   `json:"user_id"`
 	APIKeyID               uint   `json:"api_key_id"`
-	AIModelID              uint   `json:"ai_model_id"`
+	ProviderModelID        uint   `json:"provider_model_id"`
+	ServiceModelID         uint   `json:"service_model_id"`
 	GroupID                uint   `json:"group_id"`
 	PromptTokens           int64  `json:"prompt_tokens"`
 	CompletionTokens       int64  `json:"completion_tokens"`
@@ -307,7 +308,8 @@ type usageLogResp struct {
 	APIKeyID               uint   `json:"api_key_id"`
 	UserID                 uint   `json:"user_id"`
 	GroupID                uint   `json:"group_id"`
-	AIModelID              uint   `json:"ai_model_id"`
+	ProviderModelID        uint   `json:"provider_model_id"`
+	ServiceModelID         uint   `json:"service_model_id"`
 	Model                  string `json:"model"`
 	Provider               string `json:"provider"`
 	PromptTokens           int    `json:"prompt_tokens"`

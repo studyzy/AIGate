@@ -130,14 +130,14 @@ func TestAnthropicIngress_QuotaExceeded(t *testing.T) {
 
 	// 预置一条该分组用量，使 day 限额（5）立即超限。
 	if err := e.store.InsertUsageLog(ctx(), &model.LLMUsageLog{
-		APIKeyID:    key.ID,
-		UserID:      e.user.ID,
-		GroupID:     group.ID,
-		AIModelID:   m.ID,
-		Model:       "mock-claude",
-		Provider:    "mock-provider",
-		TotalTokens: 100,
-		CreatedAt:   time.Now().UTC(),
+		APIKeyID:        key.ID,
+		UserID:          e.user.ID,
+		GroupID:         group.ID,
+		ProviderModelID: m.ID,
+		Model:           "mock-claude",
+		Provider:        "mock-provider",
+		TotalTokens:     100,
+		CreatedAt:       time.Now().UTC(),
 	}); err != nil {
 		t.Fatalf("insert usage log: %v", err)
 	}

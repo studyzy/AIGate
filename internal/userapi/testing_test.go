@@ -106,17 +106,17 @@ func seedGroup(t *testing.T, store *model.Store, name, rules string) uint {
 func seedUsage(t *testing.T, store *model.Store, userID, keyID, groupID, modelID uint, total int, createdAt time.Time) {
 	t.Helper()
 	entry := &model.LLMUsageLog{
-		UserID:       userID,
-		APIKeyID:     keyID,
-		GroupID:      groupID,
-		AIModelID:    modelID,
-		Model:        "test-model",
-		Provider:     "mock",
-		PromptTokens: total,
-		TotalTokens:  total,
-		StatusCode:   http.StatusOK,
-		Latency:      42,
-		CreatedAt:    createdAt,
+		UserID:          userID,
+		APIKeyID:        keyID,
+		GroupID:         groupID,
+		ProviderModelID: modelID,
+		Model:           "test-model",
+		Provider:        "mock",
+		PromptTokens:    total,
+		TotalTokens:     total,
+		StatusCode:      http.StatusOK,
+		Latency:         42,
+		CreatedAt:       createdAt,
 	}
 	if err := store.InsertUsageLog(context.Background(), entry); err != nil {
 		t.Fatalf("insert usage log: %v", err)
@@ -230,7 +230,8 @@ type usageSummaryRowResp struct {
 	Date                   string `json:"date"`
 	UserID                 uint   `json:"user_id"`
 	APIKeyID               uint   `json:"api_key_id"`
-	AIModelID              uint   `json:"ai_model_id"`
+	ProviderModelID        uint   `json:"provider_model_id"`
+	ServiceModelID         uint   `json:"service_model_id"`
 	GroupID                uint   `json:"group_id"`
 	PromptTokens           int64  `json:"prompt_tokens"`
 	CompletionTokens       int64  `json:"completion_tokens"`
@@ -252,7 +253,8 @@ type usageLogResp struct {
 	APIKeyID               uint   `json:"api_key_id"`
 	UserID                 uint   `json:"user_id"`
 	GroupID                uint   `json:"group_id"`
-	AIModelID              uint   `json:"ai_model_id"`
+	ProviderModelID        uint   `json:"provider_model_id"`
+	ServiceModelID         uint   `json:"service_model_id"`
 	Model                  string `json:"model"`
 	Provider               string `json:"provider"`
 	PromptTokens           int    `json:"prompt_tokens"`

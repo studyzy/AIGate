@@ -36,7 +36,7 @@ import (
 
 type priceResp struct {
 	ID                     uint   `json:"id"`
-	AIModelID              uint   `json:"ai_model_id"`
+	ProviderModelID        uint   `json:"provider_model_id"`
 	Currency               string `json:"currency"`
 	EffectiveAt            string `json:"effective_at"`
 	PeakHours              string `json:"peak_hours"`
@@ -138,7 +138,7 @@ func TestAdminBilling_PriceCRUD(t *testing.T) {
 	status, raw := doRequest(t, srv, http.MethodPost, pricesPath, adminToken, body)
 	assertStatus(t, status, http.StatusCreated, raw)
 	created := mustDecode[priceResp](t, raw)
-	if created.ID == 0 || created.AIModelID != modelID {
+	if created.ID == 0 || created.ProviderModelID != modelID {
 		t.Fatalf("created = %+v", created)
 	}
 	// 币种缺省取模型当前币种。

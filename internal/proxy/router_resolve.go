@@ -160,14 +160,15 @@ func (h *Handler) logDecisionCall(
 		return
 	}
 	entry := model.LLMUsageLog{
-		AIModelID:  deciderModel.AIModelID,
-		Model:      deciderModel.ModelID,
-		Provider:   deciderModel.Provider,
-		StatusCode: statusCode,
-		Latency:    int(time.Since(start).Milliseconds()),
-		CreatedAt:  time.Now().UTC(),
-		// 归属按 service model 记账；列名改由 Task 6 落到 service_model_id。
-		RouterID: serviceModelID,
+		// 上游维度记决策模型自己（价目与成本按它算）；
+		// 归属维度记本次请求命中的下游名，供按下游名聚合路由开销。
+		ProviderModelID: deciderModel.ProviderModelID,
+		ServiceModelID:  serviceModelID,
+		Model:           deciderModel.ModelID,
+		Provider:        deciderModel.Provider,
+		StatusCode:      statusCode,
+		Latency:         int(time.Since(start).Milliseconds()),
+		CreatedAt:       time.Now().UTC(),
 	}
 	if usage != nil {
 		entry.PromptTokens = usage.PromptTokens

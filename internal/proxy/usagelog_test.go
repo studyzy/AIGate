@@ -15,6 +15,8 @@ package proxy_test
 
 import (
 	"context"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,6 +24,67 @@ import (
 	"aigate/internal/model"
 	"aigate/internal/proxy"
 )
+
+// TestDecisionCallLogsServiceModelID 钉住决策模型内部调用的记账归属：
+// 上游维度记决策模型自己（provider_model_id），归属维度记本次请求命中的下游名
+// （service_model_id），且 CountTowardQuota=false 口径不变。
+func TestDecisionCallLogsServiceModelID(t *testing.T) {
+	a := newAutoEnv(t, nil)
+	decider := a.mustCreateDecisionModel(t, "decider")
+	cheap := a.mustCreateChatModel(t, "cheap-model")
+	strong := a.mustCreateChatModel(t, "chosen-model")
+	svc := a.mustCreateService(t, "svc", decider.ID)
+	a.addTarget(t, svc, cheap.ID, 0)
+	a.addTarget(t, svc, strong.ID, 1)
+	_, token := a.bindKey(t, svc.ID)
+
+	resp := a.postChat(t, token, strings.Replace(multiTurnBody, "%s", "svc", 1), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("chat status = %d, want 200", resp.StatusCode)
+	}
+	_ = readBody(t, resp)
+	a.stopUsage()
+
+	db := openReadDB(t, a.dsn)
+	var rows []model.LLMUsageLog
+	if err := db.Order("id ASC").Find(&rows).Error; err != nil {
+		t.Fatalf("list usage logs: %v", err)
+	}
+	var decisionRows []model.LLMUsageLog
+	for _, r := range rows {
+		if !r.CountsTowardQuota() {
+			decisionRows = append(decisionRows, r)
+		}
+	}
+	if len(decisionRows) != 1 {
+		t.Fatalf("non-counted rows = %d, want 1 (the decision call)", len(decisionRows))
+	}
+	row := decisionRows[0]
+	if row.ServiceModelID != svc.ID {
+		t.Fatalf("decision row service_model_id = %d, want %d (attributed to the downstream name)",
+			row.ServiceModelID, svc.ID)
+	}
+	if row.ProviderModelID != decider.ID {
+		t.Fatalf("decision row provider_model_id = %d, want %d (the decision upstream model)",
+			row.ProviderModelID, decider.ID)
+	}
+
+	// 普通转发行两个维度都在：上游是选中的候选，下游是请求命中的名字。
+	var forwarded []model.LLMUsageLog
+	for _, r := range rows {
+		if r.CountsTowardQuota() {
+			forwarded = append(forwarded, r)
+		}
+	}
+	if len(forwarded) != 1 {
+		t.Fatalf("counted rows = %d, want 1 (the forwarded request)", len(forwarded))
+	}
+	if got := forwarded[0]; got.ServiceModelID != svc.ID ||
+		(got.ProviderModelID != strong.ID && got.ProviderModelID != cheap.ID) {
+		t.Fatalf("forwarded row dimensions = %d/%d, want service=%d provider in {%d,%d}",
+			got.ProviderModelID, got.ServiceModelID, svc.ID, cheap.ID, strong.ID)
+	}
+}
 
 // TestUsageWriter_DroppedCountsOverflow 覆盖有界队列满且无消费者时的丢弃计数：
 // buffer=1 时第一条入队，后续两条直接丢弃。
@@ -51,7 +114,8 @@ func TestUsageWriter_StartStopFlushesQueue(t *testing.T) {
 			APIKeyID:         7,
 			UserID:           11,
 			GroupID:          3,
-			AIModelID:        42,
+			ProviderModelID:  42,
+			ServiceModelID:   43,
 			Model:            "mock-a",
 			Provider:         "mock-provider",
 			PromptTokens:     10,
@@ -77,8 +141,9 @@ func TestUsageWriter_StartStopFlushesQueue(t *testing.T) {
 	if err := read.First(&summary).Error; err != nil {
 		t.Fatalf("load daily summary: %v", err)
 	}
-	if summary.UserID != 11 || summary.APIKeyID != 7 || summary.AIModelID != 42 {
-		t.Fatalf("daily summary identity = %+v, want user=11 key=7 model=42", summary)
+	if summary.UserID != 11 || summary.APIKeyID != 7 ||
+		summary.ProviderModelID != 42 || summary.ServiceModelID != 43 {
+		t.Fatalf("daily summary identity = %+v, want user=11 key=7 provider=42 service=43", summary)
 	}
 	if summary.PromptTokens != 30 || summary.CompletionTokens != 15 || summary.TotalTokens != 45 {
 		t.Fatalf("daily summary tokens = %+v, want prompt=30 completion=15 total=45", summary)
@@ -158,7 +223,7 @@ func TestUsageWriter_StoresTwoCostColumns(t *testing.T) {
 	w := proxy.NewUsageWriter(store, 8, billing.NewEngine(okSource{}, time.UTC))
 	w.Start()
 	// 1000 输出 token × 4 元/百万 = 0.004 元 = 4000 微元
-	w.Submit(model.LLMUsageLog{UserID: 1, AIModelID: 7, CompletionTokens: 1000, TotalTokens: 1000, CreatedAt: time.Now().UTC()})
+	w.Submit(model.LLMUsageLog{UserID: 1, ProviderModelID: 7, CompletionTokens: 1000, TotalTokens: 1000, CreatedAt: time.Now().UTC()})
 	w.Stop(context.Background())
 	logs, _, err := store.ListUsageLogs(context.Background(), model.UsageFilter{}, 1, 10)
 	if err != nil || len(logs) != 1 {
@@ -182,7 +247,7 @@ func TestUsageWriter_BillingErrorStillWritesRow(t *testing.T) {
 	store, _ := newTestStore(t)
 	w := proxy.NewUsageWriter(store, 8, billing.NewEngine(brokenSource{}, time.UTC))
 	w.Start()
-	w.Submit(model.LLMUsageLog{UserID: 1, AIModelID: 7, TotalTokens: 10, CreatedAt: time.Now().UTC()})
+	w.Submit(model.LLMUsageLog{UserID: 1, ProviderModelID: 7, TotalTokens: 10, CreatedAt: time.Now().UTC()})
 	w.Stop(context.Background())
 	logs, _, err := store.ListUsageLogs(context.Background(), model.UsageFilter{}, 1, 10)
 	if err != nil || len(logs) != 1 {
@@ -199,7 +264,7 @@ func TestUsageWriter_MissingRateKeepsVendorCost(t *testing.T) {
 	store, _ := newTestStore(t)
 	w := proxy.NewUsageWriter(store, 8, billing.NewEngine(missingRateSource{}, time.UTC))
 	w.Start()
-	w.Submit(model.LLMUsageLog{UserID: 1, AIModelID: 7, CompletionTokens: 1000, TotalTokens: 1000, CreatedAt: time.Now().UTC()})
+	w.Submit(model.LLMUsageLog{UserID: 1, ProviderModelID: 7, CompletionTokens: 1000, TotalTokens: 1000, CreatedAt: time.Now().UTC()})
 	w.Stop(context.Background())
 	logs, _, err := store.ListUsageLogs(context.Background(), model.UsageFilter{}, 1, 10)
 	if err != nil || len(logs) != 1 {
@@ -217,7 +282,7 @@ func TestUsageWriter_ReportedCostPreferred(t *testing.T) {
 	w := proxy.NewUsageWriter(store, 8, billing.NewEngine(okSource{}, time.UTC))
 	w.Start()
 	reported := 0.5
-	w.Submit(model.LLMUsageLog{UserID: 1, AIModelID: 7, CompletionTokens: 1000, TotalTokens: 1000,
+	w.Submit(model.LLMUsageLog{UserID: 1, ProviderModelID: 7, CompletionTokens: 1000, TotalTokens: 1000,
 		ReportedCost: &reported, CreatedAt: time.Now().UTC()})
 	w.Stop(context.Background())
 	logs, _, err := store.ListUsageLogs(context.Background(), model.UsageFilter{}, 1, 10)
@@ -234,7 +299,7 @@ func TestUsageWriter_NilBillerSkipsPricing(t *testing.T) {
 	store, _ := newTestStore(t)
 	w := proxy.NewUsageWriter(store, 8, nil)
 	w.Start()
-	w.Submit(model.LLMUsageLog{UserID: 1, AIModelID: 7, TotalTokens: 10, CreatedAt: time.Now().UTC()})
+	w.Submit(model.LLMUsageLog{UserID: 1, ProviderModelID: 7, TotalTokens: 10, CreatedAt: time.Now().UTC()})
 	w.Stop(context.Background())
 	logs, _, err := store.ListUsageLogs(context.Background(), model.UsageFilter{}, 1, 10)
 	if err != nil || len(logs) != 1 {
@@ -250,7 +315,7 @@ func TestUsageWriter_NilBillerSkipsPricing(t *testing.T) {
 func TestUsageLog_TransportFieldsNotPersisted(t *testing.T) {
 	store, dsn := newTestStore(t)
 	reported := 1.25
-	entry := model.LLMUsageLog{UserID: 1, AIModelID: 7, TotalTokens: 1, CreatedAt: time.Now().UTC(),
+	entry := model.LLMUsageLog{UserID: 1, ProviderModelID: 7, TotalTokens: 1, CreatedAt: time.Now().UTC(),
 		ReportedCost: &reported, Currency: "CNY"}
 	if err := store.InsertUsageLog(context.Background(), &entry); err != nil {
 		t.Fatalf("insert usage log: %v", err)

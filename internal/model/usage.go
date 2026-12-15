@@ -25,11 +25,14 @@ import (
 
 // LLMUsageLog 请求级用量日志（append-only）。
 type LLMUsageLog struct {
-	ID                     uint   `gorm:"primaryKey"`
-	APIKeyID               uint   `gorm:"not null;default:0;index"`
-	UserID                 uint   `gorm:"not null;default:0;index"`
-	GroupID                uint   `gorm:"not null;default:0;index"`
-	AIModelID              uint   `gorm:"not null;default:0"`
+	ID       uint `gorm:"primaryKey"`
+	APIKeyID uint `gorm:"not null;default:0;index"`
+	UserID   uint `gorm:"not null;default:0;index"`
+	GroupID  uint `gorm:"not null;default:0;index"`
+	// ProviderModelID 是本次请求实际转发到的上游模型（价目与成本按它归属）。
+	ProviderModelID uint `gorm:"not null;default:0"`
+	// ServiceModelID 是本次请求命中的下游对外模型（0 表示未经过下游名，如护栏内部直连）。
+	ServiceModelID         uint   `gorm:"not null;default:0"`
 	Model                  string `gorm:"size:191;not null;default:''"`
 	Provider               string `gorm:"size:64;not null;default:''"`
 	PromptTokens           int    `gorm:"not null;default:0"`
@@ -43,8 +46,8 @@ type LLMUsageLog struct {
 	CostVendorMicros int64 `gorm:"not null;default:0"`
 	// CostPlatformMicros 平台结算币种金额（微元）；记账时刻按汇率定死，之后改汇率不影响历史行。
 	CostPlatformMicros int64 `gorm:"not null;default:0"`
-	// RouterID 是本次请求命中的路由规则（0 表示未经路由，或路由未命中）。
-	// 用于按 router 聚合命中量与成本；决策调用那行填的是它所属的 router。
+	// Deprecated: RouterID 是 model_routers 时代的旧列，已无任何生产写入点
+	//（决策调用的归属改记 service_model_id）。列与其唯一读取方随 Task 12 一并删除。
 	RouterID uint `gorm:"not null;default:0;index"`
 	// CountTowardQuota 标记本次用量是否计入用户/密钥/全局配额。
 	//   - true：普通请求（默认，与升级前一致）；
@@ -62,6 +65,9 @@ type LLMUsageLog struct {
 	// Currency 是本次请求计价所用币种，非持久化（明细表不冗余币种）：
 	// 仅用于把模型币种带给日聚合的 Currency 列，日聚合按聚合键币种唯一。
 	Currency string `gorm:"-"`
+	// Deprecated: AIModelID 是模型维度改名前的旧名，列已改名 provider_model_id，本字段不再落库。
+	// 生产与测试的写入点已全部改用 ProviderModelID；按 Task 12 的删除清单统一清理。
+	AIModelID uint `gorm:"-"`
 }
 
 // CountsTowardQuota 报告该用量是否计入配额；未显式设置时按 true（与列默认值一致）。
@@ -74,13 +80,18 @@ func (e *LLMUsageLog) SetCountTowardQuota(v bool) {
 	e.CountTowardQuota = &v
 }
 
-// DailyUsageSummary 按（日期，用户，密钥，模型）聚合的日用量，配额实时查询的数据源。
+// DailyUsageSummary 按（日期，用户，密钥，上游模型，下游模型）聚合的日用量，
+// 配额实时查询的数据源。
+//
+// 聚合键必须同时含 provider_model_id 与 service_model_id：同一上游经两个下游名
+// 产生的用量是两笔不同的对外消费，合并会让按下游名的报表与配额互相污染。
 type DailyUsageSummary struct {
 	ID                     uint      `gorm:"primaryKey"`
 	Date                   time.Time `gorm:"not null;uniqueIndex:uk_daily_usage"`
 	UserID                 uint      `gorm:"not null;default:0;uniqueIndex:uk_daily_usage"`
 	APIKeyID               uint      `gorm:"not null;default:0;uniqueIndex:uk_daily_usage"`
-	AIModelID              uint      `gorm:"not null;default:0;uniqueIndex:uk_daily_usage"`
+	ProviderModelID        uint      `gorm:"not null;default:0;uniqueIndex:uk_daily_usage"`
+	ServiceModelID         uint      `gorm:"not null;default:0;uniqueIndex:uk_daily_usage"`
 	GroupID                uint      `gorm:"not null;default:0;index"`
 	PromptTokens           int64     `gorm:"not null;default:0"`
 	CompletionTokens       int64     `gorm:"not null;default:0"`
@@ -90,7 +101,7 @@ type DailyUsageSummary struct {
 	RequestCount           int64     `gorm:"not null;default:0"`
 	CostVendorMicros       int64     `gorm:"not null;default:0"`
 	CostPlatformMicros     int64     `gorm:"not null;default:0"`
-	// Currency 模型计价币种；聚合键含 ai_model_id，同行币种唯一，存一份便于分组。
+	// Currency 模型计价币种；聚合键含 provider_model_id，同行币种唯一，存一份便于分组。
 	Currency string `gorm:"size:3;not null;default:''"`
 }
 
@@ -116,7 +127,8 @@ func (s *Store) UpsertDailyUsage(ctx context.Context, entry *LLMUsageLog) error 
 		Date:                   LocalToday(),
 		UserID:                 entry.UserID,
 		APIKeyID:               entry.APIKeyID,
-		AIModelID:              entry.AIModelID,
+		ProviderModelID:        entry.ProviderModelID,
+		ServiceModelID:         entry.ServiceModelID,
 		GroupID:                entry.GroupID,
 		PromptTokens:           int64(entry.PromptTokens),
 		CompletionTokens:       int64(entry.CompletionTokens),
@@ -130,9 +142,10 @@ func (s *Store) UpsertDailyUsage(ctx context.Context, entry *LLMUsageLog) error 
 	}
 	err := s.db.WithContext(ctx).Clauses(clause.OnConflict{
 		Columns: []clause.Column{
-			{Name: "date"}, {Name: "user_id"}, {Name: "api_key_id"}, {Name: "ai_model_id"},
+			{Name: "date"}, {Name: "user_id"}, {Name: "api_key_id"},
+			{Name: "provider_model_id"}, {Name: "service_model_id"},
 		},
-		// currency 不在累加列里：聚合键已含 ai_model_id，同一行币种唯一，首写即定。
+		// currency 不在累加列里：聚合键已含 provider_model_id，同一行币种唯一，首写即定。
 		DoUpdates: clause.Assignments(map[string]any{
 			"prompt_tokens":             gorm.Expr("prompt_tokens + ?", entry.PromptTokens),
 			"completion_tokens":         gorm.Expr("completion_tokens + ?", entry.CompletionTokens),
@@ -221,11 +234,14 @@ func (s *Store) SumGlobalTokensInWindow(ctx context.Context, from time.Time, to 
 	return total, nil
 }
 
-// SumModelDailyTokens 返回模型在业务时区「今天」的 token 总量（走日聚合表）。
-func (s *Store) SumModelDailyTokens(ctx context.Context, aiModelID uint) (int64, error) {
+// SumModelDailyTokens 返回上游模型在业务时区「今天」的 token 总量（走日聚合表）。
+//
+// 配额挂在**上游模型**上：日聚合键虽含 service_model_id，这里必须跨下游名求和，
+// 否则同一上游经两个下游名就能各拿一份额度。
+func (s *Store) SumModelDailyTokens(ctx context.Context, providerModelID uint) (int64, error) {
 	var total int64
 	err := s.db.WithContext(ctx).Model(&DailyUsageSummary{}).
-		Where("ai_model_id = ? AND date = ?", aiModelID, LocalToday()).
+		Where("provider_model_id = ? AND date = ?", providerModelID, LocalToday()).
 		Select("COALESCE(SUM(total_tokens), 0)").Scan(&total).Error
 	if err != nil {
 		return 0, fmt.Errorf("sum model daily tokens: %w", err)
@@ -261,7 +277,9 @@ type UsageFilter struct {
 	UserID    uint
 	GroupID   uint
 	APIKeyID  uint
-	AIModelID uint
+	// ProviderModelID 按上游模型过滤；ServiceModelID 按下游对外模型过滤。
+	ProviderModelID uint
+	ServiceModelID  uint
 }
 
 // UsageSummaryRow 聚合行（按 groupBy 填充对应维度字段）。
@@ -269,7 +287,8 @@ type UsageSummaryRow struct {
 	Date                   *time.Time `json:"date,omitempty"`
 	UserID                 uint       `json:"user_id,omitempty"`
 	APIKeyID               uint       `json:"api_key_id,omitempty"`
-	AIModelID              uint       `json:"ai_model_id,omitempty"`
+	ProviderModelID        uint       `json:"provider_model_id,omitempty"`
+	ServiceModelID         uint       `json:"service_model_id,omitempty"`
 	GroupID                uint       `json:"group_id,omitempty"`
 	PromptTokens           int64      `json:"prompt_tokens"`
 	CompletionTokens       int64      `json:"completion_tokens"`
@@ -300,11 +319,15 @@ const usageSumSelect = "COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens, " +
 	"CASE WHEN MAX(currency) <> MIN(currency) THEN 1 ELSE 0 END AS mixed_currency"
 
 // QueryUsageSummary 按 groupBy（date | model | key | user）聚合日用量表；groupBy 非法时按 date。
+//
+// model 维度是「上游模型 + 下游模型」的一对：日聚合按这对键分行，
+// 只取其中一半会把同一上游经不同下游名的用量错误合并。
 func (s *Store) QueryUsageSummary(ctx context.Context, f UsageFilter, groupBy string) ([]UsageSummaryRow, error) {
 	col := "date"
 	switch groupBy {
 	case "model":
-		col = "ai_model_id"
+		// 上下游两个 id 一起成为聚合列与排序键。
+		col = "provider_model_id, service_model_id"
 	case "key":
 		col = "api_key_id"
 	case "user":
@@ -394,8 +417,11 @@ func (s *Store) applyUsageFilter(q *gorm.DB, f UsageFilter, dateCol string) *gor
 	if f.APIKeyID > 0 {
 		q = q.Where("api_key_id = ?", f.APIKeyID)
 	}
-	if f.AIModelID > 0 {
-		q = q.Where("ai_model_id = ?", f.AIModelID)
+	if f.ProviderModelID > 0 {
+		q = q.Where("provider_model_id = ?", f.ProviderModelID)
+	}
+	if f.ServiceModelID > 0 {
+		q = q.Where("service_model_id = ?", f.ServiceModelID)
 	}
 	return q
 }

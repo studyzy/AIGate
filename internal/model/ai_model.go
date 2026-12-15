@@ -190,7 +190,7 @@ func (s *Store) DeleteAIModel(ctx context.Context, id uint) error {
 			return fmt.Errorf("delete guardrail bindings: %w", err)
 		}
 		// 价目快照随模型一起删除，避免留下无人引用、也不会再被计价读取的历史行。
-		if err := tx.Where("ai_model_id = ?", id).Delete(&AIModelPrice{}).Error; err != nil {
+		if err := tx.Where("provider_model_id = ?", id).Delete(&AIModelPrice{}).Error; err != nil {
 			return fmt.Errorf("delete model prices: %w", err)
 		}
 		if err := tx.Delete(&AIModel{}, id).Error; err != nil {

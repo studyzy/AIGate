@@ -58,11 +58,13 @@ type RequestLogFilter struct {
 
 // UsageLogRow 是用量明细的对外表示（显式 JSON 字段名，不含任何内部/敏感列）。
 type UsageLogRow struct {
-	ID                     uint   `json:"id"`
-	APIKeyID               uint   `json:"api_key_id"`
-	UserID                 uint   `json:"user_id"`
-	GroupID                uint   `json:"group_id"`
-	AIModelID              uint   `json:"ai_model_id"`
+	ID       uint `json:"id"`
+	APIKeyID uint `json:"api_key_id"`
+	UserID   uint `json:"user_id"`
+	GroupID  uint `json:"group_id"`
+	// ProviderModelID 是实际转发到的上游模型；ServiceModelID 是请求命中的下游对外模型。
+	ProviderModelID        uint   `json:"provider_model_id"`
+	ServiceModelID         uint   `json:"service_model_id"`
 	Model                  string `json:"model"`
 	Provider               string `json:"provider"`
 	PromptTokens           int    `json:"prompt_tokens"`
@@ -155,7 +157,10 @@ func ParseUsageFilter(r *http.Request, forcedUserID uint) (model.UsageFilter, er
 	if f.APIKeyID, err = parseUintQuery(q.Get("api_key_id"), "api_key_id"); err != nil {
 		return f, err
 	}
-	if f.AIModelID, err = parseUintQuery(q.Get("ai_model_id"), "ai_model_id"); err != nil {
+	if f.ProviderModelID, err = parseUintQuery(q.Get("provider_model_id"), "provider_model_id"); err != nil {
+		return f, err
+	}
+	if f.ServiceModelID, err = parseUintQuery(q.Get("service_model_id"), "service_model_id"); err != nil {
 		return f, err
 	}
 	return f, nil
@@ -291,7 +296,8 @@ func ToUsageLogRow(l *model.LLMUsageLog, platformCurrency string) UsageLogRow {
 		APIKeyID:               l.APIKeyID,
 		UserID:                 l.UserID,
 		GroupID:                l.GroupID,
-		AIModelID:              l.AIModelID,
+		ProviderModelID:        l.ProviderModelID,
+		ServiceModelID:         l.ServiceModelID,
 		Model:                  l.Model,
 		Provider:               l.Provider,
 		PromptTokens:           l.PromptTokens,

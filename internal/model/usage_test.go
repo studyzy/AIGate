@@ -31,7 +31,8 @@ func TestInsertUsageLog_PersistsAllFields(t *testing.T) {
 		APIKeyID:               11,
 		UserID:                 22,
 		GroupID:                33,
-		AIModelID:              44,
+		ProviderModelID:        44,
+		ServiceModelID:         45,
 		Model:                  "gpt-x",
 		Provider:               "openai",
 		PromptTokens:           10,
@@ -57,8 +58,11 @@ func TestInsertUsageLog_PersistsAllFields(t *testing.T) {
 	if got.ID != entry.ID {
 		t.Fatalf("ID = %d, want %d", got.ID, entry.ID)
 	}
-	if got.APIKeyID != 11 || got.UserID != 22 || got.GroupID != 33 || got.AIModelID != 44 {
-		t.Fatalf("foreign keys = %d/%d/%d/%d, want 11/22/33/44", got.APIKeyID, got.UserID, got.GroupID, got.AIModelID)
+	if got.APIKeyID != 11 || got.UserID != 22 || got.GroupID != 33 {
+		t.Fatalf("foreign keys = %d/%d/%d, want 11/22/33", got.APIKeyID, got.UserID, got.GroupID)
+	}
+	if got.ProviderModelID != 44 || got.ServiceModelID != 45 {
+		t.Fatalf("model dimensions = %d/%d, want 44/45", got.ProviderModelID, got.ServiceModelID)
 	}
 	if got.Model != "gpt-x" || got.Provider != "openai" {
 		t.Fatalf("model/provider = %q/%q, want gpt-x/openai", got.Model, got.Provider)
@@ -109,12 +113,12 @@ func TestUpsertDailyUsage_AccumulatesGroupsAndSkips(t *testing.T) {
 	ctx := testCtx()
 
 	first := &model.LLMUsageLog{
-		UserID: 1, APIKeyID: 2, AIModelID: 3, GroupID: 4,
+		UserID: 1, APIKeyID: 2, ProviderModelID: 3, GroupID: 4,
 		PromptTokens: 10, CompletionTokens: 20, TotalTokens: 30,
 		PromptCacheReadTokens: 1, PromptCacheWriteTokens: 2,
 	}
 	second := &model.LLMUsageLog{
-		UserID: 1, APIKeyID: 2, AIModelID: 3, GroupID: 4,
+		UserID: 1, APIKeyID: 2, ProviderModelID: 3, GroupID: 4,
 		PromptTokens: 5, CompletionTokens: 7, TotalTokens: 12,
 	}
 	if err := store.UpsertDailyUsage(ctx, first); err != nil {
@@ -125,16 +129,16 @@ func TestUpsertDailyUsage_AccumulatesGroupsAndSkips(t *testing.T) {
 	}
 
 	// 另一模型 → 新聚合行。
-	other := &model.LLMUsageLog{UserID: 1, APIKeyID: 2, AIModelID: 99, GroupID: 4, TotalTokens: 100}
+	other := &model.LLMUsageLog{UserID: 1, APIKeyID: 2, ProviderModelID: 99, GroupID: 4, TotalTokens: 100}
 	if err := store.UpsertDailyUsage(ctx, other); err != nil {
 		t.Fatalf("UpsertDailyUsage(other model): %v", err)
 	}
 
 	// total_tokens<=0 跳过（0 与负数均不产生新行、不累加）。
 	skipped := []*model.LLMUsageLog{
-		{UserID: 7, APIKeyID: 8, AIModelID: 9, TotalTokens: 0},
-		{UserID: 7, APIKeyID: 8, AIModelID: 9, TotalTokens: -5},
-		{UserID: 1, APIKeyID: 2, AIModelID: 3, PromptTokens: 999, TotalTokens: 0},
+		{UserID: 7, APIKeyID: 8, ProviderModelID: 9, TotalTokens: 0},
+		{UserID: 7, APIKeyID: 8, ProviderModelID: 9, TotalTokens: -5},
+		{UserID: 1, APIKeyID: 2, ProviderModelID: 3, PromptTokens: 999, TotalTokens: 0},
 	}
 	for i, e := range skipped {
 		if err := store.UpsertDailyUsage(ctx, e); err != nil {
@@ -143,7 +147,7 @@ func TestUpsertDailyUsage_AccumulatesGroupsAndSkips(t *testing.T) {
 	}
 
 	var rows []model.DailyUsageSummary
-	if err := db.Order("ai_model_id ASC").Find(&rows).Error; err != nil {
+	if err := db.Order("provider_model_id ASC").Find(&rows).Error; err != nil {
 		t.Fatalf("read daily summaries: %v", err)
 	}
 	if len(rows) != 2 {
@@ -151,8 +155,8 @@ func TestUpsertDailyUsage_AccumulatesGroupsAndSkips(t *testing.T) {
 	}
 
 	agg := rows[0]
-	if agg.AIModelID != 3 {
-		t.Fatalf("rows[0].AIModelID = %d, want 3", agg.AIModelID)
+	if agg.ProviderModelID != 3 {
+		t.Fatalf("rows[0].ProviderModelID = %d, want 3", agg.ProviderModelID)
 	}
 	if agg.RequestCount != 2 {
 		t.Fatalf("RequestCount = %d, want 2", agg.RequestCount)
@@ -163,7 +167,7 @@ func TestUpsertDailyUsage_AccumulatesGroupsAndSkips(t *testing.T) {
 	if agg.PromptCacheReadTokens != 1 || agg.PromptCacheWriteTokens != 2 {
 		t.Fatalf("aggregated cache tokens = %d/%d, want 1/2", agg.PromptCacheReadTokens, agg.PromptCacheWriteTokens)
 	}
-	if rows[1].AIModelID != 99 || rows[1].TotalTokens != 100 || rows[1].RequestCount != 1 {
+	if rows[1].ProviderModelID != 99 || rows[1].TotalTokens != 100 || rows[1].RequestCount != 1 {
 		t.Fatalf("rows[1] = %+v, want model 99 total 100 request_count 1", rows[1])
 	}
 
@@ -184,7 +188,7 @@ func TestUpsertDailyUsage_DateUsesBusinessTimezone(t *testing.T) {
 
 	if err := store.UpsertDailyUsage(
 		ctx,
-		&model.LLMUsageLog{UserID: 1, APIKeyID: 2, AIModelID: 3, TotalTokens: 5},
+		&model.LLMUsageLog{UserID: 1, APIKeyID: 2, ProviderModelID: 3, TotalTokens: 5},
 	); err != nil {
 		t.Fatalf("UpsertDailyUsage: %v", err)
 	}
@@ -207,6 +211,134 @@ func TestUpsertDailyUsage_DateUsesBusinessTimezone(t *testing.T) {
 	}
 }
 
+// TestDailyUsageKeepsServiceModelDimension 钉住本任务最重要的行为：
+// 同一上游（provider_model_id）经两个下游名（service_model_id）产生的用量必须落两行，
+// 不得合并——否则按下游名做配额与报表时会把两个下游的用量混在一起。
+func TestDailyUsageKeepsServiceModelDimension(t *testing.T) {
+	store, dsn := newTestStoreAt(t)
+	db := openReadDB(t, dsn)
+	ctx := testCtx()
+
+	const providerModelID = 10
+	entry := func(serviceModelID uint, total int) *model.LLMUsageLog {
+		return &model.LLMUsageLog{
+			UserID: 1, APIKeyID: 2, GroupID: 4,
+			ProviderModelID: providerModelID, ServiceModelID: serviceModelID,
+			PromptTokens: total, TotalTokens: total,
+		}
+	}
+	for _, e := range []*model.LLMUsageLog{entry(1, 30), entry(2, 45)} {
+		if err := store.UpsertDailyUsage(ctx, e); err != nil {
+			t.Fatalf("UpsertDailyUsage: %v", err)
+		}
+	}
+
+	var rows []model.DailyUsageSummary
+	if err := db.Order("service_model_id ASC").Find(&rows).Error; err != nil {
+		t.Fatalf("read daily summaries: %v", err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("daily summary rows = %d, want 2 (same provider model, different service models)", len(rows))
+	}
+	for i, wantService := range []uint{1, 2} {
+		row := rows[i]
+		if row.ProviderModelID != providerModelID || row.ServiceModelID != wantService {
+			t.Fatalf("rows[%d] dimensions = %d/%d, want %d/%d",
+				i, row.ProviderModelID, row.ServiceModelID, providerModelID, wantService)
+		}
+		if row.RequestCount != 1 {
+			t.Fatalf("rows[%d].RequestCount = %d, want 1 (must not merge across service models)", i, row.RequestCount)
+		}
+	}
+	if rows[0].TotalTokens != 30 || rows[1].TotalTokens != 45 {
+		t.Fatalf("row totals = %d/%d, want 30/45", rows[0].TotalTokens, rows[1].TotalTokens)
+	}
+
+	// 同一 (provider, service) 再记一笔才累加到同一行。
+	if err := store.UpsertDailyUsage(ctx, entry(1, 5)); err != nil {
+		t.Fatalf("UpsertDailyUsage(second for same pair): %v", err)
+	}
+	if err := db.Order("service_model_id ASC").Find(&rows).Error; err != nil {
+		t.Fatalf("read daily summaries: %v", err)
+	}
+	if len(rows) != 2 || rows[0].RequestCount != 2 || rows[0].TotalTokens != 35 {
+		t.Fatalf("rows after third write = %+v, want 2 rows with (service=1) request_count=2 total=35", rows)
+	}
+}
+
+// TestUsageLogStoresBothDimensions 钉住明细行同时落 provider_model_id 与 service_model_id，
+// 且两者各自可作为过滤条件命中同一行。
+func TestUsageLogStoresBothDimensions(t *testing.T) {
+	store, _ := newTestStoreAt(t)
+	ctx := testCtx()
+
+	entry := &model.LLMUsageLog{
+		UserID: 1, APIKeyID: 2, GroupID: 3,
+		ProviderModelID: 7, ServiceModelID: 9,
+		Model: "upstream-model", Provider: "mock",
+		TotalTokens: 11, CreatedAt: time.Now().UTC(),
+	}
+	if err := store.InsertUsageLog(ctx, entry); err != nil {
+		t.Fatalf("InsertUsageLog: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		f    model.UsageFilter
+	}{
+		{name: "provider only", f: model.UsageFilter{ProviderModelID: 7}},
+		{name: "service only", f: model.UsageFilter{ServiceModelID: 9}},
+		{name: "both", f: model.UsageFilter{ProviderModelID: 7, ServiceModelID: 9}},
+	} {
+		logs, total, err := store.ListUsageLogs(ctx, tc.f, 1, 10)
+		if err != nil {
+			t.Fatalf("%s filter: %v", tc.name, err)
+		}
+		if total != 1 || len(logs) != 1 {
+			t.Fatalf("%s filter: total=%d rows=%d, want 1/1", tc.name, total, len(logs))
+		}
+		if logs[0].ProviderModelID != 7 || logs[0].ServiceModelID != 9 {
+			t.Fatalf("%s filter: dimensions = %d/%d, want 7/9",
+				tc.name, logs[0].ProviderModelID, logs[0].ServiceModelID)
+		}
+	}
+
+	// 不匹配的维度组合查不到行。
+	if logs, _, err := store.ListUsageLogs(ctx,
+		model.UsageFilter{ProviderModelID: 7, ServiceModelID: 8}, 1, 10); err != nil || len(logs) != 0 {
+		t.Fatalf("mismatched pair: rows=%d err=%v, want 0", len(logs), err)
+	}
+}
+
+// TestSumModelDailyTokensStillProviderScoped 钉住模型日配额口径：
+// 配额挂在**上游模型**上，日聚合键虽含 service_model_id，求和必须跨下游名合并。
+func TestSumModelDailyTokensStillProviderScoped(t *testing.T) {
+	store, _ := newTestStoreAt(t)
+	ctx := testCtx()
+
+	seed := []*model.LLMUsageLog{
+		{UserID: 1, ProviderModelID: 10, ServiceModelID: 1, TotalTokens: 30},
+		{UserID: 2, ProviderModelID: 10, ServiceModelID: 2, TotalTokens: 45},
+		{UserID: 1, ProviderModelID: 11, ServiceModelID: 1, TotalTokens: 7},
+	}
+	for i, e := range seed {
+		if err := store.UpsertDailyUsage(ctx, e); err != nil {
+			t.Fatalf("upsert seed[%d]: %v", i, err)
+		}
+	}
+
+	got, err := store.SumModelDailyTokens(ctx, 10)
+	if err != nil {
+		t.Fatalf("SumModelDailyTokens: %v", err)
+	}
+	if got != 75 {
+		t.Fatalf("SumModelDailyTokens(10) = %d, want 75 (sum across service models)", got)
+	}
+	if got, err := store.SumModelDailyTokens(ctx, 11); err != nil || got != 7 {
+		t.Fatalf("SumModelDailyTokens(11) = %d err=%v, want 7", got, err)
+	}
+}
+
 // 聚合查询的金额口径：
 //   - group_by=model 时行内币种唯一，cost_vendor_micros 有意义且保留；
 //   - 其余维度可能跨币种，cost_vendor_micros 一律置 0 并由 MixedCurrency 提示；
@@ -216,8 +348,8 @@ func TestQueryUsageSummary_CostColumnsAndMixedCurrency(t *testing.T) {
 	ctx := testCtx()
 
 	seed := []*model.LLMUsageLog{
-		{UserID: 1, AIModelID: 1, TotalTokens: 10, Currency: "CNY", CostVendorMicros: 500_000, CostPlatformMicros: 500_000},
-		{UserID: 1, AIModelID: 2, TotalTokens: 10, Currency: "USD", CostVendorMicros: 100_000, CostPlatformMicros: 710_000},
+		{UserID: 1, ProviderModelID: 1, TotalTokens: 10, Currency: "CNY", CostVendorMicros: 500_000, CostPlatformMicros: 500_000},
+		{UserID: 1, ProviderModelID: 2, TotalTokens: 10, Currency: "USD", CostVendorMicros: 100_000, CostPlatformMicros: 710_000},
 	}
 	for i, e := range seed {
 		if err := store.UpsertDailyUsage(ctx, e); err != nil {
@@ -241,10 +373,10 @@ func TestQueryUsageSummary_CostColumnsAndMixedCurrency(t *testing.T) {
 			2: {"USD", 100_000, 710_000},
 		}
 		for _, row := range rows {
-			w := want[row.AIModelID]
+			w := want[row.ProviderModelID]
 			if row.Currency != w.currency || row.CostVendorMicros != w.vendor ||
 				row.CostPlatformMicros != w.plat || row.MixedCurrency {
-				t.Fatalf("model %d row = %+v, want %+v with mixed_currency=false", row.AIModelID, row, w)
+				t.Fatalf("model %d row = %+v, want %+v with mixed_currency=false", row.ProviderModelID, row, w)
 			}
 		}
 	})
@@ -277,7 +409,7 @@ func TestQueryUsageSummary_CostColumnsAndMixedCurrency(t *testing.T) {
 	})
 
 	t.Run("single_currency_group_is_not_mixed", func(t *testing.T) {
-		f := model.UsageFilter{AIModelID: 2}
+		f := model.UsageFilter{ProviderModelID: 2}
 		rows, err := store.QueryUsageSummary(ctx, f, "date")
 		if err != nil {
 			t.Fatalf("QueryUsageSummary: %v", err)

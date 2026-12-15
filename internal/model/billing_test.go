@@ -27,7 +27,7 @@ func TestAIModelPrice_RoundTrip(t *testing.T) {
 	s := newTestStore(t)
 	ctx := testCtx()
 	p := &model.AIModelPrice{
-		AIModelID: 1, Currency: "CNY",
+		ProviderModelID: 1, Currency: "CNY",
 		EffectiveAt:            time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC),
 		PeakHours:              `{"timezone":"Asia/Shanghai","windows":[]}`,
 		PeakInputMissMicros:    9_000_000,
@@ -56,14 +56,14 @@ func TestAIModelPrice_UniqueEffectiveAt(t *testing.T) {
 	s := newTestStore(t)
 	ctx := testCtx()
 	at := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
-	if err := s.CreateAIModelPrice(ctx, &model.AIModelPrice{AIModelID: 1, Currency: "CNY", EffectiveAt: at}); err != nil {
+	if err := s.CreateAIModelPrice(ctx, &model.AIModelPrice{ProviderModelID: 1, Currency: "CNY", EffectiveAt: at}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.CreateAIModelPrice(ctx, &model.AIModelPrice{AIModelID: 1, Currency: "CNY", EffectiveAt: at}); err == nil {
+	if err := s.CreateAIModelPrice(ctx, &model.AIModelPrice{ProviderModelID: 1, Currency: "CNY", EffectiveAt: at}); err == nil {
 		t.Fatal("duplicate effective_at must be rejected")
 	}
 	// 另一个模型同生效时刻是不同快照，允许。
-	if err := s.CreateAIModelPrice(ctx, &model.AIModelPrice{AIModelID: 2, Currency: "CNY", EffectiveAt: at}); err != nil {
+	if err := s.CreateAIModelPrice(ctx, &model.AIModelPrice{ProviderModelID: 2, Currency: "CNY", EffectiveAt: at}); err != nil {
 		t.Fatalf("same effective_at on another model: %v", err)
 	}
 }
@@ -74,7 +74,7 @@ func TestListAIModelPrices_NewestFirst(t *testing.T) {
 	ctx := testCtx()
 	base := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	for _, at := range []time.Time{base, base.Add(2 * time.Hour), base.Add(time.Hour)} {
-		if err := s.CreateAIModelPrice(ctx, &model.AIModelPrice{AIModelID: 7, Currency: "CNY", EffectiveAt: at}); err != nil {
+		if err := s.CreateAIModelPrice(ctx, &model.AIModelPrice{ProviderModelID: 7, Currency: "CNY", EffectiveAt: at}); err != nil {
 			t.Fatalf("create %s: %v", at, err)
 		}
 	}
@@ -96,7 +96,7 @@ func TestListAIModelPrices_NewestFirst(t *testing.T) {
 func TestDeleteAIModelPrice(t *testing.T) {
 	s := newTestStore(t)
 	ctx := testCtx()
-	p := &model.AIModelPrice{AIModelID: 1, Currency: "CNY", EffectiveAt: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)}
+	p := &model.AIModelPrice{ProviderModelID: 1, Currency: "CNY", EffectiveAt: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)}
 	if err := s.CreateAIModelPrice(ctx, p); err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestDeleteAIModel_CascadesPrices(t *testing.T) {
 	if err := s.CreateAIModel(ctx, m); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.CreateAIModelPrice(ctx, &model.AIModelPrice{AIModelID: m.ID, Currency: "CNY", EffectiveAt: time.Now().UTC()}); err != nil {
+	if err := s.CreateAIModelPrice(ctx, &model.AIModelPrice{ProviderModelID: m.ID, Currency: "CNY", EffectiveAt: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.DeleteAIModel(ctx, m.ID); err != nil {
@@ -353,14 +353,14 @@ func TestCountTowardQuota_ExcludedFromAllQuotaSums(t *testing.T) {
 	)
 	// 两条用量：一条普通请求（计入），一条网关内部开销（不计入）。
 	counted := &model.LLMUsageLog{
-		UserID: userID, APIKeyID: keyID, GroupID: groupID, AIModelID: modelID,
+		UserID: userID, APIKeyID: keyID, GroupID: groupID, ProviderModelID: modelID,
 		TotalTokens: 100, PromptTokens: 100,
 		CostPlatformMicros: 500, CostVendorMicros: 400,
 		CreatedAt: base,
 	}
 	counted.SetCountTowardQuota(true)
 	internal := &model.LLMUsageLog{
-		UserID: userID, APIKeyID: keyID, GroupID: groupID, AIModelID: modelID,
+		UserID: userID, APIKeyID: keyID, GroupID: groupID, ProviderModelID: modelID,
 		TotalTokens: 900, PromptTokens: 900,
 		CostPlatformMicros: 5000, CostVendorMicros: 4000,
 		CreatedAt: base.Add(time.Minute),

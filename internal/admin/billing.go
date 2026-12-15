@@ -75,10 +75,10 @@ func currentPrice(r *http.Request, store *model.Store, modelID uint) (*priceResp
 
 // priceResponse 是价目快照的对外表示；micros 字段均为「每百万 token 的微元数」。
 type priceResponse struct {
-	ID          uint   `json:"id"`
-	AIModelID   uint   `json:"ai_model_id"`
-	Currency    string `json:"currency"`
-	EffectiveAt string `json:"effective_at"`
+	ID              uint   `json:"id"`
+	ProviderModelID uint   `json:"provider_model_id"`
+	Currency        string `json:"currency"`
+	EffectiveAt     string `json:"effective_at"`
 	// PeakHours 原样回显存储的 JSON 文本（便于直接核对厂商价目页），无时段时为 "{}"。
 	PeakHours              string `json:"peak_hours"`
 	PeakInputHitMicros     int64  `json:"peak_input_hit_micros"`
@@ -164,7 +164,7 @@ func handleCreateModelPrice(store *model.Store, src *billing.StoreSource) http.H
 			return
 		}
 		p := &model.AIModelPrice{
-			AIModelID:              id,
+			ProviderModelID:        id,
 			Currency:               currency,
 			EffectiveAt:            effectiveAt,
 			PeakHours:              peakHours,
@@ -251,7 +251,7 @@ func toPriceResponse(p *model.AIModelPrice) priceResponse {
 	}
 	return priceResponse{
 		ID:                     p.ID,
-		AIModelID:              p.AIModelID,
+		ProviderModelID:        p.ProviderModelID,
 		Currency:               p.Currency,
 		EffectiveAt:            p.EffectiveAt.UTC().Format(time.RFC3339),
 		PeakHours:              peakHours,

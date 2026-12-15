@@ -161,7 +161,7 @@ func autoPriceTime() time.Time { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.U
 func (a *autoEnv) addPrice(t *testing.T, aiModelID uint, priceMicros int64) {
 	t.Helper()
 	p := &model.AIModelPrice{
-		AIModelID:              aiModelID,
+		ProviderModelID:        aiModelID,
 		Currency:               "CNY",
 		EffectiveAt:            autoPriceTime(),
 		PeakHours:              "{}",

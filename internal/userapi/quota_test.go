@@ -114,7 +114,7 @@ func TestUserQuota_ExposesUnit(t *testing.T) {
 		UserID:             uid,
 		APIKeyID:           7,
 		GroupID:            gid,
-		AIModelID:          9,
+		ProviderModelID:    9,
 		Model:              "test-model",
 		Provider:           "mock",
 		TotalTokens:        30,
