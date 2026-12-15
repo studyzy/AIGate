@@ -15,6 +15,7 @@ package provider_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -293,5 +294,34 @@ func TestListModels_UnknownModalityIsIgnored(t *testing.T) {
 				t.Fatalf("models = %+v, want SupportsImage=true", got)
 			}
 		})
+	}
+}
+
+// TestListModels_FloatTokenLimits 覆盖 JSON 浮点/科学计数法形式的 token 上限也能解析。
+func TestListModels_FloatTokenLimits(t *testing.T) {
+	base := newListingServer(t, `{"data":[{"id":"a","context_window":200000.0,"max_output_tokens":1.048576e6}]}`)
+	got, err := provider.ListModels(context.Background(), protocol.TypeOpenAICompletions, "sk", base+"/v1")
+	if err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	want := []provider.DiscoveredModel{{ID: "a", ContextWindow: 200000, MaxOutputTokens: 1048576}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("models = %+v, want %+v", got, want)
+	}
+}
+
+// TestListModels_MalformedBodyIsUpstreamClient 覆盖无法解析的响应体归类为 upstream_client。
+func TestListModels_MalformedBodyIsUpstreamClient(t *testing.T) {
+	base := newListingServer(t, `<html>not json</html>`)
+	_, err := provider.ListModels(context.Background(), protocol.TypeOpenAICompletions, "sk", base+"/v1")
+	if err == nil {
+		t.Fatal("err = nil, want a connectivity error")
+	}
+	var connErr *provider.ConnectivityError
+	if !errors.As(err, &connErr) {
+		t.Fatalf("err = %v, want *provider.ConnectivityError", err)
+	}
+	if connErr.Kind != provider.ErrUpstreamClient {
+		t.Fatalf("kind = %v, want %v", connErr.Kind, provider.ErrUpstreamClient)
 	}
 }

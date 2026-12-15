@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"sort"
 	"strings"
@@ -273,12 +274,25 @@ func firstString(row map[string]json.RawMessage, paths ...string) string {
 	return ""
 }
 
-// listingPositiveInt 返回第一个正整数别名；字符串、浮点数、null 与 <=0 均视为缺失。
+// listingPositiveInt 返回第一个正整数别名；字符串、null、非数与 <=0 均视为缺失。
+// 浮点与科学计数法形式（200000.0、1.048576e6）按整数值接受：部分上游用 JS/Python
+// 序列化，数字可能不是整数字面量。
 func listingPositiveInt(row map[string]json.RawMessage, paths []string) int {
 	for _, path := range paths {
+		raw := rawAt(row, path)
+		if raw == nil {
+			continue
+		}
 		var n int
-		if raw := rawAt(row, path); raw != nil && json.Unmarshal(raw, &n) == nil && n > 0 {
-			return n
+		if json.Unmarshal(raw, &n) == nil {
+			if n > 0 {
+				return n
+			}
+			continue
+		}
+		var f float64
+		if json.Unmarshal(raw, &f) == nil && f > 0 && f == math.Trunc(f) && f <= math.MaxInt32 {
+			return int(f)
 		}
 	}
 	return 0
