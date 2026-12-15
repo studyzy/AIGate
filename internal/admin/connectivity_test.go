@@ -51,16 +51,20 @@ func allowPrivateUpstreamsForTest(t *testing.T) {
 	t.Cleanup(func() { provider.SetAllowPrivateUpstreams(false) })
 }
 
-// createProbeModel 经管理面创建用于探测的模型（自定义 URL），返回其 ID。
+// createProbeModel 经管理面创建用于探测的模型（自定义 URL + 引用凭据），返回其 ID。
+// 上游密钥只经 credential_id 取凭据首条 header 密钥，模型自身 api_key 已不参与探测。
 func createProbeModel(t *testing.T, srv *httptest.Server, adminToken, modelID, modelType, url string) uint {
 	t.Helper()
+	cred := createCredential(t, srv, adminToken, "probe-cred-"+modelID, []map[string]any{
+		headerSecret("Authorization", "sk-upstream-secret"),
+	}, nil)
 	status, body := doRequest(t, srv, http.MethodPost, "/admin/models", adminToken, map[string]any{
-		"provider":   "mock",
-		"model_id":   modelID,
-		"model_name": modelID,
-		"url":        url,
-		"api_key":    "sk-upstream-secret",
-		"model_type": modelType,
+		"provider":      "mock",
+		"model_id":      modelID,
+		"model_name":    modelID,
+		"url":           url,
+		"credential_id": cred.ID,
+		"model_type":    modelType,
 	})
 	assertStatus(t, status, http.StatusCreated, body)
 	return mustDecode[modelResp](t, body).ID
@@ -119,7 +123,7 @@ func TestModelConnectivity_ReachableUpstream(t *testing.T) {
 	if resp.ErrorKind != "" || resp.Message != "" {
 		t.Fatalf("success response should not carry error_kind/message: %+v", resp)
 	}
-	// 探测以最小对话请求（要求回 hello）打上游的 /chat/completions，并带模型的 api_key。
+	// 探测以最小对话请求（要求回 hello）打上游的 /chat/completions，并带凭据里的 header 密钥。
 	if gotPath != "/v1/chat/completions" {
 		t.Fatalf("upstream path = %q, want /v1/chat/completions", gotPath)
 	}
@@ -209,7 +213,7 @@ func TestModelConnectivity_ErrorKindMapping(t *testing.T) {
 			if !strings.Contains(resp.Message, "status") {
 				t.Fatalf("message should contain upstream status description, got %q", resp.Message)
 			}
-			// 模型带了 api_key，失败消息不该出现「本地未配置密钥」提示。
+			// 模型引用了凭据，失败消息不该出现「本地未配置密钥」提示。
 			if strings.Contains(resp.Message, "no upstream API key is configured") {
 				t.Fatalf("message = %q, want no missing-key hint when api_key is set", resp.Message)
 			}

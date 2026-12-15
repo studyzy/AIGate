@@ -22,8 +22,6 @@ import (
 	"time"
 
 	"gorm.io/gorm"
-
-	"aigate/internal/crypto"
 )
 
 // 绑定角色。
@@ -379,13 +377,12 @@ func (s *Store) ResolvePrimaryForKey(ctx context.Context, key *APIKey) (*Resolve
 // ResolveAIModelByID 按模型 ID 直接解析转发目标，不检查密钥绑定。
 //
 // 供 auto 路由调用站点级决策模型使用：决策模型属于网关配置，不要求绑定到每个用户密钥。
-// 只适用于不依赖用户自备密钥的模型（user_key_required 会返回 ErrBindingKeyMissing）。
 func (s *Store) ResolveAIModelByID(ctx context.Context, id uint) (*Resolved, error) {
 	m, err := s.GetAIModel(ctx, id)
 	if err != nil {
 		return nil, fmt.Errorf("get ai model %d: %w", id, err)
 	}
-	return s.resolvedFromAIModel(ctx, *m, "")
+	return s.resolvedFromAIModel(ctx, *m)
 }
 
 // ResolveModelForKey 解析请求命中的目标模型：
@@ -395,16 +392,14 @@ func (s *Store) ResolveAIModelByID(ctx context.Context, id uint) (*Resolved, err
 func (s *Store) ResolveModelForKey(ctx context.Context, key *APIKey, requested string) (*Resolved, error) {
 	type bindingRow struct {
 		AIModel
-		Role          string
-		SortOrder     int
-		BindingAPIKey string `gorm:"column:binding_api_key"`
+		Role      string
+		SortOrder int
 	}
 	var rows []bindingRow
 	err := s.db.WithContext(ctx).Model(&AIModel{}).
 		Joins("JOIN api_key_models ON api_key_models.ai_model_id = ai_models.id").
 		Where("api_key_models.api_key_id = ? AND ai_models.enabled = ?", key.ID, true).
-		Select("ai_models.*, api_key_models.role AS role, api_key_models.sort_order AS sort_order," +
-			" api_key_models.api_key AS binding_api_key").
+		Select("ai_models.*, api_key_models.role AS role, api_key_models.sort_order AS sort_order").
 		Order("api_key_models.sort_order ASC").
 		Scan(&rows).Error
 	if err != nil {
@@ -418,7 +413,7 @@ func (s *Store) ResolveModelForKey(ctx context.Context, key *APIKey, requested s
 		reqSlug := normalizeModelKey(req)
 		for _, r := range rows {
 			if strings.ToLower(r.ModelID) == reqLower || normalizeModelKey(r.ModelID) == reqSlug {
-				return s.resolvedFromAIModel(ctx, r.AIModel, r.BindingAPIKey)
+				return s.resolvedFromAIModel(ctx, r.AIModel)
 			}
 		}
 		// 第二轮：provider/model_id 前缀匹配（OpenRouter 风格），用于区分"不同来源的同名模型"。
@@ -431,7 +426,7 @@ func (s *Store) ResolveModelForKey(ctx context.Context, key *APIKey, requested s
 			for _, r := range rows {
 				if modelRefMatchesProvider(r.AIModel, prefix) &&
 					(strings.ToLower(r.ModelID) == restLower || normalizeModelKey(r.ModelID) == restSlug) {
-					return s.resolvedFromAIModel(ctx, r.AIModel, r.BindingAPIKey)
+					return s.resolvedFromAIModel(ctx, r.AIModel)
 				}
 			}
 		}
@@ -439,7 +434,7 @@ func (s *Store) ResolveModelForKey(ctx context.Context, key *APIKey, requested s
 	}
 	for _, r := range rows {
 		if r.Role == ModelRolePrimary {
-			return s.resolvedFromAIModel(ctx, r.AIModel, r.BindingAPIKey)
+			return s.resolvedFromAIModel(ctx, r.AIModel)
 		}
 	}
 	return nil, ErrNoResolvableModel
@@ -447,21 +442,20 @@ func (s *Store) ResolveModelForKey(ctx context.Context, key *APIKey, requested s
 
 // ResolveFallbacksForKey 返回该密钥的 fallback 候选（role=fallback，按 sort_order 升序）。
 //
-// 口径与 ListKeyCandidates 一致：只取已启用的模型；user_key_required 且绑定行缺密钥的模型
-// 直接跳过（不可解析，放进候选链只会让请求在网关内部报错）。单个候选解析失败不影响其余候选。
+// 口径与 ListKeyCandidates 一致：只取已启用的模型；引用凭据不可用的模型在解析时跳过
+// （不可解析，放进候选链只会让请求在网关内部报错）。单个候选解析失败不影响其余候选。
 //
 // 刻意**不含 primary**：调用方已解析出 primary，fallback 链只负责「primary 之外的顺序」。
 func (s *Store) ResolveFallbacksForKey(ctx context.Context, key *APIKey) ([]*Resolved, error) {
 	type bindingRow struct {
 		AIModel
-		BindingAPIKey string `gorm:"column:binding_api_key"`
 	}
 	var rows []bindingRow
 	err := s.db.WithContext(ctx).Model(&AIModel{}).
 		Joins("JOIN api_key_models ON api_key_models.ai_model_id = ai_models.id").
 		Where("api_key_models.api_key_id = ? AND ai_models.enabled = ?", key.ID, true).
 		Where("api_key_models.role = ?", ModelRoleFallback).
-		Select("ai_models.*, api_key_models.api_key AS binding_api_key").
+		Select("ai_models.*").
 		Order("api_key_models.sort_order ASC, ai_models.id ASC").
 		Scan(&rows).Error
 	if err != nil {
@@ -469,9 +463,9 @@ func (s *Store) ResolveFallbacksForKey(ctx context.Context, key *APIKey) ([]*Res
 	}
 	out := make([]*Resolved, 0, len(rows))
 	for _, r := range rows {
-		resolved, rerr := s.resolvedFromAIModel(ctx, r.AIModel, r.BindingAPIKey)
+		resolved, rerr := s.resolvedFromAIModel(ctx, r.AIModel)
 		if rerr != nil {
-			// 缺绑定密钥等不可解析情形：跳过该候选，而不是让整条 fallback 链失败。
+			// 凭据不可用等不可解析情形：跳过该候选，而不是让整条 fallback 链失败。
 			continue
 		}
 		out = append(out, resolved)
@@ -524,27 +518,11 @@ func modelRefMatchesProvider(m AIModel, prefix string) bool {
 }
 
 // resolvedFromAIModel 把命中的模型装配为转发目标，并实时解析上游鉴权密钥。
-//
-// 密钥来源严格由 AIModel.UserKeyRequired 决定（对齐上游平台 builtinResolvedWithKey 语义）：
-//   - true：只取绑定行密钥（实时解密）；绑定缺密钥 → ErrBindingKeyMissing（不回退共享密钥）；
-//   - false：只取模型共享密钥（凭据引用或 ai_models.api_key），绑定行密钥被忽略。
-func (s *Store) resolvedFromAIModel(ctx context.Context, m AIModel, bindingKey string) (*Resolved, error) {
-	var apiKey string
-	if m.UserKeyRequired {
-		if bindingKey == "" {
-			return nil, ErrBindingKeyMissing
-		}
-		plain, err := crypto.Open(bindingKey)
-		if err != nil {
-			return nil, fmt.Errorf("decrypt binding key of ai model %d: %w", m.ID, err)
-		}
-		apiKey = plain
-	} else {
-		plain, err := ResolveAPIKeyForModel(ctx, s, &m)
-		if err != nil {
-			return nil, err
-		}
-		apiKey = plain
+// 密钥只经 CredentialID 取凭据首条 header 密钥；绑定行密钥与模型自身 api_key 均不参与。
+func (s *Store) resolvedFromAIModel(ctx context.Context, m AIModel) (*Resolved, error) {
+	apiKey, err := ResolveAPIKeyForModel(ctx, s, &m)
+	if err != nil {
+		return nil, err
 	}
 	return &Resolved{
 		AIModelID:         m.ID,

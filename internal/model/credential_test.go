@@ -326,7 +326,7 @@ func mustModelWithCredential(
 	return key, m
 }
 
-// TestResolveModelForKey_CredentialChain 覆盖凭据实时解析、回退与解密失败。
+// TestResolveModelForKey_CredentialChain 覆盖凭据实时解析、凭据不可用直接报错与无回退。
 func TestResolveModelForKey_CredentialChain(t *testing.T) {
 	t.Run("credential-takes-precedence", func(t *testing.T) {
 		store := newTestStore(t)
@@ -367,7 +367,7 @@ func TestResolveModelForKey_CredentialChain(t *testing.T) {
 		}
 	})
 
-	t.Run("fallback-without-credential", func(t *testing.T) {
+	t.Run("no-credential-reference-resolves-with-empty-key", func(t *testing.T) {
 		store := newTestStore(t)
 		ctx := testCtx()
 		key, _ := mustModelWithCredential(t, store, "m-plain", 0)
@@ -376,12 +376,12 @@ func TestResolveModelForKey_CredentialChain(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ResolveModelForKey: %v", err)
 		}
-		if got.APIKey != "upstream-secret" {
-			t.Fatalf("APIKey = %q, want model's own api_key", got.APIKey)
+		if got.APIKey != "" {
+			t.Fatalf("APIKey = %q, want empty (model api_key must not be read)", got.APIKey)
 		}
 	})
 
-	t.Run("fallback-disabled-credential", func(t *testing.T) {
+	t.Run("disabled-credential-errors", func(t *testing.T) {
 		store := newTestStore(t)
 		ctx := testCtx()
 		cred := mustCreateCredential(t, store, "cred", "sk-disabled")
@@ -390,16 +390,12 @@ func TestResolveModelForKey_CredentialChain(t *testing.T) {
 			t.Fatalf("disable credential: %v", err)
 		}
 
-		got, err := store.ResolveModelForKey(ctx, key, "")
-		if err != nil {
-			t.Fatalf("ResolveModelForKey: %v", err)
-		}
-		if got.APIKey != "upstream-secret" {
-			t.Fatalf("APIKey = %q, want fallback to model api_key", got.APIKey)
+		if got, err := store.ResolveModelForKey(ctx, key, ""); err == nil {
+			t.Fatalf("disabled credential: want error and no model key fallback, got %+v", got)
 		}
 	})
 
-	t.Run("fallback-missing-credential", func(t *testing.T) {
+	t.Run("missing-credential-errors", func(t *testing.T) {
 		store := newTestStore(t)
 		ctx := testCtx()
 		key, m := mustModelWithCredential(t, store, "m-missing", 0)
@@ -407,16 +403,12 @@ func TestResolveModelForKey_CredentialChain(t *testing.T) {
 			t.Fatalf("set credential_id: %v", err)
 		}
 
-		got, err := store.ResolveModelForKey(ctx, key, "")
-		if err != nil {
-			t.Fatalf("ResolveModelForKey: %v", err)
-		}
-		if got.APIKey != "upstream-secret" {
-			t.Fatalf("APIKey = %q, want fallback when credential missing", got.APIKey)
+		if got, err := store.ResolveModelForKey(ctx, key, ""); err == nil {
+			t.Fatalf("missing credential: want error and no model key fallback, got %+v", got)
 		}
 	})
 
-	t.Run("fallback-credential-without-header-secret", func(t *testing.T) {
+	t.Run("no-header-secret-errors", func(t *testing.T) {
 		store := newTestStore(t)
 		ctx := testCtx()
 		cred := &model.Credential{Name: "no-header"}
@@ -428,12 +420,8 @@ func TestResolveModelForKey_CredentialChain(t *testing.T) {
 		}
 		key, _ := mustModelWithCredential(t, store, "m-noheader", cred.ID)
 
-		got, err := store.ResolveModelForKey(ctx, key, "")
-		if err != nil {
-			t.Fatalf("ResolveModelForKey: %v", err)
-		}
-		if got.APIKey != "upstream-secret" {
-			t.Fatalf("APIKey = %q, want fallback when no header secret", got.APIKey)
+		if got, err := store.ResolveModelForKey(ctx, key, ""); err == nil {
+			t.Fatalf("no header secret: want error and no model key fallback, got %+v", got)
 		}
 	})
 
@@ -457,7 +445,7 @@ func TestResolveModelForKey_CredentialChain(t *testing.T) {
 		}
 	})
 
-	t.Run("model-api-key-decrypt-failure-errors", func(t *testing.T) {
+	t.Run("model-api-key-not-read-after-key-change", func(t *testing.T) {
 		store := newTestStore(t)
 		ctx := testCtx()
 		withMasterKey(t, testMasterKey)
@@ -466,8 +454,12 @@ func TestResolveModelForKey_CredentialChain(t *testing.T) {
 		if err := crypto.Configure(otherMasterKey); err != nil {
 			t.Fatalf("configure other key: %v", err)
 		}
-		if got, err := store.ResolveModelForKey(ctx, key, ""); err == nil {
-			t.Fatalf("model secret decrypt failure: want error, got success: %+v", got)
+		got, err := store.ResolveModelForKey(ctx, key, "")
+		if err != nil {
+			t.Fatalf("ResolveModelForKey: %v", err)
+		}
+		if got.APIKey != "" {
+			t.Fatalf("APIKey = %q, want empty (model api_key must not be read)", got.APIKey)
 		}
 	})
 }
@@ -565,23 +557,110 @@ func TestCountModelCredentialRefs(t *testing.T) {
 	}
 }
 
-// TestReencryptSecrets_MigratesAndIsIdempotent 覆盖一次性重加密迁移：明文行加密、空行跳过、重跑幂等。
-func TestReencryptSecrets_MigratesAndIsIdempotent(t *testing.T) {
+// TestResolveAPIKeyForModelNoFallback 覆盖「凭据不可用直接报错、不再读模型自带 key」：
+// 每个用例的模型都带一份明文 api_key，旧实现会回退到它，新实现不得返回该值。
+func TestResolveAPIKeyForModelNoFallback(t *testing.T) {
+	t.Run("enabled-credential-wins", func(t *testing.T) {
+		store := newTestStore(t)
+		ctx := testCtx()
+		cred := mustCreateCredential(t, store, "cred", "sk-from-credential")
+		_, m := mustModelWithCredential(t, store, "m-enabled", cred.ID)
+
+		got, err := model.ResolveAPIKeyForModel(ctx, store, m)
+		if err != nil {
+			t.Fatalf("ResolveAPIKeyForModel: %v", err)
+		}
+		if got != "sk-from-credential" {
+			t.Fatalf("resolved key = %q, want credential secret", got)
+		}
+	})
+
+	t.Run("disabled-credential-errors", func(t *testing.T) {
+		store := newTestStore(t)
+		ctx := testCtx()
+		cred := mustCreateCredential(t, store, "cred", "sk-disabled")
+		_, m := mustModelWithCredential(t, store, "m-disabled", cred.ID)
+		if _, err := store.UpdateCredential(ctx, cred.ID, map[string]any{"enabled": false}); err != nil {
+			t.Fatalf("disable credential: %v", err)
+		}
+
+		if got, err := model.ResolveAPIKeyForModel(ctx, store, m); err == nil || got == "upstream-secret" {
+			t.Fatalf("disabled credential: got (%q, %v), want error and no model key fallback", got, err)
+		}
+	})
+
+	t.Run("missing-credential-errors", func(t *testing.T) {
+		store := newTestStore(t)
+		ctx := testCtx()
+		_, m := mustModelWithCredential(t, store, "m-missing", 0)
+		m.CredentialID = 999999
+		if _, err := store.UpdateAIModel(ctx, m.ID, map[string]any{"credential_id": m.CredentialID}); err != nil {
+			t.Fatalf("set credential_id: %v", err)
+		}
+
+		if got, err := model.ResolveAPIKeyForModel(ctx, store, m); err == nil || got == "upstream-secret" {
+			t.Fatalf("missing credential: got (%q, %v), want error and no model key fallback", got, err)
+		}
+	})
+
+	t.Run("no-header-secret-errors", func(t *testing.T) {
+		store := newTestStore(t)
+		ctx := testCtx()
+		cred := &model.Credential{Name: "no-header"}
+		if err := cred.SetSecrets([]model.SecretItem{{Key: "q", Value: "v", Location: "query"}}); err != nil {
+			t.Fatalf("SetSecrets: %v", err)
+		}
+		if err := store.CreateCredential(ctx, cred); err != nil {
+			t.Fatalf("CreateCredential: %v", err)
+		}
+		_, m := mustModelWithCredential(t, store, "m-noheader", cred.ID)
+
+		if got, err := model.ResolveAPIKeyForModel(ctx, store, m); err == nil || got == "upstream-secret" {
+			t.Fatalf("no header secret: got (%q, %v), want error and no model key fallback", got, err)
+		}
+	})
+
+	t.Run("decrypt-failure-errors", func(t *testing.T) {
+		store := newTestStore(t)
+		ctx := testCtx()
+		withMasterKey(t, testMasterKey)
+		cred := mustCreateCredential(t, store, "cred-enc", "sk-encrypted")
+		_, m := mustModelWithCredential(t, store, "m-enc", cred.ID)
+		if err := crypto.Configure(otherMasterKey); err != nil {
+			t.Fatalf("configure other master key: %v", err)
+		}
+
+		if got, err := model.ResolveAPIKeyForModel(ctx, store, m); err == nil || got == "upstream-secret" {
+			t.Fatalf("undecryptable credential: got (%q, %v), want error and no model key fallback", got, err)
+		}
+	})
+
+	t.Run("no-credential-reference-never-reads-model-key", func(t *testing.T) {
+		store := newTestStore(t)
+		ctx := testCtx()
+		_, m := mustModelWithCredential(t, store, "m-plain", 0)
+
+		got, err := model.ResolveAPIKeyForModel(ctx, store, m)
+		if err != nil {
+			t.Fatalf("a model without credential reference is not a credential failure: %v", err)
+		}
+		if got != "" {
+			t.Fatalf("resolved key = %q, want empty (model api_key must not be read)", got)
+		}
+	})
+}
+
+// TestReencryptKeepsCredentialAndWebhookSecrets 覆盖迁移只扫 credentials.secrets_json 与
+// webhooks.secret 两个目标：模型自身 api_key 与绑定行 api_key 的明文不再被扫描，重跑幂等。
+func TestReencryptKeepsCredentialAndWebhookSecrets(t *testing.T) {
 	store, dsn := newTestStoreAt(t)
 	ctx := testCtx()
 
-	// 未配置主密钥时写入的明文行（模型与凭据各含一条空值行）。
+	// 未配置主密钥时写入的明文行：模型/绑定/凭据/webhook 各一条，另有一条空凭据。
 	plainModel := mustCreateAIModel(t, store, "plain-model")
-	emptyModel := &model.AIModel{
-		ModelID:   "empty-key",
-		URL:       "https://upstream.test/v1",
-		ModelType: model.ModelTypeOpenAI,
-		QuotaDay:  -1,
-		Enabled:   true,
-	}
-	if err := store.CreateAIModel(ctx, emptyModel); err != nil {
-		t.Fatalf("CreateAIModel(empty): %v", err)
-	}
+	owner := mustCreateUser(t, store, "reencrypt-owner")
+	key, _ := mustCreateAPIKey(t, store, owner.ID,
+		bindingWithKey(plainModel.ID, model.ModelRolePrimary, 0, "sk-binding-plain"))
 	plainCred := mustCreateCredential(t, store, "plain-cred", "sk-plain-credential")
 	emptyCred := &model.Credential{Name: "empty-cred"}
 	if err := emptyCred.SetSecrets(nil); err != nil {
@@ -589,6 +668,13 @@ func TestReencryptSecrets_MigratesAndIsIdempotent(t *testing.T) {
 	}
 	if err := store.CreateCredential(ctx, emptyCred); err != nil {
 		t.Fatalf("CreateCredential(empty): %v", err)
+	}
+	hook := &model.Webhook{
+		Name: "legacy", URL: "https://example.com/hook", Secret: "legacy-webhook-secret",
+		EventTypes: "[]", Enabled: true,
+	}
+	if err := store.CreateWebhook(ctx, hook); err != nil {
+		t.Fatalf("CreateWebhook: %v", err)
 	}
 
 	// 未配置主密钥时拒绝执行。
@@ -601,8 +687,8 @@ func TestReencryptSecrets_MigratesAndIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReencryptSecrets: %v", err)
 	}
-	if migrated != 2 || skipped != 2 || failed != 0 {
-		t.Fatalf("first run stats = (migrated=%d skipped=%d failed=%d), want (2,2,0)", migrated, skipped, failed)
+	if migrated != 2 || skipped != 1 || failed != 0 {
+		t.Fatalf("first run stats = (migrated=%d skipped=%d failed=%d), want (2,1,0)", migrated, skipped, failed)
 	}
 
 	db := openReadDB(t, dsn)
@@ -610,9 +696,18 @@ func TestReencryptSecrets_MigratesAndIsIdempotent(t *testing.T) {
 	if err := db.First(&rawModel, plainModel.ID).Error; err != nil {
 		t.Fatalf("read raw model row: %v", err)
 	}
-	if !strings.HasPrefix(rawModel.APIKey, crypto.CiphertextPrefix) {
-		t.Fatalf("api_key not encrypted after migration: %q", rawModel.APIKey)
+	if rawModel.APIKey != "upstream-secret" {
+		t.Fatalf("model api_key should not be scanned for migration: %q", rawModel.APIKey)
 	}
+	var storedBindingKey string
+	if err := db.Model(&model.APIKeyModel{}).Where("api_key_id = ?", key.ID).
+		Pluck("api_key", &storedBindingKey).Error; err != nil {
+		t.Fatalf("read raw binding row: %v", err)
+	}
+	if storedBindingKey != "sk-binding-plain" {
+		t.Fatalf("binding api_key should not be scanned for migration: %q", storedBindingKey)
+	}
+
 	var rawCred model.Credential
 	if err := db.First(&rawCred, plainCred.ID).Error; err != nil {
 		t.Fatalf("read raw credential row: %v", err)
@@ -620,21 +715,28 @@ func TestReencryptSecrets_MigratesAndIsIdempotent(t *testing.T) {
 	if !strings.HasPrefix(rawCred.SecretsJSON, crypto.CiphertextPrefix) {
 		t.Fatalf("secrets_json not encrypted after migration: %q", rawCred.SecretsJSON)
 	}
+	var rawHook model.Webhook
+	if err := db.First(&rawHook, hook.ID).Error; err != nil {
+		t.Fatalf("read raw webhook row: %v", err)
+	}
+	if !strings.HasPrefix(rawHook.Secret, crypto.CiphertextPrefix) {
+		t.Fatalf("webhooks.secret not encrypted after migration: %q", rawHook.Secret)
+	}
 
 	// 迁移后读侧仍拿到明文。
-	gotModel, err := store.GetAIModel(ctx, plainModel.ID)
-	if err != nil {
-		t.Fatalf("GetAIModel after migrate: %v", err)
-	}
-	if gotModel.APIKey != "upstream-secret" {
-		t.Fatalf("APIKey after migration = %q, want plaintext", gotModel.APIKey)
-	}
 	gotCred, err := store.GetCredentialByID(ctx, plainCred.ID)
 	if err != nil {
 		t.Fatalf("GetCredentialByID after migrate: %v", err)
 	}
 	if v, err := gotCred.FirstHeaderSecretValue(); err != nil || v != "sk-plain-credential" {
 		t.Fatalf("credential value after migration = (%q, %v)", v, err)
+	}
+	gotHook, err := store.GetWebhook(ctx, hook.ID)
+	if err != nil {
+		t.Fatalf("GetWebhook after migrate: %v", err)
+	}
+	if gotHook.Secret != "legacy-webhook-secret" {
+		t.Fatalf("webhook secret after migration = %q, want plaintext", gotHook.Secret)
 	}
 
 	// 重跑：全部跳过，且不产生二次加密。
@@ -643,8 +745,8 @@ func TestReencryptSecrets_MigratesAndIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReencryptSecrets(second): %v", err)
 	}
-	if migrated != 0 || skipped != 4 || failed != 0 {
-		t.Fatalf("second run stats = (migrated=%d skipped=%d failed=%d), want (0,4,0)", migrated, skipped, failed)
+	if migrated != 0 || skipped != 3 || failed != 0 {
+		t.Fatalf("second run stats = (migrated=%d skipped=%d failed=%d), want (0,3,0)", migrated, skipped, failed)
 	}
 	if err := db.First(&rawCred, plainCred.ID).Error; err != nil {
 		t.Fatalf("re-read credential row: %v", err)

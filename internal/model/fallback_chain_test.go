@@ -73,21 +73,27 @@ func TestResolveFallbacksForKey_SkipsDisabled(t *testing.T) {
 	}
 }
 
-// TestResolveFallbacksForKey_SkipsUnresolvableUserKey 断言 user_key_required 且绑定行缺密钥的模型
-// 被跳过，而不是让整条链失败（放进链里只会让请求在网关内部报错）。
-func TestResolveFallbacksForKey_SkipsUnresolvableUserKey(t *testing.T) {
+// TestResolveFallbacksForKey_SkipsDisabledCredential 断言引用凭据不可用的模型被跳过，
+// 而不是让整条链失败（放进链里只会让请求在网关内部报错）。
+func TestResolveFallbacksForKey_SkipsDisabledCredential(t *testing.T) {
 	store := newTestStore(t)
 	owner := mustCreateUser(t, store, "owner")
 	primary := mustCreateAIModel(t, store, "primary-model")
-	needsKey := mustCreateAIModel(t, store, "needs-key-model")
-	if _, err := store.UpdateAIModel(testCtx(), needsKey.ID, map[string]any{"user_key_required": true}); err != nil {
-		t.Fatalf("set user_key_required: %v", err)
+	badCred := mustCreateCredential(t, store, "disabled-cred", "sk-disabled")
+	badCredModel := mustCreateAIModel(t, store, "disabled-cred-model")
+	if _, err := store.UpdateAIModel(testCtx(), badCredModel.ID, map[string]any{
+		"credential_id": badCred.ID,
+	}); err != nil {
+		t.Fatalf("set credential_id: %v", err)
+	}
+	if _, err := store.UpdateCredential(testCtx(), badCred.ID, map[string]any{"enabled": false}); err != nil {
+		t.Fatalf("disable credential: %v", err)
 	}
 	usable := mustCreateAIModel(t, store, "usable-model")
 
 	key, _ := mustCreateAPIKey(t, store, owner.ID,
 		binding(primary.ID, model.ModelRolePrimary, 0),
-		binding(needsKey.ID, model.ModelRoleFallback, 1), // 没有绑定级密钥 → 不可解析
+		binding(badCredModel.ID, model.ModelRoleFallback, 1), // 凭据禁用 → 不可解析
 		binding(usable.ID, model.ModelRoleFallback, 2),
 	)
 

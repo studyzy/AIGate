@@ -170,12 +170,15 @@ func TestUserKeyModel_API(t *testing.T) {
 	})
 	assertStatus(t, status, http.StatusBadRequest, body)
 
-	// 连通性探测明确拒绝。
+	// BYOK 退役后连通性探测不再按 user_key_required 专门拒绝：未引用凭据的模型照常探测，
+	// 上游不可达时以 200 + ok=false 返回探测结果。
 	status, body = doRequest(t, srv, http.MethodPost, "/admin/models/"+itoa(m.ID)+"/connectivity", admin, nil)
-	assertStatus(t, status, http.StatusBadRequest, body)
-	if !strings.Contains(strings.ToLower(string(body)), "user_key_required") &&
-		!strings.Contains(strings.ToLower(string(body)), "shared key") {
-		t.Fatalf("connectivity error should explain the BYOK limitation, got %s", body)
+	assertStatus(t, status, http.StatusOK, body)
+	if strings.Contains(strings.ToLower(string(body)), "user_key_required") {
+		t.Fatalf("connectivity response should not mention the retired BYOK mode, got %s", body)
+	}
+	if got := mustDecode[connectivityResp](t, body); got.OK {
+		t.Fatalf("upstream is unreachable, want ok=false, got %+v", got)
 	}
 
 	_ = store

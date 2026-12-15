@@ -95,7 +95,8 @@ func TestListAndCountAPIKeysByOwner(t *testing.T) {
 	}
 }
 
-// TestResolveAPIKeyForModel_Branches 覆盖解析的四条分支：// 凭据优先 / 无凭据回退模型 api_key / 禁用凭据回退 / 解密失败报错。
+// TestResolveAPIKeyForModel_Branches 覆盖解析的四条分支：凭据优先 / 未引用凭据返回空串 /
+// 禁用凭据报错 / 凭据解密失败报错。模型自身 api_key 不再是任何分支的密钥来源。
 func TestResolveAPIKeyForModel_Branches(t *testing.T) {
 	t.Run("credential-takes-precedence", func(t *testing.T) {
 		store := newTestStore(t)
@@ -112,7 +113,7 @@ func TestResolveAPIKeyForModel_Branches(t *testing.T) {
 		}
 	})
 
-	t.Run("fallback-to-model-api-key", func(t *testing.T) {
+	t.Run("no-credential-reference-returns-empty", func(t *testing.T) {
 		store := newTestStore(t)
 		ctx := testCtx()
 		_, m := mustModelWithCredential(t, store, "m-plain", 0)
@@ -121,12 +122,12 @@ func TestResolveAPIKeyForModel_Branches(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ResolveAPIKeyForModel: %v", err)
 		}
-		if got != "upstream-secret" {
-			t.Fatalf("resolved key = %q, want model's own api_key", got)
+		if got != "" {
+			t.Fatalf("resolved key = %q, want empty (model api_key must be ignored)", got)
 		}
 	})
 
-	t.Run("fallback-disabled-credential", func(t *testing.T) {
+	t.Run("disabled-credential-errors", func(t *testing.T) {
 		store := newTestStore(t)
 		ctx := testCtx()
 		cred := mustCreateCredential(t, store, "cred", "sk-disabled")
@@ -135,12 +136,8 @@ func TestResolveAPIKeyForModel_Branches(t *testing.T) {
 			t.Fatalf("disable credential: %v", err)
 		}
 
-		got, err := model.ResolveAPIKeyForModel(ctx, store, m)
-		if err != nil {
-			t.Fatalf("ResolveAPIKeyForModel: %v", err)
-		}
-		if got != "upstream-secret" {
-			t.Fatalf("resolved key = %q, want fallback to model api_key when credential disabled", got)
+		if got, err := model.ResolveAPIKeyForModel(ctx, store, m); err == nil || got != "" {
+			t.Fatalf("disabled credential: got (%q, %v), want error and no model key fallback", got, err)
 		}
 	})
 
@@ -152,15 +149,15 @@ func TestResolveAPIKeyForModel_Branches(t *testing.T) {
 		_, withCred := mustModelWithCredential(t, store, "m-bad-cred", cred.ID)
 		_, plainModel := mustModelWithCredential(t, store, "m-bad-key", 0)
 
-		// 更换主密钥：凭据与模型 api_key 的密文均不可解，必须显式报错而不是回退。
+		// 更换主密钥：凭据密文不可解必须显式报错；未引用凭据的模型不再读模型 api_key。
 		if err := crypto.Configure(otherMasterKey); err != nil {
 			t.Fatalf("configure other master key: %v", err)
 		}
 		if got, err := model.ResolveAPIKeyForModel(ctx, store, withCred); err == nil {
 			t.Fatalf("credential decrypt failure: want error, got success: %q", got)
 		}
-		if got, err := model.ResolveAPIKeyForModel(ctx, store, plainModel); err == nil {
-			t.Fatalf("model api_key decrypt failure: want error, got success: %q", got)
+		if got, err := model.ResolveAPIKeyForModel(ctx, store, plainModel); err != nil || got != "" {
+			t.Fatalf("model without credential = (%q, %v), want empty and no model api_key read", got, err)
 		}
 	})
 }

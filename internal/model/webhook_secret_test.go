@@ -13,7 +13,7 @@
 
 package model_test
 
-// 黑盒单测：webhook secret 的落库加密与迁移（与 ai_models.api_key / credentials.secrets_json 同口径）。
+// 黑盒单测：webhook secret 的落库加密与迁移（与 credentials.secrets_json 同口径）。
 
 import (
 	"strings"

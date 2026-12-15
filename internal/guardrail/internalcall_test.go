@@ -42,7 +42,8 @@ func newInternalCallStore(t *testing.T) *model.Store {
 	return store
 }
 
-// insertInternalCallModel 入库一条模型，返回自增 ID。
+// insertInternalCallModel 入库一条模型（同时按明文 api_key 入库一条凭据），返回自增 ID。
+// 上游密钥只经 credential_id 实时取凭据首条 header 密钥，模型自身 api_key 已不参与解析。
 func insertInternalCallModel(t *testing.T, store *model.Store, mut func(*model.AIModel)) uint {
 	t.Helper()
 	m := &model.AIModel{
@@ -58,6 +59,16 @@ func insertInternalCallModel(t *testing.T, store *model.Store, mut func(*model.A
 	if mut != nil {
 		mut(m)
 	}
+	cred := &model.Credential{Name: "cred-" + m.ModelID, Enabled: true}
+	if err := cred.SetSecrets([]model.SecretItem{
+		{Key: "Authorization", Value: m.APIKey, Location: model.SecretLocationHeader},
+	}); err != nil {
+		t.Fatalf("set credential secrets: %v", err)
+	}
+	if err := store.CreateCredential(context.Background(), cred); err != nil {
+		t.Fatalf("create credential: %v", err)
+	}
+	m.CredentialID = cred.ID
 	// AIModel.Enabled 带 gorm default:true，Create 时 false 会被默认值替换；
 	// 停用模型只能建好后再更新（与数据面管理模型的方式一致）。
 	wantDisabled := !m.Enabled

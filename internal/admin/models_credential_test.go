@@ -172,8 +172,8 @@ func TestUpdateModel_CredentialRef(t *testing.T) {
 	}
 }
 
-// TestModelCredential_ResolveLiveAndFallback 覆盖凭据优先、实时生效与禁用回退。
-func TestModelCredential_ResolveLiveAndFallback(t *testing.T) {
+// TestModelCredential_ResolveLiveAndNoFallback 覆盖凭据优先、实时生效与禁用凭据直接报错。
+func TestModelCredential_ResolveLiveAndNoFallback(t *testing.T) {
 	srv, store, _, adminToken := credServer(t)
 	ownerID := seedOwner(t, store)
 	cred := createCredential(t, srv, adminToken, "cred", []map[string]any{
@@ -198,7 +198,7 @@ func TestModelCredential_ResolveLiveAndFallback(t *testing.T) {
 		t.Fatalf("resolved key = %q, want updated credential value", got.APIKey)
 	}
 
-	// 禁用凭据 → 回退模型自身 api_key。
+	// 禁用凭据 → 解析报错，不回退模型自身 api_key。
 	status, raw = doRequest(
 		t,
 		srv,
@@ -208,8 +208,12 @@ func TestModelCredential_ResolveLiveAndFallback(t *testing.T) {
 		map[string]any{"enabled": false},
 	)
 	assertStatus(t, status, http.StatusOK, raw)
-	if got := resolveModelKey(t, store, key.ID); got.APIKey != upstreamPlainKey {
-		t.Fatalf("resolved key = %q, want fallback to model api_key", got.APIKey)
+	entity, err := store.GetAPIKeyByID(context.Background(), key.ID)
+	if err != nil {
+		t.Fatalf("GetAPIKeyByID: %v", err)
+	}
+	if got, err := store.ResolveModelForKey(context.Background(), entity, ""); err == nil {
+		t.Fatalf("disabled credential: want error and no model api_key fallback, got %+v", got)
 	}
 
 	// 重新启用 → 回到凭据值。

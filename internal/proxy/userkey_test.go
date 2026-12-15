@@ -35,9 +35,9 @@ func mustCreateUserKeyModel(t *testing.T, store *model.Store, m *model.AIModel) 
 	return mustCreateAIModel(t, store, m)
 }
 
-// TestUserKey_ForwardingUsesBindingKey：自备模型转发使用绑定密钥（按绑定隔离），
-// 而不是任何模型级共享密钥。
-func TestUserKey_ForwardingUsesBindingKey(t *testing.T) {
+// TestUserKey_ForwardingIgnoresBindingKey：BYOK 退役后绑定级密钥不再参与转发，
+// 未引用凭据的模型不带鉴权头，也不回退模型自身 api_key。
+func TestUserKey_ForwardingIgnoresBindingKey(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
 	m := mustCreateUserKeyModel(t, e.store, newAIModel("byok-a", e.upstream.URL))
 	_, token := mustCreateKey(
@@ -51,27 +51,29 @@ func TestUserKey_ForwardingUsesBindingKey(t *testing.T) {
 	resp := e.postChat(t, token, reqWithModel("byok-a"), nil)
 	assertStatus(t, resp, http.StatusOK)
 
-	if got := e.rec.Header("Authorization"); got != "Bearer sk-user-owned" {
-		t.Fatalf("upstream Authorization = %q, want the binding key", got)
+	// provider 空密钥时仍写 "Bearer" 前缀但不带值：绑定密钥确实未被读取。
+	if got := e.rec.Header("Authorization"); got != "Bearer" {
+		t.Fatalf("upstream Authorization = %q, want Bearer with empty key (binding key ignored)", got)
 	}
 	if e.rec.Calls() != 1 {
 		t.Fatalf("upstream calls = %d, want 1", e.rec.Calls())
 	}
 }
 
-// TestUserKey_MissingBindingKeyRejected：自备模型绑定缺密钥时数据面 400（不回退、不触达上游）。
-func TestUserKey_MissingBindingKeyRejected(t *testing.T) {
+// TestUserKey_MissingBindingKeyStillForwards：BYOK 退役后缺绑定密钥不再导致 400，
+// 请求照常转发（无鉴权头）。
+func TestUserKey_MissingBindingKeyStillForwards(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
 	m := mustCreateUserKeyModel(t, e.store, newAIModel("byok-missing", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postChat(t, token, reqWithModel("byok-missing"), nil)
-	assertStatus(t, resp, http.StatusBadRequest)
-	if body := readBody(t, resp); !strings.Contains(body, "user-provided key") {
-		t.Fatalf("body = %q, want a user-provided-key error", body)
+	assertStatus(t, resp, http.StatusOK)
+	if got := e.rec.Header("Authorization"); got != "Bearer" {
+		t.Fatalf("upstream Authorization = %q, want Bearer with empty key", got)
 	}
-	if e.rec.Calls() != 0 {
-		t.Fatalf("upstream calls = %d, want 0 (request must be rejected before forwarding)", e.rec.Calls())
+	if e.rec.Calls() != 1 {
+		t.Fatalf("upstream calls = %d, want 1", e.rec.Calls())
 	}
 }
 

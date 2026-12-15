@@ -761,7 +761,8 @@ func newIntegrationStore(t *testing.T) *model.Store {
 	return store
 }
 
-// seedDecisionModel 入库一条启用、非 user_key_required 的决策协议模型。
+// seedDecisionModel 入库一条启用、非 user_key_required 的决策协议模型，
+// 并按明文 api_key 同时入库一条凭据（上游密钥只经 credential_id 取首条 header 密钥）。
 func seedDecisionModel(t *testing.T, store *model.Store, url string) uint {
 	t.Helper()
 	m := &model.AIModel{
@@ -776,6 +777,16 @@ func seedDecisionModel(t *testing.T, store *model.Store, url string) uint {
 		QuotaDay:          -1,
 		Enabled:           true,
 	}
+	cred := &model.Credential{Name: "decider-cred", Enabled: true}
+	if err := cred.SetSecrets([]model.SecretItem{
+		{Key: "Authorization", Value: m.APIKey, Location: model.SecretLocationHeader},
+	}); err != nil {
+		t.Fatalf("set credential secrets: %v", err)
+	}
+	if err := store.CreateCredential(context.Background(), cred); err != nil {
+		t.Fatalf("create credential: %v", err)
+	}
+	m.CredentialID = cred.ID
 	if err := store.CreateAIModel(context.Background(), m); err != nil {
 		t.Fatalf("create decision model: %v", err)
 	}

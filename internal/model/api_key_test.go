@@ -339,8 +339,12 @@ func TestResolveModelForKey(t *testing.T) {
 		if got.AIModelID != m.ID || got.ModelID != "MyModel-X" || got.ModelType != model.ModelTypeOpenAI {
 			t.Fatalf("resolved = %+v, want model %+v", got, m)
 		}
-		if got.URL != m.URL || got.APIKey != m.APIKey || got.QuotaDay != m.QuotaDay {
+		if got.URL != m.URL || got.QuotaDay != m.QuotaDay {
 			t.Fatalf("resolved = %+v, want upstream fields of %+v", got, m)
+		}
+		// 模型未引用凭据：解析不读模型自身 api_key，上游密钥为空串。
+		if got.APIKey != "" {
+			t.Fatalf("resolved APIKey = %q, want empty (model api_key must not be read)", got.APIKey)
 		}
 		if got.CustomHTTPHeaders["X-Test"] != "1" {
 			t.Fatalf("resolved headers = %#v, want X-Test=1", got.CustomHTTPHeaders)

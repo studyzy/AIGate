@@ -143,6 +143,16 @@ func newJudgeFixture(t *testing.T) *judgeFixture {
 		BillingMode: model.BillingModePerToken,
 		Enabled:     true,
 	}
+	cred := &model.Credential{Name: "judge-cred", Enabled: true}
+	if err := cred.SetSecrets([]model.SecretItem{
+		{Key: "Authorization", Value: m.APIKey, Location: model.SecretLocationHeader},
+	}); err != nil {
+		t.Fatalf("set credential secrets: %v", err)
+	}
+	if err := store.CreateCredential(context.Background(), cred); err != nil {
+		t.Fatalf("create credential: %v", err)
+	}
+	m.CredentialID = cred.ID
 	if err := store.CreateAIModel(context.Background(), m); err != nil {
 		t.Fatalf("create judge model: %v", err)
 	}

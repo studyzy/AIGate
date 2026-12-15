@@ -17,7 +17,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"strings"
 	"time"
 
@@ -120,49 +119,29 @@ func (c *Credential) FirstHeaderSecretValue() (string, error) {
 	return "", nil
 }
 
-// ResolveAPIKeyForModel 按数据面语义解析模型实际使用的上游密钥（每次调用实时解析，不使用凭据快照）：
-//   - CredentialID>0 且凭据存在/启用且含 header 密钥 → 用凭据（实时解密）；
-//   - 否则（未引用 / 凭据不存在 / 已禁用 / 无 header 密钥）回退模型自身 api_key（必要时解密）；
-//   - 凭据或模型 api_key 解密失败 → 返回错误（由调用方失败请求并输出日志，不静默回退）。
-//
-// m.APIKey 既可为落库原样（密文或明文），也可为已解密明文：crypto.Open 对非密文直接放行。
+// ResolveAPIKeyForModel 按数据面语义实时解析模型使用的上游密钥（不使用凭据快照）：
+// 只经 CredentialID 取凭据首条 header 密钥；凭据禁用/不存在/无 header 密钥/解密失败
+// 一律直接报错，不再读模型自身 api_key，也不回退任何共享密钥。
+// 未引用凭据（CredentialID=0）返回空串：本地上游可以不需要鉴权。
 func ResolveAPIKeyForModel(ctx context.Context, store *Store, m *AIModel) (string, error) {
-	if m.UserKeyRequired {
-		// 自备 Key 模型没有共享密钥路径（转发密钥只来自绑定行）；
-		// 该调用方语义错误由调用方处理（如连通性探测返回明确 400）。
-		return "", ErrBindingKeyMissing
+	if m.CredentialID == 0 {
+		return "", nil
 	}
-	if m.CredentialID > 0 {
-		cred, err := store.GetCredentialByID(ctx, m.CredentialID)
-		switch {
-		case err == nil && cred.Enabled:
-			secret, err := cred.FirstHeaderSecretValue()
-			if err != nil {
-				slog.Error("resolve api key for model: credential decrypt failed",
-					"ai_model_id", m.ID, "credential_id", cred.ID, "error", err)
-				return "", fmt.Errorf("decrypt credential %d for ai model %d: %w", cred.ID, m.ID, err)
-			}
-			if secret != "" {
-				return secret, nil
-			}
-			slog.Warn("credential has no header secret, falling back to model api key",
-				"ai_model_id", m.ID, "credential_id", cred.ID)
-		case err == nil:
-			slog.Warn("credential disabled, falling back to model api key",
-				"ai_model_id", m.ID, "credential_id", cred.ID)
-		case IsNotFound(err):
-			slog.Warn("credential not found, falling back to model api key",
-				"ai_model_id", m.ID, "credential_id", m.CredentialID)
-		default:
-			return "", fmt.Errorf("load credential %d for ai model %d: %w", m.CredentialID, m.ID, err)
-		}
-	}
-	plain, err := crypto.Open(m.APIKey)
+	cred, err := store.GetCredentialByID(ctx, m.CredentialID)
 	if err != nil {
-		slog.Error("resolve api key for model: model api key decrypt failed", "ai_model_id", m.ID, "error", err)
-		return "", fmt.Errorf("decrypt api key of ai model %d: %w", m.ID, err)
+		return "", fmt.Errorf("load credential %d for ai model %d: %w", m.CredentialID, m.ID, err)
 	}
-	return plain, nil
+	if !cred.Enabled {
+		return "", fmt.Errorf("credential %d for ai model %d is disabled", cred.ID, m.ID)
+	}
+	secret, err := cred.FirstHeaderSecretValue()
+	if err != nil {
+		return "", fmt.Errorf("decrypt credential %d for ai model %d: %w", cred.ID, m.ID, err)
+	}
+	if secret == "" {
+		return "", fmt.Errorf("credential %d for ai model %d has no header secret", cred.ID, m.ID)
+	}
+	return secret, nil
 }
 
 // MaskSecret 掩码密钥值：长度 >4 时保留首尾各 2 字符、中间以 * 填充；长度 ≤4 时全部掩码。

@@ -39,13 +39,14 @@ func bindingWithKey(aiModelID uint, role string, sortOrder int, key string) mode
 	return b
 }
 
-// TestResolveModelForKey_UserKey_PerBindingIsolation 对齐上游平台 UT-22：
-// 两个密钥绑定同一自备模型，各自持不同绑定密钥，解析结果按绑定隔离、互不串用。
-func TestResolveModelForKey_UserKey_PerBindingIsolation(t *testing.T) {
+// TestResolveModelForKey_BindingKeysNeverUsed 覆盖 BYOK 退役：两个密钥对同一模型带不同绑定密钥时，
+// 解析只取模型引用凭据的首条 header 密钥，绑定行密钥一律不参与。
+func TestResolveModelForKey_BindingKeysNeverUsed(t *testing.T) {
 	store := newTestStore(t)
 	ctx := testCtx()
-	owner := mustCreateUser(t, store, "byok-owner")
-	m := mustCreateUserKeyModel(t, store, "gw-model")
+	owner := mustCreateUser(t, store, "cred-owner")
+	cred := mustCreateCredential(t, store, "cred", "sk-shared")
+	_, m := mustModelWithCredential(t, store, "gw-model", cred.ID)
 
 	keyA, _ := mustCreateAPIKey(t, store, owner.ID, bindingWithKey(m.ID, model.ModelRolePrimary, 0, "sk-user-a"))
 	keyB, _ := mustCreateAPIKey(t, store, owner.ID, bindingWithKey(m.ID, model.ModelRolePrimary, 0, "sk-user-b"))
@@ -58,21 +59,22 @@ func TestResolveModelForKey_UserKey_PerBindingIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve key B: %v", err)
 	}
-	if ra.APIKey != "sk-user-a" {
-		t.Errorf("key A resolved APIKey = %q, want sk-user-a", ra.APIKey)
+	if ra.APIKey != "sk-shared" {
+		t.Errorf("key A resolved APIKey = %q, want sk-shared", ra.APIKey)
 	}
-	if rb.APIKey != "sk-user-b" {
-		t.Errorf("key B resolved APIKey = %q, want sk-user-b", rb.APIKey)
+	if rb.APIKey != "sk-shared" {
+		t.Errorf("key B resolved APIKey = %q, want sk-shared", rb.APIKey)
 	}
 }
 
-// TestResolveModelForKey_SharedKeyModel_IgnoresBindingKey 对齐上游平台 UT-23：
-// 普通模型的绑定行意外携带密钥时，仍只使用模型共享密钥（防用户覆盖）。
+// TestResolveModelForKey_SharedKeyModel_IgnoresBindingKey 覆盖绑定行意外携带密钥时，
+// 仍只使用凭据密钥（既不取绑定密钥，也不取模型自身 api_key）。
 func TestResolveModelForKey_SharedKeyModel_IgnoresBindingKey(t *testing.T) {
 	store := newTestStore(t)
 	ctx := testCtx()
 	owner := mustCreateUser(t, store, "shared-owner")
-	m := mustCreateAIModel(t, store, "shared-model") // APIKey = upstream-secret
+	cred := mustCreateCredential(t, store, "shared-cred", "sk-credential")
+	_, m := mustModelWithCredential(t, store, "shared-model", cred.ID) // APIKey = upstream-secret
 
 	key, _ := mustCreateAPIKey(t, store, owner.ID, bindingWithKey(m.ID, model.ModelRolePrimary, 0, "sk-injected"))
 
@@ -80,14 +82,14 @@ func TestResolveModelForKey_SharedKeyModel_IgnoresBindingKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
-	if r.APIKey != "upstream-secret" {
-		t.Errorf("APIKey = %q, want the model shared key (binding key must be ignored)", r.APIKey)
+	if r.APIKey != "sk-credential" {
+		t.Errorf("APIKey = %q, want credential secret (binding key and model api_key must be ignored)", r.APIKey)
 	}
 }
 
-// TestResolveModelForKey_UserKey_MissingBindingKey 对齐上游平台 UT-24：
-// 自备模型绑定缺密钥时不可解析（不回退共享密钥），未指定模型与指定模型名两条路径都成立。
-func TestResolveModelForKey_UserKey_MissingBindingKey(t *testing.T) {
+// TestResolveModelForKey_UserKeyRequiredNoLongerBlocksResolution 覆盖 BYOK 退役后，
+// user_key_required 模型绑定缺密钥不再返回 ErrBindingKeyMissing，且解析不出任何上游密钥。
+func TestResolveModelForKey_UserKeyRequiredNoLongerBlocksResolution(t *testing.T) {
 	store := newTestStore(t)
 	ctx := testCtx()
 	owner := mustCreateUser(t, store, "missing-owner")
@@ -96,15 +98,21 @@ func TestResolveModelForKey_UserKey_MissingBindingKey(t *testing.T) {
 	// 绑定存在但未携带密钥。
 	key, _ := mustCreateAPIKey(t, store, owner.ID, binding(m.ID, model.ModelRolePrimary, 0))
 
-	if _, err := store.ResolveModelForKey(ctx, key, ""); err != model.ErrBindingKeyMissing {
-		t.Errorf("unnamed resolve err = %v, want model.ErrBindingKeyMissing", err)
+	unnamed, err := store.ResolveModelForKey(ctx, key, "")
+	if err != nil {
+		t.Errorf("unnamed resolve err = %v, want success", err)
+	} else if unnamed.APIKey != "" {
+		t.Errorf("unnamed resolve APIKey = %q, want empty", unnamed.APIKey)
 	}
-	if _, err := store.ResolveModelForKey(ctx, key, "gw-missing"); err != model.ErrBindingKeyMissing {
-		t.Errorf("named resolve err = %v, want model.ErrBindingKeyMissing", err)
+	named, err := store.ResolveModelForKey(ctx, key, "gw-missing")
+	if err != nil {
+		t.Errorf("named resolve err = %v, want success", err)
+	} else if named.APIKey != "" {
+		t.Errorf("named resolve APIKey = %q, want empty", named.APIKey)
 	}
 }
 
-// TestResolveModelForKey_UserKey_NamedMatch：指定模型名命中自备绑定并取绑定密钥。
+// TestResolveModelForKey_UserKey_NamedMatch：指定模型名命中绑定，且不再取绑定密钥。
 func TestResolveModelForKey_UserKey_NamedMatch(t *testing.T) {
 	store := newTestStore(t)
 	ctx := testCtx()
@@ -117,15 +125,16 @@ func TestResolveModelForKey_UserKey_NamedMatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
-	if r.APIKey != "sk-named" {
-		t.Errorf("APIKey = %q, want sk-named", r.APIKey)
+	if r.APIKey != "" {
+		t.Errorf("APIKey = %q, want empty (binding key must be ignored)", r.APIKey)
 	}
 	if r.QuotaDay != m.QuotaDay {
 		t.Errorf("QuotaDay = %d, want %d (自备模型沿用内置配额口径)", r.QuotaDay, m.QuotaDay)
 	}
 }
 
-// TestBindingKey_SealedAtRest：配置主密钥时绑定密钥以 enc:v1: 密文落库，读取解析为明文。
+// TestBindingKey_SealedAtRest：配置主密钥时绑定密钥仍以 enc:v1: 密文落库（创建路径未改），
+// 但解析链不再读它，解析结果为空串。
 func TestBindingKey_SealedAtRest(t *testing.T) {
 	withMasterKey(t, "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff")
 	store, dsn := newTestStoreAt(t)
@@ -148,13 +157,13 @@ func TestBindingKey_SealedAtRest(t *testing.T) {
 		t.Fatal("stored binding key must not contain the plaintext")
 	}
 
-	// 解析路径读到明文。
+	// 解析路径不再读绑定密钥。
 	r, err := store.ResolveModelForKey(ctx, key, "")
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
-	if r.APIKey != "sk-plain-secret" {
-		t.Errorf("resolved APIKey = %q, want decrypted plaintext", r.APIKey)
+	if r.APIKey != "" {
+		t.Errorf("resolved APIKey = %q, want empty (binding key must be ignored)", r.APIKey)
 	}
 }
 

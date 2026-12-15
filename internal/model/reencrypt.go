@@ -26,8 +26,7 @@ import (
 // ErrMasterKeyNotConfigured 表示未配置主密钥，重加密迁移无法执行。
 var ErrMasterKeyNotConfigured = errors.New("master key is not configured")
 
-// ReencryptSecrets 把 ai_models.api_key、api_key_models.api_key、credentials.secrets_json
-// 与 webhooks.secret 中的明文行就地加密。
+// ReencryptSecrets 把 credentials.secrets_json 与 webhooks.secret 中的明文行就地加密。
 //
 // 幂等：空串与已带 enc:v1: 前缀的行跳过（skipped）；单行失败只计入 failed 并输出告警，
 // 不中断整体迁移。仅当顶层读取失败时返回 err。
@@ -36,30 +35,10 @@ func ReencryptSecrets(ctx context.Context, store *Store) (migrated, skipped, fai
 		return 0, 0, 0, ErrMasterKeyNotConfigured
 	}
 
-	m, s, f, err := reencryptColumn(ctx, store, "ai_models", "api_key",
-		func(t *AIModel) uint { return t.ID },
-		func(t *AIModel) string { return t.APIKey })
-	migrated, skipped, failed = m, s, f
-	if err != nil {
-		return migrated, skipped, failed, err
-	}
-
-	m, s, f, err = reencryptColumn(ctx, store, "api_key_models", "api_key",
-		func(t *APIKeyModel) uint { return t.ID },
-		func(t *APIKeyModel) string { return t.APIKey })
-	migrated += m
-	skipped += s
-	failed += f
-	if err != nil {
-		return migrated, skipped, failed, err
-	}
-
-	m, s, f, err = reencryptColumn(ctx, store, "credentials", "secrets_json",
+	m, s, f, err := reencryptColumn(ctx, store, "credentials", "secrets_json",
 		func(t *Credential) uint { return t.ID },
 		func(t *Credential) string { return t.SecretsJSON })
-	migrated += m
-	skipped += s
-	failed += f
+	migrated, skipped, failed = m, s, f
 	if err != nil {
 		return migrated, skipped, failed, err
 	}
@@ -70,6 +49,9 @@ func ReencryptSecrets(ctx context.Context, store *Store) (migrated, skipped, fai
 	migrated += m
 	skipped += s
 	failed += f
+	if err != nil {
+		return migrated, skipped, failed, err
+	}
 	return migrated, skipped, failed, err
 }
 

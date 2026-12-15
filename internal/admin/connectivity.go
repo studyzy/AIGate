@@ -57,8 +57,8 @@ type connectivityFailure struct {
 //   - 探测结果一律以 HTTP 200 返回，成功/失败体现在 body 的 ok 字段（探测失败不是接口调用失败）；
 //   - 仅「模型不存在」(404) 与「路径 id 非法」(400) 走统一错误体；
 //   - 出站请求复用 provider 的 SSRF 防护链，私网/回环是否放行由 -allow-private-upstreams 决定；
-//   - 上游密钥经 model.ResolveAPIKeyForModel 解析：引用凭据时实时用凭据密钥，否则回退模型 api_key；
-//     解析失败（引用加载失败 / 密文不可解）属服务端配置问题，按 500 返回并输出日志，不作为探测结果。
+//   - 上游密钥经 model.ResolveAPIKeyForModel 解析：只实时取引用凭据的首条 header 密钥，
+//     凭据不可用直接报错；解析失败属服务端配置问题，按 500 返回并输出日志，不作为探测结果。
 func handleModelConnectivity(store *model.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := httpx.ParseUintID(r, "id")
@@ -69,15 +69,6 @@ func handleModelConnectivity(store *model.Store) http.HandlerFunc {
 		m, err := store.GetAIModel(r.Context(), id)
 		if err != nil {
 			writeLookupError(w, err, "model")
-			return
-		}
-		// 自备 Key 模型没有共享密钥可探测：其可用性需在数据面按绑定密钥验证。
-		if m.UserKeyRequired {
-			httpx.WriteError(
-				w,
-				http.StatusBadRequest,
-				"user_key_required model has no shared key to probe; verify it from the data plane with a binding key",
-			)
 			return
 		}
 		apiKey, err := model.ResolveAPIKeyForModel(r.Context(), store, m)
@@ -127,14 +118,14 @@ func writeConnectivityFailure(w http.ResponseWriter, err error, apiKey string) {
 
 // failureMessage 在探测失败消息后补充本地配置诊断。
 //
-// 模型没有可用的上游密钥（既无凭据引用、api_key 也为空）时探测不会发送 Authorization 头，
+// 模型没有可用的上游密钥（未引用凭据或凭据无 header 密钥）时探测不会发送 Authorization 头，
 // 上游通常回 401；此时用户会看到「invalid api key」，容易误以为密钥填错，而实际是本机
 // 没有配置密钥。空密钥本身不算错误（本地 Ollama / vLLM 常无需鉴权），所以只补提示、
 // 不改 error_kind 归属。
 func failureMessage(err error, apiKey string) string {
 	if apiKey == "" && errors.Is(err, provider.ErrInvalidAPIKey) {
 		return err.Error() +
-			"; no upstream API key is configured for this model (no credential or api_key)" +
+			"; no upstream API key is configured for this model (no credential)" +
 			" — attach a credential if the upstream requires one"
 	}
 	return err.Error()

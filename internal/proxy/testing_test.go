@@ -133,8 +133,22 @@ func newAIModel(modelID, upstreamURL string) *model.AIModel {
 }
 
 // mustCreateAIModel 入库模型并返回实体。
+// 上游密钥只经 credential_id 取凭据首条 header 密钥，故按模型的明文 api_key 同时入库
+// 一条凭据；未配置密钥的模型不引用凭据（转发时不带鉴权头）。
 func mustCreateAIModel(t *testing.T, store *model.Store, m *model.AIModel) *model.AIModel {
 	t.Helper()
+	if m.CredentialID == 0 && m.APIKey != "" {
+		cred := &model.Credential{Name: "cred-" + m.ModelID, Enabled: true}
+		if err := cred.SetSecrets([]model.SecretItem{
+			{Key: "Authorization", Value: m.APIKey, Location: model.SecretLocationHeader},
+		}); err != nil {
+			t.Fatalf("set credential secrets for %q: %v", m.ModelID, err)
+		}
+		if err := store.CreateCredential(ctx(), cred); err != nil {
+			t.Fatalf("create credential for %q: %v", m.ModelID, err)
+		}
+		m.CredentialID = cred.ID
+	}
 	if err := store.CreateAIModel(ctx(), m); err != nil {
 		t.Fatalf("create ai model %q: %v", m.ModelID, err)
 	}
