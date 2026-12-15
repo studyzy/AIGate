@@ -2,7 +2,11 @@
 
 export type ID = number;
 
-export interface AIGateModel {
+/**
+ * ProviderModel 是上游模型（`provider_models`）：一行 = 供应商 + 凭据 + 单上游模型。
+ * 密钥只经 credential_id 关联凭据（凭据表保持多密钥项，裁决 36），模型行上没有 api_key。
+ */
+export interface ProviderModel {
   id: ID;
   provider: string;
   model_id: string;
@@ -10,10 +14,10 @@ export interface AIGateModel {
   url: string;
   credential_id: ID;
   model_type: string;
+  billing_mode: string;
   custom_http_headers: Record<string, string> | null;
   quota_day: number;
   enabled: boolean;
-  user_key_required: boolean;
   /** 模型计价币种（ISO 4217 三位大写）；空串表示未配置，不参与金额记账。 */
   currency: string;
   /** 是否启用峰谷定价；时段随价目快照保存在 peak_hours。 */
@@ -29,23 +33,22 @@ export interface AIGateModel {
   /** 支持的 reasoning_effort 等级（升序）；未配置时为空数组。 */
   effort_levels: string[];
   /** 当前生效的价目快照；无价目时为 null。 */
-  current_price: AIModelPrice | null;
+  current_price: ProviderModelPrice | null;
   created_at: string;
   updated_at: string;
 }
 
-export interface ModelInput {
+export interface ProviderModelInput {
   provider: string;
   model_id: string;
   model_name: string;
   url: string;
-  api_key?: string;
   credential_id?: ID;
   model_type?: string;
+  billing_mode?: string;
   custom_http_headers?: Record<string, string>;
   quota_day?: number;
   enabled?: boolean;
-  user_key_required?: boolean;
   currency?: string;
   enable_peak_pricing?: boolean;
   use_upstream_cost?: boolean;
@@ -71,12 +74,12 @@ export interface PeakSchedule {
 }
 
 /**
- * AIModelPrice 是一份价目快照。micros 字段为「每百万 token 的微元数」，
+ * ProviderModelPrice 是一份价目快照。micros 字段为「每百万 token 的微元数」，
  * 展示时要除以 1e6 换成币种单位（整数微元只在这里和录入表单之间换算）。
  */
-export interface AIModelPrice {
+export interface ProviderModelPrice {
   id: ID;
-  ai_model_id: ID;
+  provider_model_id: ID;
   currency: string;
   /** RFC3339 时间戳。 */
   effective_at: string;
@@ -159,14 +162,22 @@ export interface CredentialInput {
   enabled?: boolean;
 }
 
-export interface Binding {
-  ai_model_id: ID;
-  model_id: string;
-  model_name: string;
-  provider: string;
-  role: string;
-  sort_order: number;
-  has_key: boolean;
+/**
+ * KeyServiceModelBinding 是密钥绑定的下游模型展示视图：只表达可见性。
+ * 能力声明取自下游名（`service_models`），与实际路由到哪个上游无关。
+ */
+export interface KeyServiceModelBinding {
+  service_model_id: ID;
+  name: string;
+  name_key: string;
+  display_name: string;
+  description: string;
+  enabled: boolean;
+  context_window: number;
+  max_output_tokens: number;
+  supports_image: boolean;
+  /** 逗号分隔的 effort 等级（服务端原样回显）。 */
+  effort_levels: string;
 }
 
 export interface ApiKey {
@@ -182,17 +193,15 @@ export interface ApiKey {
   expired_at: string | null;
   created_at: string;
   updated_at: string;
-  bindings: Binding[];
+  bindings: KeyServiceModelBinding[];
   /** 密钥级 MCP 服务器授权；管理面列表/详情都会返回，旧服务端可能缺省。 */
   mcp_servers?: KeyMCPServerGrant[];
   token?: string;
 }
 
-export interface BindingInput {
-  ai_model_id: ID;
-  role: string;
-  sort_order: number;
-  api_key?: string;
+/** BindingRequest 是密钥绑定请求体的一项：只表达「该密钥可见哪个下游模型」。 */
+export interface BindingRequest {
+  service_model_id: ID;
 }
 
 export interface KeyInput {
@@ -202,7 +211,7 @@ export interface KeyInput {
   max_tokens: number;
   token_quota_rules?: string;
   expires_at?: string | null;
-  bindings: BindingInput[];
+  bindings: BindingRequest[];
   /** 仅管理面 PUT 接受：非 nil 时全量替换授权（空数组 = 清空）。 */
   mcp_servers?: KeyMCPServerGrant[];
 }
@@ -285,7 +294,10 @@ export interface UsageSummaryRow {
   date?: string;
   user_id?: ID;
   api_key_id?: ID;
-  ai_model_id?: ID;
+  /** 上游模型维度：计价与成本口径按它。 */
+  provider_model_id?: ID;
+  /** 下游模型维度：请求命中的对外名。 */
+  service_model_id?: ID;
   group_id?: ID;
   prompt_tokens: number;
   completion_tokens: number;
@@ -319,7 +331,10 @@ export interface UsageLogRow {
   api_key_id: ID;
   user_id: ID;
   group_id: ID;
-  ai_model_id: ID;
+  /** 实际转发到的上游模型；cost_vendor_micros 的币种按它取。 */
+  provider_model_id: ID;
+  /** 请求命中的下游对外模型。 */
+  service_model_id: ID;
   model: string;
   provider: string;
   prompt_tokens: number;
@@ -346,7 +361,8 @@ export interface UsageFilter {
   user_id?: number;
   group_id?: number;
   api_key_id?: number;
-  ai_model_id?: number;
+  provider_model_id?: number;
+  service_model_id?: number;
 }
 
 export interface ConnectivityResult {
@@ -392,34 +408,8 @@ export interface BuildInfo {
   started_at: string;
 }
 
-/** 路由作用域：越具体越优先（key > user > group > global）。 */
+/** 关联边作用域：越具体越优先（key > user > group > global）。 */
 export type RouterScope = "global" | "group" | "user" | "key";
-
-/** 一条模型路由规则。config 是策略私有的 JSON 字符串，形状由策略决定。 */
-export interface ModelRouter {
-  id: ID;
-  name: string;
-  description: string;
-  strategy: string;
-  config: string;
-  scope: RouterScope;
-  scope_id: number;
-  priority: number;
-  enabled: boolean;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface ModelRouterInput {
-  name: string;
-  description?: string;
-  strategy: string;
-  config: string;
-  scope: RouterScope;
-  scope_id: number;
-  priority: number;
-  enabled: boolean;
-}
 
 /** 策略配置字段；type 决定控件类型（string/int/bool/enum/model）。 */
 export interface RouterStrategyField {
@@ -441,16 +431,81 @@ export interface RouterStrategy {
   fields: RouterStrategyField[];
 }
 
-export interface RouterPreview {
-  router_id: ID;
+/**
+ * ServiceModel 是下游对外模型服务（`service_models`）：稳定的对外名 + 一份路由策略配置。
+ * name 只作展示；name_key 由 name 归一化派生、只读，是数据面唯一匹配键。
+ * 能力声明仅供 /v1/models 展示，不参与网关强制。
+ */
+export interface ServiceModel {
+  id: ID;
+  name: string;
+  /** 只读派生列：由 name 归一化生成（小写、trim、`/`/`:` → `-`）。 */
+  name_key: string;
+  display_name: string;
+  description: string;
+  enabled: boolean;
+  routing_strategy: string;
+  /** 策略私有配置 JSON 原文，形状由策略的 Describe/ValidateConfig 决定。 */
+  routing_strategy_args: string;
+  context_window: number;
+  max_output_tokens: number;
+  supports_image: boolean;
+  effort_levels: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+/** 新建下游模型；enabled 缺省为 true，策略配置缺失时按策略默认值补齐。 */
+export interface ServiceModelInput {
+  name: string;
+  display_name?: string;
+  description?: string;
+  enabled?: boolean;
+  routing_strategy: string;
+  routing_strategy_args: string;
+  context_window?: number;
+  max_output_tokens?: number;
+  supports_image?: boolean;
+  effort_levels?: string[];
+}
+
+/**
+ * ServiceModelTarget 是下游模型到上游模型的关联边，承载作用域与顺序元数据。
+ * 四元组 (service_model_id, provider_model_id, scope, scope_id) 唯一；
+ * 定序统一按 (priority, provider_model_id)。
+ */
+export interface ServiceModelTarget {
+  id: ID;
+  service_model_id: ID;
+  provider_model_id: ID;
+  scope: RouterScope;
+  scope_id: number;
+  priority: number;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ServiceModelTargetInput {
+  provider_model_id: ID;
+  scope: RouterScope;
+  scope_id?: number;
+  priority?: number;
+  enabled?: boolean;
+}
+
+/**
+ * ServiceModelPreview 是一次路由预览的结果。
+ * 原生 primary 已删除（请求必须显式指定模型），因此没有 fallback 标志。
+ */
+export interface ServiceModelPreview {
+  service_model_id: ID;
   strategy: string;
-  ai_model_id: ID;
+  provider_model_id: ID;
   model_id: string;
   model_name?: string;
   cause: string;
   detail?: Record<string, unknown>;
-  /** true 表示策略未能决定，预览的是「会回退到 primary」这一结果。 */
-  fallback: boolean;
 }
 
 /** 请求日志列表行：对齐 GET /admin/request-logs，不含任何正文列或正文派生字段。 */

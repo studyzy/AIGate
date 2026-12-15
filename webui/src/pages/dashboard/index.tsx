@@ -3,7 +3,7 @@ import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
-import type { AIGateModel, ApiKey, UsageSummary, UsageSummaryRow, User } from "@/api/types";
+import type { ApiKey, ProviderModel, ServiceModel, UsageSummary, UsageSummaryRow, User } from "@/api/types";
 import { EmptyState, PageHeader, Spinner } from "@/components/ui/primitives";
 import { Card, Select } from "@/components/ui/primitives";
 import { useI18n } from "@/i18n";
@@ -35,7 +35,14 @@ export function DashboardPage() {
     queryFn: () =>
       api<{ rows: UsageSummaryRow[] }>("/admin/usage/summary?group_by=user&start=" + start + "&end=" + end),
   });
-  const models = useQuery({ queryKey: ["models"], queryFn: () => api<{ models: AIGateModel[] }>("/admin/models") });
+  const models = useQuery({
+    queryKey: ["provider-models"],
+    queryFn: () => api<{ models: ProviderModel[] }>("/admin/provider-models"),
+  });
+  const serviceModels = useQuery({
+    queryKey: ["service-models"],
+    queryFn: () => api<{ service_models: ServiceModel[] }>("/admin/service-models"),
+  });
   const keys = useQuery({ queryKey: ["keys"], queryFn: () => api<{ keys: ApiKey[] }>("/admin/keys") });
   const users = useQuery({ queryKey: ["users"], queryFn: () => api<{ users: User[] }>("/admin/users") });
 
@@ -58,11 +65,23 @@ export function DashboardPage() {
     tokens: r.total_tokens,
   }));
 
-  const modelNames = useMemo(() => {
+  // 热点模型按聚合行给的两个维度取名：优先下游对外名，回退上游展示名。
+  const providerModelNames = useMemo(() => {
     const map = new Map<number, string>();
     (models.data?.models ?? []).forEach((m) => map.set(m.id, m.model_name || m.model_id));
     return map;
   }, [models.data]);
+  const serviceModelNames = useMemo(() => {
+    const map = new Map<number, string>();
+    (serviceModels.data?.service_models ?? []).forEach((m) => map.set(m.id, m.display_name || m.name));
+    return map;
+  }, [serviceModels.data]);
+  const modelLabel = (row: UsageSummaryRow): string => {
+    const service = serviceModelNames.get(row.service_model_id ?? 0);
+    if (service) return service;
+    const provider = providerModelNames.get(row.provider_model_id ?? 0);
+    return provider ?? "#" + (row.provider_model_id ?? 0);
+  };
 
   const userNameByID = useMemo(() => {
     const map = new Map<number, string>();
@@ -80,8 +99,9 @@ export function DashboardPage() {
     .sort((a, b) => b.total_tokens - a.total_tokens)
     .slice(0, 5);
 
-  const loading = summary.isLoading || models.isLoading || keys.isLoading || users.isLoading;
-  const failed = summary.error ?? byModel.error ?? byUser.error ?? models.error ?? keys.error ?? users.error;
+  const loading = summary.isLoading || models.isLoading || serviceModels.isLoading || keys.isLoading || users.isLoading;
+  const failed =
+    summary.error ?? byModel.error ?? byUser.error ?? models.error ?? serviceModels.error ?? keys.error ?? users.error;
 
   return (
     <section>
@@ -100,13 +120,13 @@ export function DashboardPage() {
       {failed ? <p className="text-sm text-red-600">{failed.message}</p> : null}
       {loading ? (
         <Spinner label={t("common.loading")} />
-      ) : (models.data?.models.length ?? 0) === 0 ? (
+      ) : (serviceModels.data?.service_models.length ?? 0) === 0 ? (
         <EmptyState
           title={t("dashboard.emptyTitle")}
           description={t("dashboard.emptyHint")}
           action={
-            <Link className="text-sm font-medium text-blue-600 hover:underline" to="/providers">
-              {t("provider.new")}
+            <Link className="text-sm font-medium text-blue-600 hover:underline" to="/service-models">
+              {t("serviceModels.new")}
             </Link>
           }
         />
@@ -115,7 +135,7 @@ export function DashboardPage() {
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <Card title={t("dashboard.requests")} value={formatNumber(totals.requests)} />
             <Card title={t("dashboard.tokens")} value={formatNumber(totals.tokens)} />
-            <Card title={t("dashboard.models")} value={formatNumber(models.data?.models.length ?? 0)} />
+            <Card title={t("dashboard.models")} value={formatNumber(serviceModels.data?.service_models.length ?? 0)} />
             <Card title={t("dashboard.keys")} value={formatNumber(keys.data?.keys.length ?? 0)} />
             {/* 本期花费：结算币金额在记账时已统一，按日期维度聚合可直接求和。 */}
             <Card title={t("dashboard.cost")} value={formatMicros(summary.data?.total_cost_platform_micros ?? 0, summary.data?.platform_currency ?? "")} valueTestId="dashboard-cost" />
@@ -146,8 +166,11 @@ export function DashboardPage() {
               ) : (
                 <ul className="divide-y divide-slate-100 text-sm">
                   {topModels.map((row) => (
-                    <li key={row.ai_model_id} className="flex items-center justify-between py-2">
-                      <span>{modelNames.get(row.ai_model_id ?? 0) ?? "#" + row.ai_model_id}</span>
+                    <li
+                      key={(row.service_model_id ?? 0) + ":" + (row.provider_model_id ?? 0)}
+                      className="flex items-center justify-between py-2"
+                    >
+                      <span>{modelLabel(row)}</span>
                       <span className="tabular-nums text-slate-600">{formatNumber(row.total_tokens)}</span>
                     </li>
                   ))}

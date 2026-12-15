@@ -2,7 +2,17 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
 
-import type { AIGateModel, ApiKey, GroupBy, UsageLogRow, UsageSummary, UsageSummaryRow, User, UserGroup } from "@/api/types";
+import type {
+  ApiKey,
+  GroupBy,
+  ProviderModel,
+  ServiceModel,
+  UsageLogRow,
+  UsageSummary,
+  UsageSummaryRow,
+  User,
+  UserGroup,
+} from "@/api/types";
 import { Table, type Column } from "@/components/ui/Table";
 import { QueryError } from "@/components/ui/QueryError";
 import { Badge, Button, EmptyState, Input, PageHeader, Select, Spinner } from "@/components/ui/primitives";
@@ -45,14 +55,32 @@ export function UsagePage() {
     setParams(merged, { replace: true });
   }
 
-  const models = useQuery({ queryKey: ["models"], queryFn: () => api<{ models: AIGateModel[] }>("/admin/models") });
-  const modelNames = new Map<number, string>();
-  // 明细行的模型币种金额按模型各自币种展示；行内的 currency 只是结算币种。
+  // 用量同时记上下游两个维度：上游 ID 决定计价币种，下游 ID 是请求命中的对外名。
+  const models = useQuery({
+    queryKey: ["provider-models"],
+    queryFn: () => api<{ models: ProviderModel[] }>("/admin/provider-models"),
+  });
+  const serviceModels = useQuery({
+    queryKey: ["service-models"],
+    queryFn: () => api<{ service_models: ServiceModel[] }>("/admin/service-models"),
+  });
+  // 明细行的模型币种金额按上游模型各自币种展示；行内的 currency 只是结算币种。
   const modelCurrencies = new Map<number, string>();
   (models.data?.models ?? []).forEach((m) => {
-    modelNames.set(m.id, m.model_name || m.model_id);
     modelCurrencies.set(m.id, m.currency);
   });
+  // 聚合行优先显示下游对外名（用户视角）；没有下游维度时回退上游展示名。
+  const modelNames = new Map<number, string>();
+  (models.data?.models ?? []).forEach((m) => modelNames.set(m.id, m.model_name || m.model_id));
+  const serviceModelNames = new Map<number, string>();
+  (serviceModels.data?.service_models ?? []).forEach((m) =>
+    serviceModelNames.set(m.id, m.display_name || m.name),
+  );
+  const modelLabel = (serviceModelID?: number, providerModelID?: number): string => {
+    const service = serviceModelNames.get(serviceModelID ?? 0);
+    if (service) return service;
+    return nameOrId(modelNames, providerModelID);
+  };
 
   const keys = useQuery({ queryKey: ["keys"], queryFn: () => api<{ keys: ApiKey[] }>("/admin/keys") });
   const users = useQuery({ queryKey: ["users"], queryFn: () => api<{ users: User[] }>("/admin/users") });
@@ -118,7 +146,7 @@ export function UsagePage() {
         <SummaryTab
           groupBy={groupBy}
           filter={filter}
-          modelNames={modelNames}
+          modelLabel={modelLabel}
           keyNames={keyNames}
           userNames={userNames}
           groupNames={groupNames}
@@ -144,7 +172,7 @@ export function UsagePage() {
 function SummaryTab({
   groupBy,
   filter,
-  modelNames,
+  modelLabel,
   keyNames,
   userNames,
   groupNames,
@@ -152,7 +180,7 @@ function SummaryTab({
 }: {
   groupBy: GroupBy;
   filter: string;
-  modelNames: Map<number, string>;
+  modelLabel: (serviceModelID?: number, providerModelID?: number) => string;
   keyNames: Map<number, string>;
   userNames: Map<number, string>;
   groupNames: Map<number, string>;
@@ -170,7 +198,7 @@ function SummaryTab({
       case "date":
         return row.date ? new Date(row.date).toLocaleDateString(undefined, { dateStyle: "medium" }) : "—";
       case "model":
-        return modelNames.get(row.ai_model_id ?? 0) ?? "#" + (row.ai_model_id ?? 0);
+        return modelLabel(row.service_model_id, row.provider_model_id);
       case "key":
         return nameOrId(keyNames, row.api_key_id);
       case "user":
@@ -291,7 +319,8 @@ function LogsTab({
       key: "cost_vendor",
       header: t("usage.costVendor"),
       // 模型币种金额按模型各自的币种展示，不能被行内 currency（结算币种）误标。
-      render: (r) => formatMicros(r.cost_vendor_micros, modelCurrencies.get(r.ai_model_id) ?? r.currency),
+      // 上游模型 ID 决定模型币种；行内 currency 是结算币种，不能误标。
+      render: (r) => formatMicros(r.cost_vendor_micros, modelCurrencies.get(r.provider_model_id) ?? r.currency),
       className: "tabular-nums",
     },
     {
@@ -420,7 +449,7 @@ function LogDetail({
         </div>
         <div>
           <div className="text-xs text-slate-500">{t("usage.costVendor")}</div>
-          {formatMicros(row.cost_vendor_micros, modelCurrencies.get(row.ai_model_id) ?? row.currency)}
+          {formatMicros(row.cost_vendor_micros, modelCurrencies.get(row.provider_model_id) ?? row.currency)}
         </div>
         <div>
           <div className="text-xs text-slate-500">{t("usage.costSettlement")}</div>

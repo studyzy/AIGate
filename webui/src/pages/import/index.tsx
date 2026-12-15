@@ -9,7 +9,10 @@ import { api } from "@/lib/api";
 interface ImportFile {
   user_groups?: unknown[];
   users?: unknown[];
-  models?: unknown[];
+  credentials?: unknown[];
+  provider_models?: unknown[];
+  service_models?: unknown[];
+  targets?: unknown[];
   keys?: unknown[];
 }
 
@@ -70,11 +73,21 @@ export function ImportPage() {
       {fileName ? <span className="ml-3 text-sm text-slate-600">{fileName}</span> : null}
       {error ? <p className="mt-2 text-sm text-red-600">{error}</p> : null}
 
+      {/* 五段 payload：处理顺序 groups → users → credentials → provider_models → service_models → targets → keys。 */}
       {file ? (
         <div className="mt-4 grid grid-cols-2 gap-3 md:grid-cols-4">
           <Card title={t("nav.groups")} value={String(file.user_groups?.length ?? 0)} />
           <Card title={t("nav.users")} value={String(file.users?.length ?? 0)} />
-          <Card title={t("nav.models")} value={String(file.models?.length ?? 0)} />
+          <Card title={t("import.segment.credentials")} value={String(file.credentials?.length ?? 0)} />
+          <Card
+            title={t("import.segment.providerModels")}
+            value={String(file.provider_models?.length ?? 0)}
+          />
+          <Card
+            title={t("import.segment.serviceModels")}
+            value={String(file.service_models?.length ?? 0)}
+          />
+          <Card title={t("import.segment.targets")} value={String(file.targets?.length ?? 0)} />
           <Card title={t("nav.keys")} value={String(file.keys?.length ?? 0)} />
         </div>
       ) : null}

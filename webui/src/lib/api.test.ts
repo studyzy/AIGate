@@ -44,7 +44,7 @@ describe("api", () => {
 
   it("uses the backend error message", async () => {
     mockFetch({ status: 400, ok: false, json: async () => ({ error: { message: "bad model" } }) });
-    await expect(api("/admin/models")).rejects.toMatchObject({ message: "bad model", status: 400 });
-    await expect(api("/admin/models")).rejects.toBeInstanceOf(ApiError);
+    await expect(api("/admin/provider-models")).rejects.toMatchObject({ message: "bad model", status: 400 });
+    await expect(api("/admin/provider-models")).rejects.toBeInstanceOf(ApiError);
   });
 });

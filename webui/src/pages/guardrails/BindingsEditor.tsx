@@ -1,4 +1,4 @@
-import { useKeys, useModels, type GuardrailBindingInput } from "@/api/guardrails";
+import { useKeys, useServiceModels, type GuardrailBindingInput } from "@/api/guardrails";
 import { Button, Field, Select } from "@/components/ui/primitives";
 import { useI18n } from "@/i18n";
 import type { MessageKey } from "@/i18n/en";
@@ -33,7 +33,9 @@ export function BindingsEditor({
   onChange: (next: GuardrailBindingInput[]) => void;
 }) {
   const { t } = useI18n();
-  const models = useModels();
+  // scope=model 的 target_id 指**下游** service model（裁决 37）：
+  // 护栏治理的是对下游名的访问，绑下游名不随路由候选漂移。
+  const serviceModels = useServiceModels();
   const keys = useKeys();
   const error = validateBindings(value);
 
@@ -52,10 +54,10 @@ export function BindingsEditor({
       {value.map((binding, index) => (
         <div key={index} className="mb-2 rounded-md border border-slate-200 p-2">
           <div className="grid grid-cols-2 gap-2">
-            <Field label={t("routers.scope")}>
+            <Field label={t("scope.label")}>
               <Select
                 value={binding.scope}
-                aria-label={t("routers.scope")}
+                aria-label={t("scope.label")}
                 data-testid={"binding-scope-" + index}
                 onChange={(e) => patch(index, { scope: e.target.value })}
               >
@@ -80,9 +82,9 @@ export function BindingsEditor({
                 >
                   <option value="0">—</option>
                   {binding.scope === "model"
-                    ? (models.data?.models ?? []).map((model) => (
+                    ? (serviceModels.data?.service_models ?? []).map((model) => (
                         <option key={model.id} value={model.id}>
-                          {model.model_name || model.model_id} (#{model.id})
+                          {model.name} (#{model.id})
                         </option>
                       ))
                     : (keys.data?.keys ?? []).map((key) => (

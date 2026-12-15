@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 
-import type { AIGateModel, ConnectivityResult, Credential, SecretItem } from "@/api/types";
+import type { ConnectivityResult, Credential, ProviderModel, SecretItem } from "@/api/types";
 import { PriceEditor } from "@/components/PriceEditor";
 import { ConfirmDialog, Drawer } from "@/components/ui/Overlay";
 import { QueryError } from "@/components/ui/QueryError";
@@ -11,7 +11,7 @@ import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import { parseTokenCount } from "@/lib/tokens";
 
-type ProviderGroup = { key: string; models: AIGateModel[] };
+type ProviderGroup = { key: string; models: ProviderModel[] };
 
 // PendingModel 是手动添加、尚未保存的模型：能力参数在加入列表时就已解析成整数。
 type PendingModel = {
@@ -31,7 +31,7 @@ type ExistingModelDraft = {
   capabilities: CapabilityValues;
 };
 
-function draftFromModel(model: AIGateModel): ExistingModelDraft {
+function draftFromModel(model: ProviderModel): ExistingModelDraft {
   return {
     modelName: model.model_name,
     quotaDay: model.quota_day,
@@ -49,7 +49,7 @@ function draftFromModel(model: AIGateModel): ExistingModelDraft {
  * draftEqualsModel 判断这一行是否被真正改过：没改过的行不写任何字段，
  * 避免「只改供应商名」把别处（另一个管理员/另一个标签页）更新的模型字段回滚成旧快照。
  */
-function draftEqualsModel(draft: ExistingModelDraft, model: AIGateModel): boolean {
+function draftEqualsModel(draft: ExistingModelDraft, model: ProviderModel): boolean {
   const base = draftFromModel(model);
   return (
     draft.modelName === base.modelName &&
@@ -80,8 +80,8 @@ async function runBatch<T>(items: T[], fn: (item: T) => Promise<unknown>): Promi
 type DiscoverResult = { ok: boolean; models?: string[]; error_kind?: string; message?: string };
 
 /** 厂商只是模型上的字符串字段，分组全部在前端按 provider 归并。 */
-function groupByProvider(models: AIGateModel[]): ProviderGroup[] {
-  const groups = new Map<string, AIGateModel[]>();
+function groupByProvider(models: ProviderModel[]): ProviderGroup[] {
+  const groups = new Map<string, ProviderModel[]>();
   for (const model of models) {
     const key = model.provider.trim();
     groups.set(key, [...(groups.get(key) ?? []), model]);
@@ -105,12 +105,12 @@ export function ProvidersPage() {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState<ProviderGroup | null>(null);
   const [creating, setCreating] = useState(false);
-  const [editingModel, setEditingModel] = useState<AIGateModel | null>(null);
-  const [pricingModel, setPricingModel] = useState<AIGateModel | null>(null);
-  const [deletingModel, setDeletingModel] = useState<AIGateModel | null>(null);
+  const [editingModel, setEditingModel] = useState<ProviderModel | null>(null);
+  const [pricingModel, setPricingModel] = useState<ProviderModel | null>(null);
+  const [deletingModel, setDeletingModel] = useState<ProviderModel | null>(null);
   const [deletingProvider, setDeletingProvider] = useState<ProviderGroup | null>(null);
 
-  const models = useQuery({ queryKey: ["models"], queryFn: () => api<{ models: AIGateModel[] }>("/admin/models") });
+  const models = useQuery({ queryKey: ["provider-models"], queryFn: () => api<{ models: ProviderModel[] }>("/admin/provider-models") });
   const credentials = useQuery({
     queryKey: ["credentials"],
     queryFn: () => api<{ credentials: Credential[] }>("/admin/credentials"),
@@ -140,8 +140,8 @@ export function ProvidersPage() {
     });
 
   async function deleteModels(ids: number[]) {
-    const failed = await runBatch(ids, (id) => api("/admin/models/" + id, { method: "DELETE" }));
-    await client.invalidateQueries({ queryKey: ["models"] });
+    const failed = await runBatch(ids, (id) => api("/admin/provider-models/" + id, { method: "DELETE" }));
+    await client.invalidateQueries({ queryKey: ["provider-models"] });
     setDeletingModel(null);
     setDeletingProvider(null);
     if (failed > 0) toast(t("provider.batchFailed", { failed, total: ids.length }));
@@ -149,15 +149,15 @@ export function ProvidersPage() {
 
   async function setEnabledAll(ids: number[], enabled: boolean) {
     const failed = await runBatch(ids, (id) =>
-      api("/admin/models/" + id, { method: "PUT", body: JSON.stringify({ enabled }) }),
+      api("/admin/provider-models/" + id, { method: "PUT", body: JSON.stringify({ enabled }) }),
     );
-    await client.invalidateQueries({ queryKey: ["models"] });
+    await client.invalidateQueries({ queryKey: ["provider-models"] });
     if (failed > 0) toast(t("provider.batchFailed", { failed, total: ids.length }));
   }
 
   async function test(id: number) {
     try {
-      const res = await api<ConnectivityResult>("/admin/models/" + id + "/connectivity", { method: "POST" });
+      const res = await api<ConnectivityResult>("/admin/provider-models/" + id + "/connectivity", { method: "POST" });
       if (res.ok) {
         const parts = [t("model.testOk", { ms: res.latency_ms ?? 0 })];
         if (res.reply) parts.push(t("model.testReply", { reply: res.reply }));
@@ -320,7 +320,7 @@ export function ProvidersPage() {
           model={pricingModel}
           onClose={() => {
             setPricingModel(null);
-            void client.invalidateQueries({ queryKey: ["models"] });
+            void client.invalidateQueries({ queryKey: ["provider-models"] });
           }}
         />
       ) : null}
@@ -412,7 +412,7 @@ function ProviderDrawer({ group, onClose }: { group: ProviderGroup | null; onClo
     setBusy(true);
     try {
       const plain = keys.map((k) => k.value).find((v) => v && !v.includes("*"));
-      const res = await api<DiscoverResult>("/admin/models/discover", {
+      const res = await api<DiscoverResult>("/admin/provider-models/discover", {
         method: "POST",
         body: JSON.stringify({
           model_type: modelType,
@@ -531,7 +531,7 @@ function ProviderDrawer({ group, onClose }: { group: ProviderGroup | null; onClo
           body.supports_image = draft.capabilities.supportsImage;
           body.effort_levels = draft.capabilities.effortLevels;
         }
-        return api("/admin/models/" + model.id, { method: "PUT", body: JSON.stringify(body) });
+        return api("/admin/provider-models/" + model.id, { method: "PUT", body: JSON.stringify(body) });
       });
 
       // 撞车时手动优先：拉取那份被 takenIDs 过滤掉，落库的是带能力参数的手动那份。
@@ -553,10 +553,10 @@ function ProviderDrawer({ group, onClose }: { group: ProviderGroup | null; onClo
         })),
       ].map((body) => (targetCredential > 0 ? { ...body, credential_id: targetCredential } : body));
       const failedCreates = await runBatch(toCreate, (body) =>
-        api("/admin/models", { method: "POST", body: JSON.stringify(body) }),
+        api("/admin/provider-models", { method: "POST", body: JSON.stringify(body) }),
       );
 
-      await client.invalidateQueries({ queryKey: ["models"] });
+      await client.invalidateQueries({ queryKey: ["provider-models"] });
       await client.invalidateQueries({ queryKey: ["credentials"] });
 
       const failed = failedUpdates + failedCreates;
@@ -937,7 +937,7 @@ function CapabilityFields({
  * 输出上限、图片支持、effort 等级。计价相关的配置（币种、峰谷开关、采信上游成本）
  * 属于价目，统一在价目抽屉里改。
  */
-function ModelDrawer({ model, onClose }: { model: AIGateModel; onClose: () => void }) {
+function ModelDrawer({ model, onClose }: { model: ProviderModel; onClose: () => void }) {
   const { t } = useI18n();
   const client = useQueryClient();
   const [modelName, setModelName] = useState(model.model_name);
@@ -963,7 +963,7 @@ function ModelDrawer({ model, onClose }: { model: AIGateModel; onClose: () => vo
     }
     setBusy(true);
     try {
-      await api("/admin/models/" + model.id, {
+      await api("/admin/provider-models/" + model.id, {
         method: "PUT",
         body: JSON.stringify({
           model_name: modelName,
@@ -975,7 +975,7 @@ function ModelDrawer({ model, onClose }: { model: AIGateModel; onClose: () => vo
           effort_levels: capabilities.effortLevels,
         }),
       });
-      await client.invalidateQueries({ queryKey: ["models"] });
+      await client.invalidateQueries({ queryKey: ["provider-models"] });
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

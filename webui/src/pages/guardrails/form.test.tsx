@@ -93,7 +93,29 @@ vi.mock("@/lib/api", () => ({
         ],
       });
     }
-    if (url === "/admin/models") return Promise.resolve({ models: [] });
+    if (url === "/admin/provider-models") return Promise.resolve({ models: [] });
+    if (url === "/admin/service-models") {
+      return Promise.resolve({
+        service_models: [
+          {
+            id: 11,
+            name: "guard-model",
+            name_key: "guard-model",
+            display_name: "Guard model",
+            description: "",
+            enabled: true,
+            routing_strategy: "decision",
+            routing_strategy_args: "{}",
+            context_window: 0,
+            max_output_tokens: 0,
+            supports_image: false,
+            effort_levels: [],
+            created_at: "",
+            updated_at: "",
+          },
+        ],
+      });
+    }
     if (url === "/admin/keys") return Promise.resolve({ keys: [] });
     if (url === "/admin/credentials") {
       return Promise.resolve({
@@ -344,6 +366,17 @@ describe("guardrail form helpers", () => {
       <BindingsEditor value={[{ scope: "site", target_id: 7, enabled: true }]} onChange={() => {}} />,
     );
     expect(screen.getByText("A site binding must have target_id 0.")).toBeTruthy();
+  });
+
+  it("offers downstream service models for model-scope bindings", async () => {
+    // 裁决 37：scope=model 的 target_id 指下游 service_models.id，不是上游 provider model。
+    // 选错维度会被后端以 400「service model N not found」拒绝，所以下拉必须来自 /admin/service-models。
+    renderPage(<BindingsEditor value={[{ scope: "model", target_id: 0, enabled: true }]} onChange={() => {}} />);
+
+    const select = (await screen.findByTestId("binding-target-0")) as HTMLSelectElement;
+    await waitFor(() => expect(select.querySelector('option[value="11"]')).not.toBeNull());
+    expect(options(select)).toContain("guard-model (#11)");
+    expect(vi.mocked(api).mock.calls.some(([path]) => path === "/admin/service-models")).toBe(true);
   });
 
   it("renders template instantiation results as created and skipped groups", () => {

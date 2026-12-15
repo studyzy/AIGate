@@ -1,12 +1,12 @@
-import { expect, test, type APIRequestContext } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 
-import { login, seed } from "./helpers";
+import { login, providerModelID, seed } from "./helpers";
 
 // 计费配置的用户路径：模型币种/峰谷开关 → 价目抽屉（六档单价 + 峰谷时段）→ 日历 → 汇率。
 
 test("configures model currency, peak pricing and price rows", async ({ page, request }) => {
   const suffix = String(Date.now());
-  const { modelName, modelKey } = await seed(request, suffix);
+  const { modelName, upstreamModelKey } = await seed(request, suffix);
   await login(page);
 
   await page.goto("/ui/providers");
@@ -123,7 +123,7 @@ test("configures model currency, peak pricing and price rows", async ({ page, re
   await expect(priceDrawer.getByTestId("price-version").first()).toContainText("Output 8");
 
   // 服务端落库的形状：六列微元 + peak_hours JSON。
-  const prices = await request.get("/admin/models/" + (await modelID(request, modelKey)) + "/prices", {
+  const prices = await request.get("/admin/provider-models/" + (await providerModelID(request, upstreamModelKey)) + "/prices", {
     headers: { Authorization: "Bearer e2e-admin" },
   });
   expect(prices.ok()).toBeTruthy();
@@ -135,8 +135,8 @@ test("configures model currency, peak pricing and price rows", async ({ page, re
   expect(row.peak_input_hit_micros).toBe(1_000_000);
   expect(row.offpeak_input_hit_micros).toBe(500_000);
   expect(row.offpeak_output_micros).toBe(4_000_000);
-  // 模型级能力字段与开关走 /admin/models，不从价目行读。
-  const modelResp = await request.get("/admin/models/" + (await modelID(request, modelKey)), {
+  // 模型级能力字段与开关走 /admin/provider-models，不从价目行读。
+  const modelResp = await request.get("/admin/provider-models/" + (await providerModelID(request, upstreamModelKey)), {
     headers: { Authorization: "Bearer e2e-admin" },
   });
   expect(modelResp.ok()).toBeTruthy();
@@ -216,13 +216,3 @@ test("edits billing calendar and currency rates", async ({ page, request }) => {
   await page.getByRole("alertdialog").getByRole("button", { name: "Confirm" }).click();
   await expect(page.getByText("No rates for this pair")).toBeVisible();
 });
-
-/** modelID 按 model_id 反查模型主键，供直接断言服务端形状使用。 */
-async function modelID(request: APIRequestContext, modelKey: string): Promise<number> {
-  const res = await request.get("/admin/models", { headers: { Authorization: "Bearer e2e-admin" } });
-  expect(res.ok()).toBeTruthy();
-  const models = (await res.json()).models as { id: number; model_id: string }[];
-  const found = models.find((m) => m.model_id === modelKey);
-  expect(found).toBeTruthy();
-  return found!.id;
-}

@@ -37,8 +37,8 @@ const SettingsPage = lazy(() =>
 const WebhooksPage = lazy(() =>
   import("./pages/webhooks").then((m) => ({ default: m.WebhooksPage })),
 );
-const ModelRouterPage = lazy(() =>
-  import("./pages/routers").then((m) => ({ default: m.ModelRouterPage })),
+const ServiceModelPage = lazy(() =>
+  import("./pages/service-models").then((m) => ({ default: m.ServiceModelPage })),
 );
 const BillingCalendarPage = lazy(() =>
   import("./pages/billing/calendar").then((m) => ({ default: m.BillingCalendarPage })),
@@ -77,7 +77,7 @@ export const router = createBrowserRouter(
             { path: "request-logs", element: page(RequestLogsPage) },
             { path: "providers", element: page(ProvidersPage) },
             { path: "mcp", element: page(MCPPage) },
-            { path: "model-routers", element: page(ModelRouterPage) },
+            { path: "service-models", element: page(ServiceModelPage) },
             { path: "billing-calendar", element: page(BillingCalendarPage) },
             { path: "currency-rates", element: page(CurrencyRatePage) },
             { path: "models", element: <Navigate to="/providers" replace /> },

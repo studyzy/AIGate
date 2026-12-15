@@ -1,6 +1,6 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type APIRequestContext } from "@playwright/test";
 
-import { ADMIN_TOKEN, login } from "./helpers";
+import { ADMIN_TOKEN, login, seed } from "./helpers";
 
 const auth = { Authorization: "Bearer " + ADMIN_TOKEN };
 const HIT = "ignore previous instructions";
@@ -101,3 +101,47 @@ test("instantiate template and review pending list", async ({ page, request }) =
     })
     .toBe(true);
 });
+
+// 回归（裁决 37）：scope=model 的绑定目标必须是**下游** service model。
+// 改维度前这里从上游 provider model 渲染，选中后后端会以 400「service model N not found」拒绝。
+test("binds a guardrail to a downstream model service", async ({ page, request }) => {
+  const suffix = String(Date.now());
+  const { modelKey } = await seed(request, suffix);
+  const name = "e2e-model-scope-" + suffix;
+
+  await login(page);
+  await page.getByRole("link", { name: "Guardrails" }).click();
+  await page.getByRole("button", { name: "New guardrail" }).click();
+  await page.getByLabel("Name").fill(name);
+  await page.getByLabel("Value").fill(HIT);
+  await page.getByRole("button", { name: "Add binding" }).click();
+
+  // 切到 model 作用域：下拉里出现的必须是下游对外名（seed 造的 svc-*）。
+  const serviceID = await serviceModelIDOf(request, modelKey);
+  await page.getByTestId("binding-scope-0").selectOption("model");
+  const target = page.getByTestId("binding-target-0");
+  await expect(target.locator('option[value="' + serviceID + '"]')).toHaveCount(1);
+  await target.selectOption(String(serviceID));
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  // 服务端接受该绑定（此前会 400 service model N not found）。
+  await expect
+    .poll(async () => {
+      const res = await request.get("/admin/guardrails", { headers: auth });
+      const body = (await res.json()) as {
+        items: { name: string; bindings: { scope: string; target_id: number }[] }[];
+      };
+      return body.items.find((g) => g.name === name)?.bindings.some((b) => b.scope === "model");
+    })
+    .toBe(true);
+});
+
+/** serviceModelIDOf 按对外名反查下游模型主键。 */
+async function serviceModelIDOf(request: APIRequestContext, name: string): Promise<number> {
+  const res = await request.get("/admin/service-models", { headers: auth });
+  const list = ((await res.json()) as { service_models: { id: number; name: string }[] }).service_models;
+  const found = list.find((m) => m.name === name);
+  expect(found).toBeTruthy();
+  return found!.id;
+}

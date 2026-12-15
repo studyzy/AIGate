@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { login } from "./helpers";
+import { createCredential, login } from "./helpers";
 
 /** createProvider 用 UI 建一家供应商，并手动登记 N 个模型，供编辑用例复用。 */
 async function createProvider(
@@ -97,11 +97,12 @@ test("blocks saving when an existing model's token value is invalid", async ({ p
 
 test("keeps each existing model's own endpoint when saving", async ({ page, request }) => {
   const headers = { Authorization: "Bearer e2e-admin" };
+  const credentialID = await createCredential(request, "edit-multi-cred");
   for (const [id, url] of [
     ["multi-a", "http://127.0.0.1:19090/v1"],
     ["multi-b", "http://127.0.0.1:19090/v1beta"],
   ] as const) {
-    const res = await request.post("/admin/models", {
+    const res = await request.post("/admin/provider-models", {
       headers,
       data: {
         provider: "edit-multi",
@@ -109,7 +110,7 @@ test("keeps each existing model's own endpoint when saving", async ({ page, requ
         model_name: "Multi " + id,
         url,
         model_type: "openai-completions",
-        api_key: "sk-mock",
+        credential_id: credentialID,
       },
     });
     expect(res.ok()).toBeTruthy();
@@ -129,7 +130,8 @@ test("keeps each existing model's own endpoint when saving", async ({ page, requ
 });
 test("does not roll back fields the user never touched", async ({ page, request }) => {
   const headers = { Authorization: "Bearer e2e-admin" };
-  const created = await request.post("/admin/models", {
+  const credentialID = await createCredential(request, "edit-untouched-cred");
+  const created = await request.post("/admin/provider-models", {
     headers,
     data: {
       provider: "edit-untouched",
@@ -137,7 +139,7 @@ test("does not roll back fields the user never touched", async ({ page, request 
       model_name: "Untouched",
       url: "http://127.0.0.1:19090/v1",
       model_type: "openai-completions",
-      api_key: "sk-mock",
+      credential_id: credentialID,
     },
   });
   expect(created.ok()).toBeTruthy();
@@ -150,13 +152,13 @@ test("does not roll back fields the user never touched", async ({ page, request 
 
   // 先打开抽屉（快照停在加载时的值），再模拟另一个管理端改配额。
   await row.getByRole("button", { name: "Edit", exact: true }).click();
-  const patched = await request.put("/admin/models/" + modelId, { headers, data: { quota_day: 1234 } });
+  const patched = await request.put("/admin/provider-models/" + modelId, { headers, data: { quota_day: 1234 } });
   expect(patched.ok()).toBeTruthy();
 
   // 只改供应商名并保存：没碰过的行字段不能被旧快照写回去。
   await page.getByLabel("Provider", { exact: true }).fill("edit-untouched-renamed");
   await page.getByRole("button", { name: "Save" }).click();
 
-  const after = await request.get("/admin/models/" + modelId, { headers });
+  const after = await request.get("/admin/provider-models/" + modelId, { headers });
   expect((await after.json()).quota_day).toBe(1234);
 });

@@ -3,7 +3,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 
-import type { AIGateModel, ApiKey, Credential, ID } from "@/api/types";
+import type { ApiKey, Credential, ID, ProviderModel, ServiceModel } from "@/api/types";
 import { api } from "@/lib/api";
 
 /** config 是类型私有的 JSON 对象，形状由各 Kind 的 Validate 决定。 */
@@ -202,7 +202,8 @@ export const guardrailKeys = {
   bindings: (id: ID) => ["guardrail-bindings", id],
   runs: (filter: GuardrailRunFilter) => ["guardrail-runs", filter],
   runDetail: (id: ID) => ["guardrail-run", id],
-  models: ["models"],
+  providerModels: ["provider-models"],
+  serviceModels: ["service-models"],
   keys: ["keys"],
   credentials: ["credentials"],
 };
@@ -277,11 +278,24 @@ export function useRun(id: ID | null) {
   });
 }
 
-// 绑定目标选择器复用现有 providers / keys 页面的数据源。
+/**
+ * useModels 返回**上游**模型，供护栏的 model_id（裁判/决策/enrichment 模型）直连选择。
+ *
+ * 护栏内部直连是站点级上游 provider model 直连、不经下游名（设计裁决 38），
+ * 因此这里的 ID 口径与 scope=model 绑定（下游 service model）**刻意不同**。
+ */
 export function useModels() {
   return useQuery({
-    queryKey: guardrailKeys.models,
-    queryFn: () => api<{ models: AIGateModel[] }>("/admin/models"),
+    queryKey: guardrailKeys.providerModels,
+    queryFn: () => api<{ models: ProviderModel[] }>("/admin/provider-models"),
+  });
+}
+
+/** useServiceModels 返回**下游**模型：scope=model 的护栏绑定与密钥绑定的口径。 */
+export function useServiceModels() {
+  return useQuery({
+    queryKey: guardrailKeys.serviceModels,
+    queryFn: () => api<{ service_models: ServiceModel[] }>("/admin/service-models"),
   });
 }
 

@@ -1,0 +1,895 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
+
+import type {
+  ID,
+  ProviderModel,
+  RouterScope,
+  RouterStrategy,
+  RouterStrategyField,
+  ServiceModel,
+  ServiceModelInput,
+  ServiceModelPreview,
+  ServiceModelTarget,
+  ServiceModelTargetInput,
+} from "@/api/types";
+import { ConfirmDialog, Drawer } from "@/components/ui/Overlay";
+import { QueryError } from "@/components/ui/QueryError";
+import { Table, type Column } from "@/components/ui/Table";
+import { useToast } from "@/components/ui/Toast";
+import { Badge, Button, EmptyState, ErrorText, Field, Input, PageHeader, Select, Spinner } from "@/components/ui/primitives";
+import { useI18n } from "@/i18n";
+import { api } from "@/lib/api";
+
+// SCOPES 与后端 model.ValidRouterScope 对齐；顺序即匹配优先级（具体 → 宽泛）。
+const SCOPES: RouterScope[] = ["key", "user", "group", "global"];
+
+// SCOPE_LABEL 是作用域到文案 key 的显式映射：t() 只接受字面量 key，
+// 拼接字符串会绕过类型检查，漏译在编译期就发现不了。
+const SCOPE_LABEL = {
+  key: "scope.key",
+  user: "scope.user",
+  group: "scope.group",
+  global: "scope.global",
+} as const;
+
+// EFFORT_OPTIONS 是 reasoning_effort 的可选等级（升序）；与后端 model.effortLevelLadder 同口径。
+const EFFORT_OPTIONS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/** defaultConfig 用策略下发的字段默认值拼出一个初始配置。 */
+function defaultConfig(strategy?: RouterStrategy): Record<string, unknown> {
+  const cfg: Record<string, unknown> = {};
+  for (const f of strategy?.fields ?? []) {
+    if (f.default !== undefined) cfg[f.key] = f.default;
+    else if (f.type === "bool") cfg[f.key] = false;
+    else if (f.type === "int") cfg[f.key] = 0;
+    else cfg[f.key] = "";
+  }
+  return cfg;
+}
+
+// parseConfig 容错解析策略配置：坏 JSON 时回落到空对象，避免整页崩掉。
+function parseConfig(raw: string): Record<string, unknown> {
+  try {
+    const v = JSON.parse(raw);
+    return typeof v === "object" && v !== null ? (v as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function emptyForm(strategies: RouterStrategy[]): ServiceModelInput {
+  const first = strategies[0];
+  return {
+    name: "",
+    display_name: "",
+    description: "",
+    enabled: true,
+    routing_strategy: first?.name ?? "",
+    routing_strategy_args: JSON.stringify(defaultConfig(first)),
+    context_window: 0,
+    max_output_tokens: 0,
+    supports_image: false,
+    effort_levels: [],
+  };
+}
+
+function formFrom(model: ServiceModel): ServiceModelInput {
+  return {
+    name: model.name,
+    display_name: model.display_name,
+    description: model.description,
+    enabled: model.enabled,
+    routing_strategy: model.routing_strategy,
+    routing_strategy_args: model.routing_strategy_args,
+    context_window: model.context_window,
+    max_output_tokens: model.max_output_tokens,
+    supports_image: model.supports_image,
+    effort_levels: model.effort_levels,
+  };
+}
+
+/**
+ * ServiceModelPage 是「模型服务」页：下游对外名清单 + 新建/编辑抽屉 + 候选边 + 预览。
+ *
+ * 下游名（service_models）是调用方唯一看到的模型名，其路由策略与候选上游都在这里配置；
+ * 表单不硬编码任何策略：策略与字段由 GET /admin/service-models/strategies 下发。
+ */
+export function ServiceModelPage() {
+  const { t } = useI18n();
+  const toast = useToast();
+  const client = useQueryClient();
+  const [editing, setEditing] = useState<ServiceModel | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [deleting, setDeleting] = useState<ServiceModel | null>(null);
+  const [targeting, setTargeting] = useState<ServiceModel | null>(null);
+  const [previewing, setPreviewing] = useState<ServiceModel | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const listQuery = useQuery({
+    queryKey: ["service-models"],
+    queryFn: () => api<{ service_models: ServiceModel[] }>("/admin/service-models"),
+  });
+  const strategiesQuery = useQuery({
+    queryKey: ["service-model-strategies"],
+    queryFn: () => api<{ strategies: RouterStrategy[] }>("/admin/service-models/strategies"),
+  });
+
+  const serviceModels = listQuery.data?.service_models ?? [];
+  const strategies = strategiesQuery.data?.strategies ?? [];
+
+  async function remove(model: ServiceModel) {
+    setBusy(true);
+    try {
+      await api("/admin/service-models/" + model.id, { method: "DELETE" });
+      await client.invalidateQueries({ queryKey: ["service-models"] });
+      toast(t("common.saved"), "success");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+      setDeleting(null);
+    }
+  }
+
+  async function toggle(model: ServiceModel, enabled: boolean) {
+    try {
+      await api("/admin/service-models/" + model.id, {
+        method: "PUT",
+        body: JSON.stringify({ enabled }),
+      });
+      await client.invalidateQueries({ queryKey: ["service-models"] });
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  const columns: Column<ServiceModel>[] = [
+    {
+      key: "name",
+      header: t("serviceModels.name"),
+      render: (m) => (
+        <div className="min-w-0">
+          <div className="truncate font-medium text-slate-800">{m.display_name || m.name}</div>
+          <div className="truncate font-mono text-xs text-slate-500" data-testid={"service-model-key-" + m.id}>
+            {m.name}
+          </div>
+        </div>
+      ),
+    },
+    {
+      key: "strategy",
+      header: t("serviceModels.strategy"),
+      render: (m) => (
+        <span className="rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-700">{m.routing_strategy}</span>
+      ),
+    },
+    {
+      key: "capabilities",
+      header: t("serviceModels.capabilities"),
+      render: (m) => (
+        <span className="text-xs text-slate-600">
+          {t("provider.capabilitiesSummary", {
+            context: m.context_window > 0 ? m.context_window : "—",
+            output: m.max_output_tokens > 0 ? m.max_output_tokens : "—",
+            efforts: m.effort_levels.join(",") || "—",
+          })}
+        </span>
+      ),
+    },
+    {
+      key: "enabled",
+      header: t("serviceModels.enabled"),
+      render: (m) => (
+        <label className="inline-flex items-center gap-2">
+          <input
+            type="checkbox"
+            checked={m.enabled}
+            onChange={(e) => void toggle(m, e.target.checked)}
+            data-testid={"service-model-enabled-" + m.id}
+          />
+          <span className={m.enabled ? "text-emerald-600" : "text-slate-400"}>
+            {m.enabled ? t("common.on") : t("common.off")}
+          </span>
+        </label>
+      ),
+    },
+    {
+      key: "actions",
+      header: "",
+      className: "text-right",
+      render: (m) => (
+        <div className="flex justify-end gap-1">
+          <Button variant="ghost" onClick={() => setTargeting(m)} data-testid={"service-model-targets-" + m.id}>
+            {t("serviceModels.targets")}
+          </Button>
+          <Button variant="ghost" onClick={() => setPreviewing(m)}>
+            {t("serviceModels.preview")}
+          </Button>
+          <Button variant="ghost" onClick={() => setEditing(m)}>
+            {t("common.edit")}
+          </Button>
+          <Button variant="ghost" className="text-red-600" onClick={() => setDeleting(m)}>
+            {t("common.delete")}
+          </Button>
+        </div>
+      ),
+    },
+  ];
+
+  if (listQuery.isError) {
+    return <QueryError error={listQuery.error} onRetry={() => void listQuery.refetch()} />;
+  }
+
+  return (
+    <section>
+      <PageHeader
+        title={t("serviceModels.title")}
+        actions={
+          <Button onClick={() => setCreating(true)} disabled={strategies.length === 0}>
+            {t("serviceModels.new")}
+          </Button>
+        }
+      />
+
+      <p className="mb-3 text-xs text-slate-500">{t("serviceModels.hint")}</p>
+
+      {listQuery.isLoading ? (
+        <Spinner label={t("common.loading")} />
+      ) : (
+        <Table
+          columns={columns}
+          rows={serviceModels}
+          rowKey={(m) => m.id}
+          empty={<EmptyState title={t("serviceModels.empty")} description={t("serviceModels.emptyHint")} />}
+        />
+      )}
+
+      {creating || editing ? (
+        <ServiceModelDrawer
+          model={editing}
+          strategies={strategies}
+          onClose={() => {
+            setCreating(false);
+            setEditing(null);
+          }}
+          onSaved={async () => {
+            await client.invalidateQueries({ queryKey: ["service-models"] });
+            setCreating(false);
+            setEditing(null);
+          }}
+        />
+      ) : null}
+
+      {targeting ? <TargetsDrawer model={targeting} onClose={() => setTargeting(null)} /> : null}
+
+      <PreviewDrawer model={previewing} onClose={() => setPreviewing(null)} />
+
+      <ConfirmDialog
+        open={deleting !== null}
+        title={t("serviceModels.deleteTitle")}
+        description={t("serviceModels.deleteMessage", { name: deleting?.name ?? "" })}
+        danger
+        busy={busy}
+        onCancel={() => setDeleting(null)}
+        onConfirm={() => (deleting ? void remove(deleting) : undefined)}
+      />
+    </section>
+  );
+}
+
+/** ServiceModelDrawer 新建或编辑一个下游名；策略字段由策略 schema 决定。 */
+function ServiceModelDrawer({
+  model,
+  strategies,
+  onClose,
+  onSaved,
+}: {
+  model: ServiceModel | null;
+  strategies: RouterStrategy[];
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+}) {
+  const { t } = useI18n();
+  const toast = useToast();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [form, setForm] = useState<ServiceModelInput>(() =>
+    model ? formFrom(model) : emptyForm(strategies),
+  );
+  const [config, setConfig] = useState<Record<string, unknown>>(() =>
+    model ? parseConfig(model.routing_strategy_args) : defaultConfig(strategies[0]),
+  );
+
+  const activeStrategy = strategies.find((s) => s.name === form.routing_strategy);
+  const set = <K extends keyof ServiceModelInput>(key: K, value: ServiceModelInput[K]) =>
+    setForm((f) => ({ ...f, [key]: value }));
+
+  function switchStrategy(name: string) {
+    const s = strategies.find((x) => x.name === name);
+    set("routing_strategy", name);
+    setConfig(defaultConfig(s));
+  }
+
+  async function save() {
+    setSaving(true);
+    setError(null);
+    try {
+      const body: ServiceModelInput = { ...form, routing_strategy_args: JSON.stringify(config) };
+      if (model) {
+        await api("/admin/service-models/" + model.id, { method: "PUT", body: JSON.stringify(body) });
+      } else {
+        await api("/admin/service-models", { method: "POST", body: JSON.stringify(body) });
+      }
+      toast(t("common.saved"), "success");
+      await onSaved();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Drawer
+      open
+      title={model ? t("serviceModels.editTitle") : t("serviceModels.newTitle")}
+      onClose={onClose}
+      footer={
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" onClick={onClose} disabled={saving}>
+            {t("common.cancel")}
+          </Button>
+          <Button onClick={() => void save()} disabled={saving || form.name.trim() === ""}>
+            {t("common.save")}
+          </Button>
+        </div>
+      }
+    >
+      <div className="space-y-4">
+        {error ? <div className="rounded bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div> : null}
+
+        <Field label={t("serviceModels.name")} hint={t("serviceModels.nameHint")}>
+          <Input
+            value={form.name}
+            onChange={(e) => set("name", e.target.value)}
+            data-testid="service-model-name"
+          />
+        </Field>
+        {model ? (
+          <p className="-mt-2 text-xs text-slate-500">
+            {t("serviceModels.nameKey")}: <span className="font-mono">{model.name_key}</span>
+          </p>
+        ) : null}
+
+        <Field label={t("serviceModels.displayName")} hint={t("serviceModels.displayNameHint")}>
+          <Input
+            value={form.display_name ?? ""}
+            onChange={(e) => set("display_name", e.target.value)}
+            data-testid="service-model-display-name"
+          />
+        </Field>
+
+        <Field label={t("serviceModels.description")}>
+          <Input value={form.description ?? ""} onChange={(e) => set("description", e.target.value)} />
+        </Field>
+
+        <label className="flex items-center gap-2 text-sm text-slate-700">
+          <input
+            type="checkbox"
+            checked={form.enabled ?? true}
+            onChange={(e) => set("enabled", e.target.checked)}
+            data-testid="service-model-form-enabled"
+          />
+          {t("serviceModels.enabled")}
+        </label>
+
+        <Field label={t("serviceModels.strategy")} hint={activeStrategy?.description}>
+          <Select
+            value={form.routing_strategy}
+            data-testid="service-model-strategy"
+            onChange={(e) => switchStrategy(e.target.value)}
+          >
+            {strategies.map((s) => (
+              <option key={s.name} value={s.name}>
+                {s.title || s.name}
+              </option>
+            ))}
+          </Select>
+        </Field>
+
+        <div className="border-t border-slate-200 pt-4">
+          <div className="mb-2 text-sm font-medium text-slate-700">{t("serviceModels.strategyConfig")}</div>
+          <div className="space-y-3">
+            {(activeStrategy?.fields ?? []).map((field) => (
+              <StrategyFieldInput
+                key={field.key}
+                field={field}
+                value={config[field.key]}
+                onChange={(v) => setConfig((c) => ({ ...c, [field.key]: v }))}
+              />
+            ))}
+          </div>
+        </div>
+
+        <div className="border-t border-slate-200 pt-4">
+          <div className="mb-2 text-sm font-medium text-slate-700">{t("serviceModels.capabilities")}</div>
+          <CapabilityFields form={form} set={set} />
+        </div>
+      </div>
+    </Drawer>
+  );
+}
+
+/** CapabilityFields 是下游名对外能力声明的输入块（仅展示，不参与网关强制）。 */
+function CapabilityFields({
+  form,
+  set,
+}: {
+  form: ServiceModelInput;
+  set: <K extends keyof ServiceModelInput>(key: K, value: ServiceModelInput[K]) => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <div className="space-y-2">
+      <p className="text-xs text-slate-500">{t("serviceModels.capabilitiesHint")}</p>
+      <Field label={t("model.contextWindow")} hint={t("model.contextWindowHint")}>
+        <Input
+          inputMode="numeric"
+          value={form.context_window ? String(form.context_window) : ""}
+          onChange={(e) => set("context_window", Number(e.target.value) || 0)}
+          placeholder="128000"
+          data-testid="service-model-context-window"
+        />
+      </Field>
+      <Field label={t("model.maxOutputTokens")} hint={t("model.maxOutputTokensHint")}>
+        <Input
+          inputMode="numeric"
+          value={form.max_output_tokens ? String(form.max_output_tokens) : ""}
+          onChange={(e) => set("max_output_tokens", Number(e.target.value) || 0)}
+          placeholder="8192"
+          data-testid="service-model-max-output-tokens"
+        />
+      </Field>
+      <label className="flex items-center gap-2 text-sm">
+        <input
+          type="checkbox"
+          checked={form.supports_image ?? false}
+          onChange={(e) => set("supports_image", e.target.checked)}
+          data-testid="service-model-supports-image"
+        />
+        {t("model.supportsImage")}
+      </label>
+      <div className="text-sm">{t("model.effortLevels")}</div>
+      <div className="flex flex-wrap gap-3 text-sm" data-testid="service-model-effort-levels">
+        {EFFORT_OPTIONS.map((level) => (
+          <label key={level} className="flex items-center gap-1">
+            <input
+              type="checkbox"
+              checked={(form.effort_levels ?? []).includes(level)}
+              onChange={(e) => {
+                const current = form.effort_levels ?? [];
+                set(
+                  "effort_levels",
+                  e.target.checked ? [...current, level] : current.filter((item) => item !== level),
+                );
+              }}
+            />
+            {level}
+          </label>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** StrategyFieldInput 按字段类型渲染控件（当前支持 string/int/bool/enum/model）。 */
+function StrategyFieldInput({
+  field,
+  value,
+  onChange,
+}: {
+  field: RouterStrategyField;
+  value: unknown;
+  onChange: (v: unknown) => void;
+}) {
+  const { t } = useI18n();
+
+  if (field.type === "bool") {
+    return (
+      <label className="flex items-center gap-2 text-sm text-slate-700">
+        <input type="checkbox" checked={Boolean(value)} onChange={(e) => onChange(e.target.checked)} />
+        <span>{field.title}</span>
+      </label>
+    );
+  }
+
+  if (field.type === "enum") {
+    return (
+      <Field label={field.title} hint={field.description}>
+        <Select value={String(value ?? "")} onChange={(e) => onChange(e.target.value)}>
+          {(field.enum ?? []).map((o) => (
+            <option key={o} value={o}>
+              {o}
+            </option>
+          ))}
+        </Select>
+      </Field>
+    );
+  }
+
+  if (field.type === "int") {
+    return (
+      <Field label={field.title} hint={field.description}>
+        <Input
+          type="number"
+          min={field.min}
+          max={field.max}
+          value={Number(value ?? 0)}
+          onChange={(e) => onChange(Number(e.target.value))}
+          data-testid={"strategy-field-" + field.key}
+        />
+      </Field>
+    );
+  }
+
+  if (field.type === "model") {
+    // model 类型指上游 provider model ID（决策模型是站点级直连，不经下游名）。
+    return (
+      <Field label={field.title} hint={field.description}>
+        <Input
+          type="number"
+          min={1}
+          value={Number(value ?? 0)}
+          onChange={(e) => onChange(Number(e.target.value))}
+          placeholder={t("serviceModels.modelIdPlaceholder")}
+          data-testid={"strategy-field-" + field.key}
+        />
+      </Field>
+    );
+  }
+
+  return (
+    <Field label={field.title} hint={field.description}>
+      <Input
+        value={String(value ?? "")}
+        onChange={(e) => onChange(e.target.value)}
+        data-testid={"strategy-field-" + field.key}
+      />
+    </Field>
+  );
+}
+
+/** TargetsDrawer 管理这个下游名的候选上游关联边（作用域 + 优先级 + 启停）。 */
+function TargetsDrawer({ model, onClose }: { model: ServiceModel; onClose: () => void }) {
+  const { t } = useI18n();
+  const toast = useToast();
+  const client = useQueryClient();
+  const [adding, setAdding] = useState<ServiceModelTargetInput>({
+    provider_model_id: 0,
+    scope: "global",
+    scope_id: 0,
+    priority: 0,
+    enabled: true,
+  });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const targets = useQuery({
+    queryKey: ["service-model-targets", model.id],
+    queryFn: () => api<{ targets: ServiceModelTarget[] }>("/admin/service-models/" + model.id + "/targets"),
+  });
+  // 候选上游清单：关联边只引上游 ID，下拉里用展示名降低手抄错误。
+  const providers = useQuery({
+    queryKey: ["provider-models"],
+    queryFn: () => api<{ models: ProviderModel[] }>("/admin/provider-models"),
+  });
+  const providerNames = useMemo(() => {
+    const map = new Map<number, string>();
+    (providers.data?.models ?? []).forEach((m) => map.set(m.id, m.model_name || m.model_id));
+    return map;
+  }, [providers.data]);
+
+  async function refresh() {
+    await client.invalidateQueries({ queryKey: ["service-model-targets", model.id] });
+    await client.invalidateQueries({ queryKey: ["service-models"] });
+  }
+
+  async function add() {
+    if (adding.provider_model_id <= 0) {
+      setError(t("serviceModels.targetRequired"));
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      await api("/admin/service-models/" + model.id + "/targets", {
+        method: "POST",
+        body: JSON.stringify({ ...adding, scope_id: adding.scope === "global" ? 0 : adding.scope_id }),
+      });
+      toast(t("common.saved"), "success");
+      setAdding({ provider_model_id: 0, scope: "global", scope_id: 0, priority: 0, enabled: true });
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function patch(target: ServiceModelTarget, body: Partial<ServiceModelTargetInput>) {
+    try {
+      await api("/admin/service-models/" + model.id + "/targets/" + target.id, {
+        method: "PUT",
+        body: JSON.stringify(body),
+      });
+      await refresh();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function remove(target: ServiceModelTarget) {
+    try {
+      await api("/admin/service-models/" + model.id + "/targets/" + target.id, { method: "DELETE" });
+      await refresh();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  const columns: Column<ServiceModelTarget>[] = [
+    {
+      key: "provider",
+      header: t("serviceModels.target"),
+      render: (row) => (
+        <span className="text-sm">
+          {providerNames.get(row.provider_model_id) ?? "—"}
+          <span className="ml-1 font-mono text-xs text-slate-500">#{row.provider_model_id}</span>
+        </span>
+      ),
+    },
+    {
+      key: "scope",
+      header: t("scope.label"),
+      render: (row) => (
+        <Select
+          value={row.scope}
+          data-testid={"target-scope-" + row.id}
+          onChange={(e) => void patch(row, { scope: e.target.value as RouterScope })}
+        >
+          {SCOPES.map((scope) => (
+            <option key={scope} value={scope}>
+              {t(SCOPE_LABEL[scope])}
+            </option>
+          ))}
+        </Select>
+      ),
+    },
+    {
+      key: "scope_id",
+      header: t("scope.id"),
+      render: (row) => (
+        <Input
+          type="number"
+          min={0}
+          value={row.scope_id}
+          disabled={row.scope === "global"}
+          data-testid={"target-scope-id-" + row.id}
+          onChange={(e) => void patch(row, { scope_id: Number(e.target.value) })}
+        />
+      ),
+    },
+    {
+      key: "priority",
+      header: t("scope.priority"),
+      render: (row) => (
+        <Input
+          type="number"
+          value={row.priority}
+          data-testid={"target-priority-" + row.id}
+          onChange={(e) => void patch(row, { priority: Number(e.target.value) })}
+        />
+      ),
+    },
+    {
+      key: "enabled",
+      header: t("serviceModels.enabled"),
+      render: (row) => (
+        <input
+          type="checkbox"
+          checked={row.enabled}
+          data-testid={"target-enabled-" + row.id}
+          onChange={(e) => void patch(row, { enabled: e.target.checked })}
+        />
+      ),
+    },
+    {
+      key: "actions",
+      header: "",
+      className: "text-right",
+      render: (row) => (
+        <Button variant="ghost" className="text-red-600" onClick={() => void remove(row)}>
+          {t("common.delete")}
+        </Button>
+      ),
+    },
+  ];
+
+  return (
+    <Drawer
+      open
+      title={t("serviceModels.targetsTitle", { name: model.name })}
+      onClose={onClose}
+      footer={
+        <Button variant="secondary" onClick={onClose}>
+          {t("common.close")}
+        </Button>
+      }
+    >
+      <div className="space-y-4">
+        <p className="text-xs text-slate-500">{t("serviceModels.targetsHint")}</p>
+
+        {targets.isError ? (
+          <QueryError error={targets.error} onRetry={() => void targets.refetch()} />
+        ) : targets.isLoading ? (
+          <Spinner label={t("common.loading")} />
+        ) : (
+          <Table
+            columns={columns}
+            rows={targets.data?.targets ?? []}
+            rowKey={(row) => row.id}
+            empty={<EmptyState title={t("serviceModels.targetsEmpty")} />}
+          />
+        )}
+
+        <div className="space-y-2 rounded-lg border border-slate-200 p-3">
+          <div className="text-sm font-medium text-slate-700">{t("serviceModels.addTarget")}</div>
+          <Field label={t("serviceModels.target")}>
+            <Select
+              value={adding.provider_model_id}
+              data-testid="new-target-provider"
+              onChange={(e) => setAdding({ ...adding, provider_model_id: Number(e.target.value) })}
+            >
+              <option value={0}>{t("common.select")}</option>
+              {(providers.data?.models ?? []).map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.model_name || m.model_id} (#{m.id})
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <div className="grid grid-cols-2 gap-2">
+            <Field label={t("scope.label")}>
+              <Select
+                value={adding.scope}
+                data-testid="new-target-scope"
+                onChange={(e) => setAdding({ ...adding, scope: e.target.value as RouterScope })}
+              >
+                {SCOPES.map((scope) => (
+                  <option key={scope} value={scope}>
+                    {t(SCOPE_LABEL[scope])}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            <Field label={t("scope.id")}>
+              <Input
+                type="number"
+                min={0}
+                value={adding.scope_id}
+                disabled={adding.scope === "global"}
+                data-testid="new-target-scope-id"
+                onChange={(e) => setAdding({ ...adding, scope_id: Number(e.target.value) })}
+              />
+            </Field>
+          </div>
+          <Field label={t("scope.priority")} hint={t("scope.priorityHint")}>
+            <Input
+              type="number"
+              value={adding.priority}
+              data-testid="new-target-priority"
+              onChange={(e) => setAdding({ ...adding, priority: Number(e.target.value) })}
+            />
+          </Field>
+          {error ? <ErrorText>{error}</ErrorText> : null}
+          <Button onClick={() => void add()} disabled={busy} data-testid="new-target-add">
+            {t("serviceModels.addTarget")}
+          </Button>
+        </div>
+      </div>
+    </Drawer>
+  );
+}
+
+/** PreviewDrawer 用一段消息预览这个下游名会把请求路由到哪个上游。 */
+function PreviewDrawer({ model, onClose }: { model: ServiceModel | null; onClose: () => void }) {
+  const { t } = useI18n();
+  const [keyID, setKeyID] = useState(0);
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<ServiceModelPreview | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const open = model !== null;
+  const [openedFor, setOpenedFor] = useState<ID | null>(null);
+  if (open && openedFor !== model.id) {
+    setOpenedFor(model.id);
+    setResult(null);
+    setError(null);
+  }
+
+  const payload = useMemo(
+    () => JSON.stringify({ api_key_id: Number(keyID), request: { messages: [{ role: "user", content: message }] } }),
+    [keyID, message],
+  );
+
+  async function run() {
+    if (!model) return;
+    setBusy(true);
+    setError(null);
+    setResult(null);
+    try {
+      setResult(
+        await api<ServiceModelPreview>("/admin/service-models/" + model.id + "/preview", {
+          method: "POST",
+          body: payload,
+        }),
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Drawer
+      open={open}
+      title={t("serviceModels.previewTitle")}
+      onClose={onClose}
+      footer={
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" onClick={onClose}>
+            {t("common.cancel")}
+          </Button>
+          <Button onClick={() => void run()} disabled={busy || !model}>
+            {t("serviceModels.previewRun")}
+          </Button>
+        </div>
+      }
+    >
+      <div className="space-y-4">
+        <p className="text-xs text-slate-500">{t("serviceModels.previewHint")}</p>
+        <Field label={t("serviceModels.previewKey")}>
+          <Input
+            type="number"
+            min={1}
+            value={keyID}
+            data-testid="preview-key"
+            onChange={(e) => setKeyID(Number(e.target.value))}
+          />
+        </Field>
+        <Field label={t("serviceModels.previewMessage")}>
+          <Input value={message} onChange={(e) => setMessage(e.target.value)} data-testid="preview-message" />
+        </Field>
+
+        {error ? <div className="rounded bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div> : null}
+        {busy ? <Spinner label={t("common.loading")} /> : null}
+
+        {result ? (
+          <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm" data-testid="service-model-preview-result">
+            <div className="text-slate-500">{t("serviceModels.previewResult")}</div>
+            <div className="mt-1 font-medium text-slate-800">{result.model_name || result.model_id}</div>
+            <div className="mt-2 flex flex-wrap gap-2 text-xs">
+              <span className="rounded bg-slate-200 px-2 py-0.5">{result.strategy}</span>
+              <span className="rounded bg-slate-200 px-2 py-0.5">{result.cause}</span>
+              <span className="rounded bg-slate-200 px-2 py-0.5">#{result.provider_model_id}</span>
+              {result.model_id ? <Badge>{result.model_id}</Badge> : null}
+            </div>
+          </div>
+        ) : null}
+      </div>
+    </Drawer>
+  );
+}

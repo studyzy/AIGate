@@ -99,7 +99,8 @@ vi.mock("@/lib/api", () => ({
       return Promise.resolve({ runs: [FIXTURES.run], total: 1, page: 1, page_size: 20 });
     }
     if (url === "/admin/guardrail-runs/11") return Promise.resolve(FIXTURES.run);
-    if (url === "/admin/models") return Promise.resolve({ models: [] });
+    if (url === "/admin/provider-models") return Promise.resolve({ models: [] });
+    if (url === "/admin/service-models") return Promise.resolve({ service_models: [] });
     if (url === "/admin/keys") return Promise.resolve({ keys: [] });
     if (url === "/admin/credentials") return Promise.resolve({ credentials: [] });
     return Promise.resolve({});

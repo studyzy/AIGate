@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
-import type { AIModelPrice, AIGateModel, PriceInput } from "@/api/types";
+import type { PriceInput, ProviderModel, ProviderModelPrice } from "@/api/types";
 import { ConfirmDialog, Drawer } from "@/components/ui/Overlay";
 import { QueryError } from "@/components/ui/QueryError";
 import { useToast } from "@/components/ui/Toast";
@@ -36,7 +36,7 @@ const ZERO_DRAFT: PriceDraft = {
   offpeak_output_micros: "0",
 };
 
-function draftFrom(price: AIModelPrice | null): PriceDraft {
+function draftFrom(price: ProviderModelPrice | null): PriceDraft {
   if (!price) return ZERO_DRAFT;
   return {
     peak_input_hit_micros: microsToInput(price.peak_input_hit_micros),
@@ -57,13 +57,13 @@ function timestampOf(local: string): number {
  * PriceEditor 是一个模型的价目快照抽屉：上方按生效时刻倒序列出版本，下方追加新快照。
  * 单价以币种单位录入（如 1.5 元/百万 token），提交前换算为整数微元；回显时反向换算。
  */
-export function PriceEditor({ model, onClose }: { model: AIGateModel; onClose: () => void }) {
+export function PriceEditor({ model, onClose }: { model: ProviderModel; onClose: () => void }) {
   const { t } = useI18n();
   const toast = useToast();
   const client = useQueryClient();
   const query = useQuery({
     queryKey: ["model-prices", model.id],
-    queryFn: () => api<{ prices: AIModelPrice[] }>("/admin/models/" + model.id + "/prices"),
+    queryFn: () => api<{ prices: ProviderModelPrice[] }>("/admin/provider-models/" + model.id + "/prices"),
   });
 
   const prices = query.data?.prices ?? [];
@@ -74,7 +74,7 @@ export function PriceEditor({ model, onClose }: { model: AIGateModel; onClose: (
   const [customCurrency, setCustomCurrency] = useState(
     model.currency !== "" && !CURRENCY_OPTIONS.includes(model.currency),
   );
-  // 两个开关是模型级配置（api_models 列），随本抽屉的「保存设置」提交，不随价目快照变化。
+  // 两个开关是上游模型级配置（provider_models 列），随本抽屉的「保存设置」提交，不随价目快照变化。
   const [peakPricing, setPeakPricing] = useState(model.enable_peak_pricing);
   const [upstreamCost, setUpstreamCost] = useState(model.use_upstream_cost);
   const [savingSettings, setSavingSettings] = useState(false);
@@ -83,7 +83,7 @@ export function PriceEditor({ model, onClose }: { model: AIGateModel; onClose: (
   const [peakHours, setPeakHours] = useState("{}");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [deleting, setDeleting] = useState<AIModelPrice | null>(null);
+  const [deleting, setDeleting] = useState<ProviderModelPrice | null>(null);
 
   // 用最新版本预填表单，管理员改一个数就能生成新快照；只在取到数据后一次性回填。
   const [hydrated, setHydrated] = useState(false);
@@ -102,7 +102,7 @@ export function PriceEditor({ model, onClose }: { model: AIGateModel; onClose: (
     const code = currency.trim().toUpperCase();
     setSavingSettings(true);
     try {
-      await api("/admin/models/" + model.id, {
+      await api("/admin/provider-models/" + model.id, {
         method: "PUT",
         body: JSON.stringify({
           currency: code,
@@ -110,7 +110,7 @@ export function PriceEditor({ model, onClose }: { model: AIGateModel; onClose: (
           use_upstream_cost: upstreamCost,
         }),
       });
-      await client.invalidateQueries({ queryKey: ["models"] });
+      await client.invalidateQueries({ queryKey: ["provider-models"] });
       await client.invalidateQueries({ queryKey: ["model-prices", model.id] });
       toast(t("common.saved"), "success");
     } catch (err) {
@@ -166,9 +166,9 @@ export function PriceEditor({ model, onClose }: { model: AIGateModel; onClose: (
         offpeak_input_miss_micros: payload.offpeak_input_miss_micros ?? 0,
         offpeak_output_micros: payload.offpeak_output_micros ?? 0,
       };
-      await api("/admin/models/" + model.id + "/prices", { method: "POST", body: JSON.stringify(body) });
+      await api("/admin/provider-models/" + model.id + "/prices", { method: "POST", body: JSON.stringify(body) });
       await client.invalidateQueries({ queryKey: ["model-prices", model.id] });
-      await client.invalidateQueries({ queryKey: ["models"] });
+      await client.invalidateQueries({ queryKey: ["provider-models"] });
       toast(t("common.saved"), "success");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -177,12 +177,12 @@ export function PriceEditor({ model, onClose }: { model: AIGateModel; onClose: (
     }
   }
 
-  async function remove(price: AIModelPrice) {
+  async function remove(price: ProviderModelPrice) {
     setBusy(true);
     try {
       await api("/admin/model-prices/" + price.id, { method: "DELETE" });
       await client.invalidateQueries({ queryKey: ["model-prices", model.id] });
-      await client.invalidateQueries({ queryKey: ["models"] });
+      await client.invalidateQueries({ queryKey: ["provider-models"] });
       toast(t("common.saved"), "success");
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err));
@@ -369,7 +369,7 @@ const FIELD_LABELS: Record<PriceField, MessageKey> = {
 // TIER_LABELS 是三个计价档位的展示名，顺序与 *_FIELDS 一致。
 const TIER_LABELS: MessageKey[] = ["price.inputHit", "price.inputMiss", "price.output"];
 
-function PriceLine({ prefix, price }: { prefix: "peak" | "offpeak"; price: AIModelPrice }) {
+function PriceLine({ prefix, price }: { prefix: "peak" | "offpeak"; price: ProviderModelPrice }) {
   const { t } = useI18n();
   const values =
     prefix === "peak"

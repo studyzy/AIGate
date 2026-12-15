@@ -9,7 +9,13 @@ export async function login(page: Page) {
   await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
 }
 
-/** seed 用 API 准备基础资源，避免每个用例都走一遍 UI。 */
+/**
+ * seed 用 API 准备基础资源，避免每个用例都走一遍 UI。
+ *
+ * 新的模型结构是两段式：上游 provider model（供应商 + 凭据 + 上游模型 ID）
+ * 经一条 global 候选边连到下游 service model（调用方看到的对外名）。
+ * 密钥只绑定下游名，`/v1/models` 与请求体里用的都是这个对外名。
+ */
 export async function seed(request: APIRequestContext, suffix: string) {
   const headers = { Authorization: "Bearer " + ADMIN_TOKEN };
   const credential = await request.post("/admin/credentials", {
@@ -19,7 +25,7 @@ export async function seed(request: APIRequestContext, suffix: string) {
   expect(credential.ok()).toBeTruthy();
   const credentialID = (await credential.json()).id as number;
 
-  const model = await request.post("/admin/models", {
+  const model = await request.post("/admin/provider-models", {
     headers,
     data: {
       provider: "openai",
@@ -34,6 +40,27 @@ export async function seed(request: APIRequestContext, suffix: string) {
   expect(model.ok()).toBeTruthy();
   const modelID = (await model.json()).id as number;
 
+  // 下游对外名：名字即调用方在 `model` 字段里填的值。
+  const serviceName = "svc-" + suffix;
+  const service = await request.post("/admin/service-models", {
+    headers,
+    data: {
+      name: serviceName,
+      display_name: "Mock " + suffix,
+      routing_strategy: "decision",
+      routing_strategy_args: JSON.stringify({ decision_model_id: modelID }),
+      enabled: true,
+    },
+  });
+  expect(service.ok()).toBeTruthy();
+  const serviceModelID = (await service.json()).id as number;
+
+  const target = await request.post("/admin/service-models/" + serviceModelID + "/targets", {
+    headers,
+    data: { provider_model_id: modelID, scope: "global", priority: 0, enabled: true },
+  });
+  expect(target.ok()).toBeTruthy();
+
   const user = await request.post("/admin/users", { headers, data: { username: "user-" + suffix } });
   expect(user.ok()).toBeTruthy();
   const userID = (await user.json()).id as number;
@@ -44,10 +71,71 @@ export async function seed(request: APIRequestContext, suffix: string) {
       name: "key-" + suffix,
       user_id: userID,
       max_tokens: 0,
-      bindings: [{ ai_model_id: modelID, role: "primary", sort_order: 0 }],
+      bindings: [{ service_model_id: serviceModelID }],
     },
   });
   expect(key.ok()).toBeTruthy();
   const keyBody = await key.json();
-  return { modelID, modelName: "Mock " + suffix, modelKey: "mock-model-" + suffix, token: keyBody.token as string };
+  return {
+    /** 上游模型主键：价目、连通性、用量明细的计价维度。 */
+    modelID,
+    serviceModelID,
+    modelName: "Mock " + suffix,
+    /** 调用方在请求体 `model` 字段里填的下游对外名。 */
+    modelKey: serviceName,
+    /** 上游 model_id：用量明细的 `model` 列与实际转发目标。 */
+    upstreamModelKey: "mock-model-" + suffix,
+    token: keyBody.token as string,
+  };
+}
+/** createCredential 建一条凭据并回 ID：上游模型只能经 credential_id 取密钥。 */
+export async function createCredential(request: APIRequestContext, name: string): Promise<number> {
+  const res = await request.post("/admin/credentials", {
+    headers: { Authorization: "Bearer " + ADMIN_TOKEN },
+    data: { name, description: "e2e", secrets: [{ key: "api_key", value: "sk-mock", location: "header" }] },
+  });
+  expect(res.ok()).toBeTruthy();
+  return (await res.json()).id as number;
+}
+
+/**
+ * createServiceModel 建一个下游对外名并连一条 global 候选边到给定上游模型。
+ * 策略固定用 decision：它只要求 decision_model_id 非零，最适合 e2e 造数据。
+ */
+export async function createServiceModel(
+  request: APIRequestContext,
+  input: { name: string; displayName?: string; providerModelID: number },
+): Promise<number> {
+  const headers = { Authorization: "Bearer " + ADMIN_TOKEN };
+  const created = await request.post("/admin/service-models", {
+    headers,
+    data: {
+      name: input.name,
+      display_name: input.displayName ?? input.name,
+      routing_strategy: "decision",
+      routing_strategy_args: JSON.stringify({ decision_model_id: input.providerModelID }),
+      enabled: true,
+    },
+  });
+  expect(created.ok()).toBeTruthy();
+  const serviceModelID = (await created.json()).id as number;
+
+  const target = await request.post("/admin/service-models/" + serviceModelID + "/targets", {
+    headers,
+    data: { provider_model_id: input.providerModelID, scope: "global", priority: 0, enabled: true },
+  });
+  expect(target.ok()).toBeTruthy();
+  return serviceModelID;
+}
+
+/** providerModelID 按上游 model_id 反查主键。 */
+export async function providerModelID(request: APIRequestContext, modelKey: string): Promise<number> {
+  const res = await request.get("/admin/provider-models", {
+    headers: { Authorization: "Bearer " + ADMIN_TOKEN },
+  });
+  expect(res.ok()).toBeTruthy();
+  const models = (await res.json()).models as { id: number; model_id: string }[];
+  const found = models.find((m) => m.model_id === modelKey);
+  expect(found).toBeTruthy();
+  return found!.id;
 }

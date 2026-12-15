@@ -1,0 +1,138 @@
+import { expect, test } from "@playwright/test";
+
+import { ADMIN_TOKEN, createServiceModel, login, providerModelID, seed } from "./helpers";
+
+// 模型服务页的用户路径：建下游名（策略表单由 StrategyDescriptor 渲染）
+// → 加候选上游边 → 预览路由结果。上游/凭据由 seed 造好。
+
+const HEADERS = { Authorization: "Bearer " + ADMIN_TOKEN };
+
+test("creates a model service from the strategy form, adds a target and previews it", async ({ page, request }) => {
+  const suffix = String(Date.now());
+  await seed(request, suffix);
+  const upstreamID = await providerModelID(request, "mock-model-" + suffix);
+  const serviceName = "svc-ui-" + suffix;
+
+  await login(page);
+  await page.getByRole("link", { name: "Model services" }).click();
+  await expect(page.getByRole("heading", { name: "Model services" })).toBeVisible();
+
+  await page.getByRole("button", { name: "New model service" }).click();
+  const dialog = page.getByRole("dialog", { name: "New model service" });
+
+  // 策略下拉来自 GET /admin/service-models/strategies，字段由 Describe() 下发。
+  const strategy = dialog.getByTestId("service-model-strategy");
+  await expect(strategy.locator("option")).not.toHaveCount(0);
+  await expect(strategy).toHaveValue("decision");
+
+  await dialog.getByTestId("service-model-name").fill(serviceName);
+  await dialog.getByTestId("service-model-display-name").fill("UI " + suffix);
+  await dialog.getByTestId("service-model-context-window").fill("128000");
+  await dialog.getByTestId("service-model-max-output-tokens").fill("8192");
+  await dialog.getByTestId("service-model-supports-image").check();
+  await dialog.getByTestId("service-model-effort-levels").getByRole("checkbox", { name: "high", exact: true }).check();
+  // decision 策略的必需字段：决策模型（站点级上游 provider model ID）。
+  await dialog.getByTestId("strategy-field-decision_model_id").fill(String(upstreamID));
+  await dialog.getByTestId("strategy-field-max_candidates").fill("3");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog).toHaveCount(0);
+
+  // 落库形状：name_key 由 name 归一化派生，策略配置被规范化（默认值补齐）。
+  const created = await request.get("/admin/service-models", { headers: HEADERS });
+  const list = (await created.json()).service_models as {
+    id: number;
+    name: string;
+    name_key: string;
+    routing_strategy: string;
+    routing_strategy_args: string;
+    context_window: number;
+    supports_image: boolean;
+    effort_levels: string[];
+  }[];
+  const svc = list.find((m) => m.name === serviceName);
+  expect(svc).toBeTruthy();
+  expect(svc!.name_key).toBe(serviceName.toLowerCase());
+  expect(svc!.routing_strategy).toBe("decision");
+  expect(JSON.parse(svc!.routing_strategy_args)).toMatchObject({
+    decision_model_id: upstreamID,
+    max_candidates: 3,
+  });
+  expect(svc!.context_window).toBe(128000);
+  expect(svc!.supports_image).toBe(true);
+  expect(svc!.effort_levels).toEqual(["high"]);
+
+  // 候选上游边：列表里编辑作用域/优先级，保存后落库。
+  const row = page.getByRole("row").filter({ hasText: serviceName }).first();
+  await row.getByRole("button", { name: "Upstreams" }).click();
+  const targets = page.getByRole("dialog", { name: /Candidate upstreams/ });
+  await expect(targets.getByText("No candidate upstreams yet")).toBeVisible();
+
+  await targets.getByTestId("new-target-provider").selectOption(String(upstreamID));
+  await targets.getByTestId("new-target-scope").selectOption("key");
+  await targets.getByTestId("new-target-scope-id").fill("7");
+  await targets.getByTestId("new-target-priority").fill("5");
+  await targets.getByTestId("new-target-add").click();
+
+  const enabled = targets.getByTestId(/^target-enabled-/).first();
+  await expect(enabled).toBeVisible();
+  await expect(enabled).toBeChecked();
+  const scopeSelect = targets.getByTestId(/^target-scope-/).first();
+  await expect(scopeSelect).toHaveValue("key");
+  // 抽屉的 × 与底部按钮都叫 Close，用 Escape 关闭避免 strict mode 冲突。
+  await page.keyboard.press("Escape");
+  await expect(targets).toHaveCount(0);
+
+  const targetsResp = await request.get("/admin/service-models/" + svc!.id + "/targets", { headers: HEADERS });
+  const rows = (await targetsResp.json()).targets as {
+    provider_model_id: number;
+    scope: string;
+    scope_id: number;
+    priority: number;
+  }[];
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({ provider_model_id: upstreamID, scope: "key", scope_id: 7, priority: 5 });
+
+  // 预览：用真实密钥跑一次策略判断。seed 造的密钥绑定了另一个下游名，
+  // 这里用独立的下游名 + 同一条 global 候选边，候选唯一故走 single_candidate。
+  const keys = await request.get("/admin/keys", { headers: HEADERS });
+  const keyID = ((await keys.json()).keys as { id: number }[])[0].id;
+  await request.post("/admin/service-models/" + svc!.id + "/targets", {
+    headers: HEADERS,
+    data: { provider_model_id: upstreamID, scope: "global", priority: 0, enabled: true },
+  });
+
+  await row.getByRole("button", { name: "Preview" }).click();
+  const preview = page.getByRole("dialog", { name: "Preview routing" });
+  await preview.getByTestId("preview-key").fill(String(keyID));
+  await preview.getByTestId("preview-message").fill("hello");
+  await preview.getByRole("button", { name: "Run preview" }).click();
+
+  const result = preview.getByTestId("service-model-preview-result");
+  await expect(result).toBeVisible();
+  await expect(result).toContainText("decision");
+  await expect(result).toContainText("#" + upstreamID);
+});
+
+test("deletes a model service and its edges", async ({ page, request }) => {
+  const suffix = "del-" + String(Date.now());
+  await seed(request, suffix);
+  const upstreamID = await providerModelID(request, "mock-model-" + suffix);
+  const serviceName = await createServiceModel(request, {
+    name: "svc-del-" + suffix,
+    providerModelID: upstreamID,
+  });
+  expect(serviceName).toBeGreaterThan(0);
+
+  await login(page);
+  await page.getByRole("link", { name: "Model services" }).click();
+  const row = page.getByRole("row").filter({ hasText: "svc-del-" + suffix }).first();
+  await expect(row).toBeVisible();
+  await row.getByRole("button", { name: "Delete" }).click();
+  const confirm = page.getByRole("alertdialog");
+  await expect(confirm).toBeVisible();
+  await confirm.getByRole("button", { name: "Confirm" }).click();
+  await expect(row).toHaveCount(0);
+
+  const gone = await request.get("/admin/service-models/" + serviceName, { headers: HEADERS });
+  expect(gone.status()).toBe(404);
+});
