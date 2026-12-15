@@ -32,7 +32,10 @@ import (
 	"aigate/internal/crypto"
 	"aigate/internal/event"
 	"aigate/internal/guardrail"
-	_ "aigate/internal/guardrail/keyword" // 空导入：init() 注册 keyword kind，Start 加载快照前必须完成
+	_ "aigate/internal/guardrail/decision"  // 空导入：init() 注册 decision_model kind
+	_ "aigate/internal/guardrail/httpguard" // 空导入：init() 注册 http kind
+	_ "aigate/internal/guardrail/keyword"   // 空导入：init() 注册 keyword kind，Start 加载快照前必须完成
+	_ "aigate/internal/guardrail/llmjudge"  // 空导入：init() 注册 llm_judge kind
 	"aigate/internal/httpx"
 	"aigate/internal/model"
 	"aigate/internal/provider"
@@ -283,11 +286,9 @@ func run() error {
 	// 排空请求日志：与其余 Stop 共用同一 10s 停机预算；plugin.Close() 由 writer.Stop 负责。
 	writer.Stop(shutdownCtx)
 	event.SetDefault(nil)
-	// eng.Stop 会 close(ch)，之后在途请求的 Submit 只增 Dropped 计数、尾部审计静默丢失；
-	// 因此必须排在 srv.Shutdown 排空被护栏保护的数据面 handler 之后（共用同一 10s 预算）。
-	if err := eng.Stop(shutdownCtx); err != nil {
-		slog.Warn("guardrail engine stop incomplete", "error", err)
-	}
+	// 共用同一 10s 预算，且排在 srv.Shutdown 排空数据面 handler 之后：
+	// 先排空 logging_only 队列，再停引擎运行记录写入器（顺序见 stopGuardrail）。
+	stopGuardrail(shutdownCtx, eng)
 	usage.Stop(shutdownCtx)
 	dispatcher.Stop(shutdownCtx)
 	slog.Info("stopped",
@@ -300,6 +301,21 @@ func run() error {
 
 // guardrailRunPruneInterval 是护栏运行记录的清理周期（与 webhook 投递记录清理一致，每小时一次）。
 const guardrailRunPruneInterval = time.Hour
+
+// stopGuardrail 执行护栏侧的停机序列：先排空 logging_only 队列，再停引擎。
+//
+// eng.Stop 只排空 guardrail_runs 写入器；LoggingDispatcher 是独立的有界队列，
+// 不排空它的话尾部日志副本审计会静默丢失。顺序不可交换：dispatcher 的异步扫描
+// 还会写运行记录，必须先等它跑完再 close 运行记录队列。两者共用停机 ctx 预算，
+// 错误只记 Warn，不中断其余 shutdown 步骤。
+func stopGuardrail(ctx context.Context, eng *guardrail.Engine) {
+	if err := eng.LoggingDispatcher().Stop(ctx); err != nil {
+		slog.Warn("guardrail logging dispatcher drain incomplete", "error", err)
+	}
+	if err := eng.Stop(ctx); err != nil {
+		slog.Warn("guardrail engine stop incomplete", "error", err)
+	}
+}
 
 // guardrailRunPruneStopTimeout 是清理循环退出等待的兜底上界：
 // 这个 defer 在 10s 停机预算之外执行，不能让底层驱动忽略 cancel 时无限挂住 run()。

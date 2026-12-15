@@ -445,6 +445,32 @@ func TestJudgeOverallScoreIsSelfReportedAndClamped(t *testing.T) {
 	}
 }
 
+// TestJudgeTopLevelActionLogFlags 钉死设计 §动作优先级：顶层 action 是 llm_judge 的
+// 唯一动作来源，未达阈值时 log 产出 flag（只记录），block/省略产出 block。
+func TestJudgeTopLevelActionLogFlags(t *testing.T) {
+	f := newJudgeFixture(t)
+	f.upstream.setReply(func(int) (int, string) {
+		return http.StatusOK, `{"verdicts":[],"overall_score":10}`
+	}, 0)
+	for _, tc := range []struct {
+		name, action string
+		want         guardrail.Action
+	}{
+		{"log", "log", guardrail.ActionFlag},
+		{"block", "block", guardrail.ActionBlock},
+		{"omitted", "", guardrail.ActionBlock},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := evalInput("request", []string{"text"}, nil)
+			in.Action = tc.action
+			v := mustEvaluate(t, f.kind, f.cfg, in)
+			if v.Action != tc.want {
+				t.Errorf("Action = %q, want %q (top-level action = %q)", v.Action, tc.want, tc.action)
+			}
+		})
+	}
+}
+
 func TestJudgeScoreUnparseableFailsOpen(t *testing.T) {
 	f := newJudgeFixture(t)
 	f.upstream.setReply(func(int) (int, string) {
@@ -565,11 +591,16 @@ func TestJudgeSharedInstanceConcurrent(t *testing.T) {
 
 // startEngine 用一条 fail_open 的 llm_judge 护栏装配引擎，返回 request id。
 func startEngine(t *testing.T, f *judgeFixture) *guardrail.Engine {
+	return startEngineWithAction(t, f, "block")
+}
+
+// startEngineWithAction 与 startEngine 相同，但可指定顶层 action（设计 §动作优先级）。
+func startEngineWithAction(t *testing.T, f *judgeFixture, action string) *guardrail.Engine {
 	t.Helper()
 	ctx := context.Background()
 	g := &model.Guardrail{
 		Name: "judge-test", Kind: "llm_judge", Enabled: true,
-		EventHooks: `["pre_call"]`, Action: "block", FailureMode: "fail_open",
+		EventHooks: `["pre_call"]`, Action: action, FailureMode: "fail_open",
 		StreamMode: "observe", TimeoutMS: 5000, Config: f.cfg,
 	}
 	if err := f.store.CreateGuardrail(ctx, g); err != nil {
@@ -585,6 +616,46 @@ func startEngine(t *testing.T, f *judgeFixture) *guardrail.Engine {
 		t.Fatalf("start engine: %v", err)
 	}
 	return eng
+}
+
+// TestJudgeTopLevelActionPropagatesToDecisionAndRuns 证明顶层 action 经
+// snapshotEntry → EvalInput → llmjudge 传导，聚合动作与 guardrail_runs.action 一致。
+func TestJudgeTopLevelActionPropagatesToDecisionAndRuns(t *testing.T) {
+	for _, tc := range []struct {
+		name, action string
+		want         guardrail.Action
+	}{
+		{"log flags", "log", guardrail.ActionFlag},
+		{"block blocks", "block", guardrail.ActionBlock},
+		{"omitted blocks", "", guardrail.ActionBlock},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newJudgeFixture(t)
+			f.upstream.setReply(func(int) (int, string) {
+				return http.StatusOK, `{"verdicts":[],"overall_score":10}`
+			}, 0)
+			eng := startEngineWithAction(t, f, tc.action)
+			surface := guardrail.NewChatRequestSurface(map[string]any{
+				"messages": []any{map[string]any{"role": "user", "content": "ACTION_TEXT_21"}},
+			})
+			dec, err := eng.Before(context.Background(), surface, guardrail.Meta{
+				RequestID: "req-engine", Route: "chat.completions", InputType: "request",
+			})
+			if err != nil {
+				t.Fatalf("Before 失败: %v", err)
+			}
+			if dec.Action != tc.want {
+				t.Errorf("Decision.Action = %q, want %q", dec.Action, tc.want)
+			}
+			if len(dec.Results) != 1 || dec.Results[0].Action != tc.want {
+				t.Fatalf("Results = %+v, want one %q result", dec.Results, tc.want)
+			}
+			rows := runRows(t, f, eng)
+			if len(rows) != 1 || rows[0].Action != string(tc.want) {
+				t.Fatalf("guardrail_runs.action = %+v, want %q", rows, tc.want)
+			}
+		})
+	}
 }
 
 func runRows(t *testing.T, f *judgeFixture, eng *guardrail.Engine) []model.GuardrailRun {

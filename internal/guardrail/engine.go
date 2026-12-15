@@ -277,6 +277,7 @@ func (e *Engine) Test(ctx context.Context, id uint, texts []string, m Meta) (*De
 		Texts:     append([]string(nil), texts...),
 		Units:     make([]TextUnit, len(texts)),
 		Event:     m.Event,
+		Action:    entry.action,
 		Route:     m.Route,
 		RequestID: m.RequestID,
 		APIKeyID:  m.APIKeyID,
@@ -550,7 +551,11 @@ func (e *Engine) evaluate(
 		timeout = defaultGuardrailTimeout
 	}
 	evalCtx, cancel := context.WithTimeout(ctx, timeout)
-	verdict, err := entry.impl.Evaluate(evalCtx, in, entry.config)
+	// 顶层 action 按条目判定：非 mask 类护栏并发共享同一个 in，绝不能原地改写它，
+	// 否则不同护栏会互相串值且在 -race 下踩数据竞争。用浅拷贝逐条填入。
+	evalIn := *in
+	evalIn.Action = entry.action
+	verdict, err := entry.impl.Evaluate(evalCtx, &evalIn, entry.config)
 	// 必须在 cancel 之前取 ctx 的终止原因：cancel() 会把 Err 改写成 Canceled，
 	// 之后就无法区分「超时」与「调用方取消」。
 	ctxErr := evalCtx.Err()
@@ -858,6 +863,7 @@ func (e *Engine) buildEntry(g *model.Guardrail) *snapshotEntry {
 		kind:       g.Kind,
 		enabled:    g.Enabled,
 		config:     json.RawMessage(g.Config),
+		action:     strings.TrimSpace(g.Action),
 		timeoutMS:  g.TimeoutMS,
 		streamMode: strings.TrimSpace(g.StreamMode),
 	}

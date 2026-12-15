@@ -31,8 +31,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 	"unicode/utf8"
 
+	"aigate/internal/auth"
 	"aigate/internal/dto"
 	"aigate/internal/guardrail"
 	"aigate/internal/guardrail/preset"
@@ -83,6 +86,14 @@ var guardrailCapabilities = map[string]guardrailCapability{
 var defaultGuardrailCapability = guardrailCapability{
 	actions: []string{"allow", "flag", "block"}, failureModes: []string{"fail_open", "fail_closed"},
 	defaultFailureMode: "fail_closed",
+}
+
+// guardrailKindDefaultTimeoutMS 是自带 config.timeout 的类型在省略该键时的类型默认值，
+// 与各 Kind 的 parseConfig 默认值一致（设计 §6.3「两者都缺省时用类型默认值」）。
+var guardrailKindDefaultTimeoutMS = map[string]int{
+	"llm_judge":      10000,
+	"decision_model": 30000,
+	"http":           3000,
 }
 
 // GuardrailErrorStatus 把护栏引擎哨兵映射为管理面 HTTP 状态码（设计 §5.6、Task 4 复查裁决）：
@@ -324,7 +335,44 @@ func normalizeGuardrailWrite(ctx context.Context, store *model.Store, req *guard
 	if err := impl.Validate(json.RawMessage(v.Config)); err != nil {
 		return nil, fmt.Errorf("invalid %s config: %w", v.Kind, err)
 	}
+	// kind 配置里的 timeout 优先于顶层 timeout_ms（设计 §6.3）：落库的 timeout_ms
+	// 是引擎施加的父 deadline，若仍按 5000ms 兜底会把 Kind 自己的调用侧超时
+	// 截断成 min(timeout_ms, cfg.timeout)，配置的 "30s" 实际只有 5s。
+	derived, err := deriveTimeoutFromKindConfig(v.Kind, v.Config)
+	if err != nil {
+		return nil, err
+	}
+	if derived > 0 {
+		v.TimeoutMS = derived
+	}
 	return v, nil
+}
+
+// deriveTimeoutFromKindConfig 按 kind 配置的 timeout 派生 timeout_ms；返回 0 表示该
+// 类型没有自带 timeout，顶层 timeout_ms 保持不动。显式 timeout_ms 的 100..60000
+// 范围校验已在调用方独立执行，派生值夹紧到同一范围，不绕过列约束。
+func deriveTimeoutFromKindConfig(kind, config string) (int, error) {
+	var cfg struct {
+		Timeout string `json:"timeout"`
+	}
+	if err := json.Unmarshal([]byte(config), &cfg); err != nil {
+		return 0, fmt.Errorf("invalid guardrail config: %v", err)
+	}
+	if cfg.Timeout == "" {
+		return guardrailKindDefaultTimeoutMS[kind], nil
+	}
+	d, err := time.ParseDuration(cfg.Timeout)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("invalid %s guardrail timeout %q", kind, cfg.Timeout)
+	}
+	ms := int(d / time.Millisecond)
+	if ms < 100 {
+		ms = 100
+	}
+	if ms > 60000 {
+		ms = 60000
+	}
+	return ms, nil
 }
 
 // validateHTTPGuardrailConfig 校验远程护栏配置里管理面专属的两条约束。
@@ -674,6 +722,51 @@ func handlePutGuardrailBindings(store *model.Store, eng *guardrail.Engine) http.
 
 const guardrailTestNote = "test is not restricted by event_hooks; it does not write guardrail_runs or send webhooks, and judge/decision/http guardrails may call upstream services"
 
+// /test 会真实调用裁判/决策/远程上游（设计 §6.3:1223）：进程内按管理员用户 ID
+// 固定计数窗口限流，避免管理员 token 无限次触发调用形成成本放大/DoS 面。
+// stdlib 即可，不引依赖、不阻塞数据面。
+const (
+	guardrailTestRateLimit  = 20
+	guardrailTestRateWindow = time.Minute
+)
+
+type guardrailTestWindow struct {
+	start time.Time
+	count int
+}
+
+type guardrailTestLimiter struct {
+	mu      sync.Mutex
+	windows map[uint]guardrailTestWindow
+}
+
+func newGuardrailTestLimiter() *guardrailTestLimiter {
+	return &guardrailTestLimiter{windows: make(map[uint]guardrailTestWindow)}
+}
+
+// allow 判定某管理员在窗口内是否还能再触发一次真实上游调用。
+func (l *guardrailTestLimiter) allow(userID uint, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	w := l.windows[userID]
+	if w.start.IsZero() || now.Sub(w.start) >= guardrailTestRateWindow {
+		w = guardrailTestWindow{start: now}
+		// 顺手清掉过期桶：管理员数量有限，不让窗口表随进程时间无界增长。
+		for id, old := range l.windows {
+			if now.Sub(old.start) >= guardrailTestRateWindow {
+				delete(l.windows, id)
+			}
+		}
+	}
+	if w.count >= guardrailTestRateLimit {
+		l.windows[userID] = w
+		return false
+	}
+	w.count++
+	l.windows[userID] = w
+	return true
+}
+
 type guardrailTestMetadata struct {
 	Model     string `json:"model"`
 	Stage     string `json:"stage"`
@@ -684,6 +777,7 @@ type guardrailTestMetadata struct {
 }
 
 func handleGuardrailTest(eng *guardrail.Engine) http.HandlerFunc {
+	limiter := newGuardrailTestLimiter() // 每次路由装配一个实例，生产即进程内单例
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := httpx.ParseUintID(r, "id")
 		if !ok {
@@ -714,6 +808,17 @@ func handleGuardrailTest(eng *guardrail.Engine) http.HandlerFunc {
 		}
 		if eng == nil {
 			httpx.WriteError(w, http.StatusServiceUnavailable, "guardrail engine is not available")
+			return
+		}
+		// 限流排在基本校验之后、真实调用之前：畸形请求与 503 不消耗配额。
+		// 路由恒经 RequireAdmin；异常缺失用户时按共享桶计，绝不退化成无限流。
+		var userID uint
+		if u, ok := auth.UserFromContext(r.Context()); ok {
+			userID = u.ID
+		}
+		if !limiter.allow(userID, time.Now()) {
+			httpx.WriteError(w, http.StatusTooManyRequests,
+				"guardrail test rate limit exceeded; try again later")
 			return
 		}
 		dec, err := eng.Test(r.Context(), id, *req.Texts, guardrail.Meta{
@@ -855,17 +960,19 @@ func handleInstantiateGuardrailTemplate(store *model.Store, eng *guardrail.Engin
 }
 
 // writeTemplateError 把模板层的哨兵映射为管理面状态码：
-// 未知模板 404、参数/模型校验 400、llm_enrichment 失败 502、依赖不可用 503、其余 500。
+// 未知模板 404、依赖不可用 503、参数/模型校验 400、llm_enrichment 失败 502、其余 500。
 func writeTemplateError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, template.ErrUnknownTemplate):
 		httpx.WriteError(w, http.StatusNotFound, err.Error())
+	// 模板层用双 %w 同时包了 ErrInvalidParameter 与底层 ErrGuardrailUnavailable，
+	// 可用性哨兵必须先判，否则 DB/依赖瞬时故障会被误归成 400。
+	case errors.Is(err, guardrail.ErrGuardrailUnavailable):
+		httpx.WriteError(w, http.StatusServiceUnavailable, err.Error())
 	case errors.Is(err, template.ErrInvalidParameter), errors.Is(err, guardrail.ErrInvalidConfig):
 		httpx.WriteError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, template.ErrEnrichment):
 		httpx.WriteError(w, http.StatusBadGateway, err.Error())
-	case errors.Is(err, guardrail.ErrGuardrailUnavailable):
-		httpx.WriteError(w, http.StatusServiceUnavailable, err.Error())
 	default:
 		writeInternalError(w, err)
 	}

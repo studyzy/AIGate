@@ -76,9 +76,12 @@ type snapshotEntry struct {
 	kind string
 	impl Kind
 
-	enabled     bool
-	hooks       map[Event]struct{}
-	config      json.RawMessage
+	enabled bool
+	hooks   map[Event]struct{}
+	config  json.RawMessage
+	// action 是顶层动作（guardrails.action 列）。快照期从 DB 读入，请求期由
+	// evaluate 填入 EvalInput.Action，避免共享快照与共享 EvalInput 被改写。
+	action      string
 	timeoutMS   int
 	failureMode string // 归一化后的存储态：fail_closed / fail_open（空值与非法值按 fail_closed）
 	failClosed  bool   // 失败时是否阻断

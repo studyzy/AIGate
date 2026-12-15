@@ -308,9 +308,12 @@ func (k *kind) Evaluate(
 		Detail: detail,
 	}
 	if !passed {
-		// 顶层 action=log 无法经 Kind.Evaluate 传入（EvalInput 无该字段）；
-		// logging_only 由引擎降级为 flag，其余按 block（对齐 on_failure 默认）。
+		// 顶层 action 是本类型唯一的动作来源（设计 §动作优先级）：log 只记录不拦截，
+		// block/省略则阻断（默认动作）。
 		v.Action = guardrail.ActionBlock
+		if in.Action == "log" {
+			v.Action = guardrail.ActionFlag
+		}
 		v.Reason = fmt.Sprintf("LLM judge rejected %s: score below threshold", inputType)
 	}
 	return v, nil

@@ -82,6 +82,11 @@ type EvalInput struct {
 	// InputType 是输入侧别：request / response。
 	// pre_call 与 logging_only 的请求侧为 request，post_call 与 logging_only 的响应侧为 response。
 	InputType string
+	// Action 是该护栏在 guardrails.action 列上的顶层动作（block | log | ...）。
+	// 只有以顶层 action 为动作来源的类型才读它（当前仅 llm_judge）；其余类型
+	// 按设计 §动作优先级 忽略，避免同一份配置出现两套动作来源。
+	// 引擎按条目逐次填入，Kind.Evaluate 收到的永远是本次护栏自己的值。
+	Action string
 }
 
 // Verdict 是单条护栏的裁决。

@@ -28,7 +28,8 @@ import (
 	"aigate/internal/admin"
 	"aigate/internal/billing"
 	"aigate/internal/guardrail"
-	_ "aigate/internal/guardrail/keyword" // 注册 keyword 类型（测试装配等价 main 的空导入）
+	_ "aigate/internal/guardrail/keyword"  // 注册 keyword 类型（测试装配等价 main 的空导入）
+	_ "aigate/internal/guardrail/llmjudge" // 注册 llm_judge 类型（kind 配置 timeout 派生用例）
 	"aigate/internal/httpx"
 	"aigate/internal/model"
 	"aigate/internal/protocol"
@@ -944,4 +945,113 @@ func TestGuardrailTemplateEnrichmentFailureIs502(t *testing.T) {
 	if len(rows) != 0 {
 		t.Errorf("guardrails after failed enrichment = %d, want 0", len(rows))
 	}
+}
+
+// ---------------------------------------------------------------------------
+// 收尾必办：kind 配置 timeout 派生、/test 限流、模板依赖失败状态码
+// ---------------------------------------------------------------------------
+
+// judgeBody 返回一份合法的最小 llm_judge 创建请求；timeout 为空时省略 config.timeout。
+func judgeBody(name, timeout string) map[string]any {
+	cfg := map[string]any{
+		"model_id": 1,
+		"criteria": []map[string]any{{"name": "policy", "description": "是否违反政策", "weight": 100}},
+	}
+	if timeout != "" {
+		cfg["timeout"] = timeout
+	}
+	return map[string]any{
+		"name": name, "kind": "llm_judge", "event_hooks": []string{"pre_call"}, "config": cfg,
+	}
+}
+
+// TestGuardrailTimeoutDerivedFromKindConfig 覆盖设计 §6.3:1196：kind 配置里的
+// timeout 优先于顶层 timeout_ms，落库的 timeout_ms 必须供引擎作父 deadline。
+func TestGuardrailTimeoutDerivedFromKindConfig(t *testing.T) {
+	srv, store, token, _ := newGuardrailServer(t)
+	created := createGuardrail(t, srv, token, judgeBody("judge-timeout", "30s"))
+	if created.TimeoutMS != 30000 {
+		t.Errorf("created timeout_ms = %d, want 30000 (config.timeout=30s)", created.TimeoutMS)
+	}
+	row, err := store.GetGuardrail(context.Background(), created.ID)
+	if err != nil {
+		t.Fatalf("read stored guardrail: %v", err)
+	}
+	if row.TimeoutMS != 30000 {
+		t.Errorf("stored timeout_ms = %d, want 30000 (engine parent deadline must not be 5s)", row.TimeoutMS)
+	}
+
+	// 显式 timeout_ms 也不能覆盖自带 timeout 的类型。
+	status, raw := doRequest(t, srv, http.MethodPut, "/admin/guardrails/"+itoa(created.ID), token,
+		map[string]any{"timeout_ms": 1200})
+	assertStatus(t, status, http.StatusOK, raw)
+	if got := mustDecode[guardrailItem](t, raw).TimeoutMS; got != 30000 {
+		t.Errorf("updated timeout_ms = %d, want 30000 (kind config wins)", got)
+	}
+
+	// 顶层 timeout_ms 的 100-60000 校验不能因派生而失效。
+	for _, bad := range []int{99, 60001} {
+		body := judgeBody("judge-bad-ms-"+itoa(uint(bad)), "30s")
+		body["timeout_ms"] = bad
+		status, raw = doRequest(t, srv, http.MethodPost, "/admin/guardrails", token, body)
+		assertStatus(t, status, http.StatusBadRequest, raw)
+		if !strings.Contains(decodeError(t, raw).Error.Message, "timeout_ms") {
+			t.Errorf("timeout_ms=%d error = %q, want timeout_ms range error", bad,
+				decodeError(t, raw).Error.Message)
+		}
+	}
+
+	// config.timeout 省略时按类型默认值落库（llm_judge 缺省 10s）。
+	def := createGuardrail(t, srv, token, judgeBody("judge-default-timeout", ""))
+	if def.TimeoutMS != 10000 {
+		t.Errorf("default timeout_ms = %d, want 10000 (llm_judge default)", def.TimeoutMS)
+	}
+
+	// 无自带 timeout 的类型仍由顶层 timeout_ms 决定。
+	keyword := keywordBody("keyword-explicit-timeout")
+	keyword["timeout_ms"] = 1200
+	if got := createGuardrail(t, srv, token, keyword).TimeoutMS; got != 1200 {
+		t.Errorf("keyword timeout_ms = %d, want 1200", got)
+	}
+}
+
+// TestGuardrailTestRateLimitByAdmin 覆盖设计 §6.3:1223：测试面板按管理员维度限流，
+// 拦住管理员 token 无限次触发真实上游调用；配额按用户独立。
+func TestGuardrailTestRateLimitByAdmin(t *testing.T) {
+	srv, store, token, _ := newGuardrailServer(t)
+	created := createGuardrail(t, srv, token, keywordBody("rate-limited"))
+	path := "/admin/guardrails/" + itoa(created.ID) + "/test"
+	body := map[string]any{"texts": []string{"forbidden"}}
+	const limit = 20
+
+	for i := 1; i <= limit; i++ {
+		status, raw := doRequest(t, srv, http.MethodPost, path, token, body)
+		if status != http.StatusOK {
+			t.Fatalf("第 %d 次 /test status = %d, want 200, body: %s", i, status, raw)
+		}
+	}
+	status, raw := doRequest(t, srv, http.MethodPost, path, token, body)
+	assertStatus(t, status, http.StatusTooManyRequests, raw)
+	if msg := decodeError(t, raw).Error.Message; !strings.Contains(msg, "rate limit") {
+		t.Errorf("429 message = %q, want rate limit hint", msg)
+	}
+
+	// 另一个管理员有独立配额，不被前一个管理员耗尽。
+	_, token2 := seedUser(t, store, "root2", model.RoleAdmin, true)
+	status, raw = doRequest(t, srv, http.MethodPost, path, token2, body)
+	assertStatus(t, status, http.StatusOK, raw)
+}
+
+// TestGuardrailTemplateDependencyFailureIs503 钉死 Task 22 审查 Minor 修复：
+// ResolveChatModel 失败同时包了 ErrInvalidParameter 与 ErrGuardrailUnavailable，
+// 可用性哨兵必须先判，DB/依赖瞬时故障不能落到 400。
+func TestGuardrailTemplateDependencyFailureIs503(t *testing.T) {
+	srv, _, token, _ := newGuardrailServer(t)
+	status, raw := doRequest(t, srv, http.MethodPost,
+		"/admin/guardrails/templates/aviation-operations-security/instantiate", token,
+		map[string]any{
+			"parameters": map[string]string{"brand_name": "Acme Airlines"},
+			"model_id":   99999, // 不存在的模型 → ResolveChatModel 报 ErrGuardrailUnavailable
+		})
+	assertStatus(t, status, http.StatusServiceUnavailable, raw)
 }

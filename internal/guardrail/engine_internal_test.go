@@ -85,6 +85,7 @@ func (k *engineTestKind) Evaluate(_ context.Context, in *EvalInput, _ json.RawMe
 		Units:     append([]TextUnit(nil), in.Units...),
 		Messages:  append([]Message(nil), in.Messages...),
 		Event:     in.Event,
+		Action:    in.Action,
 		Route:     in.Route,
 		RequestID: in.RequestID,
 		Model:     in.Model,
@@ -1774,5 +1775,99 @@ func TestHardFailExemptInStreamingObserve(t *testing.T) {
 	}
 	if dec.View != MaskedNone {
 		t.Errorf("Observe 的 View = %q, want MaskedNone", dec.View)
+	}
+}
+
+// TestSnapshotEntryPropagatesTopLevelAction 覆盖 B 项的契约链：DB 列 → snapshotEntry
+// → EvalInput（请求路径与管理面 /test 两条路径都必须传播）。
+func TestSnapshotEntryPropagatesTopLevelAction(t *testing.T) {
+	store := newEngineTestStore(t)
+	k := registerEngineKind(t, &engineTestKind{name: "action_probe"}, "")
+	id := seedGuardrail(t, store, model.Guardrail{
+		Name: "log-action", Kind: k.name, Enabled: true, Action: "log",
+	})
+	bindGuardrail(t, store, id, model.GuardrailScopeSite, 0)
+	e := newLoadedEngine(t, store)
+
+	if got := e.current().byID[id].action; got != "log" {
+		t.Errorf("snapshotEntry.action = %q, want log", got)
+	}
+	if _, err := e.Before(context.Background(), testSurface("x"), testMeta()); err != nil {
+		t.Fatalf("Before: %v", err)
+	}
+	if seen := k.lastSeen(); seen == nil || seen.Action != "log" {
+		t.Errorf("Before 传入的 EvalInput.Action = %+v, want log", seen)
+	}
+	if _, err := e.Test(context.Background(), id, []string{"x"}, Meta{}); err != nil {
+		t.Fatalf("Test: %v", err)
+	}
+	if seen := k.lastSeen(); seen == nil || seen.Action != "log" {
+		t.Errorf("Test 传入的 EvalInput.Action = %+v, want log", seen)
+	}
+}
+
+// TestEvalInputActionIsPerEntry 保证并发执行的两条护栏各看到自己的顶层 action，
+// 不会因共享 EvalInput 而串值（请求路径只读快照，绝不原地写字段）。
+func TestEvalInputActionIsPerEntry(t *testing.T) {
+	store := newEngineTestStore(t)
+	logKind := registerEngineKind(t, &engineTestKind{name: "action_log_probe"}, "")
+	blockKind := registerEngineKind(t, &engineTestKind{name: "action_block_probe"}, "")
+	logID := seedGuardrail(t, store, model.Guardrail{
+		Name: "log-entry", Kind: logKind.name, Enabled: true, Action: "log",
+	})
+	blockID := seedGuardrail(t, store, model.Guardrail{
+		Name: "block-entry", Kind: blockKind.name, Enabled: true, Action: "block",
+	})
+	bindGuardrail(t, store, logID, model.GuardrailScopeSite, 0)
+	if err := store.ReplaceGuardrailBindings(context.Background(), blockID, []model.GuardrailBinding{
+		{Scope: model.GuardrailScopeSite, Enabled: true},
+	}); err != nil {
+		t.Fatalf("bind second guardrail: %v", err)
+	}
+	e := newLoadedEngine(t, store)
+	if _, err := e.Before(context.Background(), testSurface("x"), testMeta()); err != nil {
+		t.Fatalf("Before: %v", err)
+	}
+	if seen := logKind.lastSeen(); seen == nil || seen.Action != "log" {
+		t.Errorf("log 护栏看到的 Action = %+v, want log", seen)
+	}
+	if seen := blockKind.lastSeen(); seen == nil || seen.Action != "block" {
+		t.Errorf("block 护栏看到的 Action = %+v, want block", seen)
+	}
+}
+
+// deadlineProbeKind 记录引擎施加在 Kind.Evaluate 上的父 deadline 剩余时间。
+type deadlineProbeKind struct{ remaining chan time.Duration }
+
+func (*deadlineProbeKind) Name() string                   { return "deadline_probe" }
+func (*deadlineProbeKind) Validate(json.RawMessage) error { return nil }
+func (*deadlineProbeKind) SupportsMask() bool             { return false }
+func (p *deadlineProbeKind) Evaluate(ctx context.Context, _ *EvalInput, _ json.RawMessage) (*Verdict, error) {
+	var left time.Duration
+	if deadline, ok := ctx.Deadline(); ok {
+		left = time.Until(deadline)
+	}
+	p.remaining <- left
+	return &Verdict{Action: ActionAllow}, nil
+}
+
+// TestEngineUsesStoredTimeoutMS 钉死 C 项链路的下半段：管理面按 kind 配置落库 30000ms
+// 后，引擎的父 deadline 必须是 30s，不能被 5s 的 timeout_ms 默认值截断。
+func TestEngineUsesStoredTimeoutMS(t *testing.T) {
+	store := newEngineTestStore(t)
+	p := &deadlineProbeKind{remaining: make(chan time.Duration, 4)}
+	Register(p.Name(), func(*Deps) Kind { return p })
+	id := seedGuardrail(t, store, model.Guardrail{
+		Name: "slow-kind", Kind: p.Name(), Enabled: true, TimeoutMS: 30000,
+		Config: `{"timeout":"30s"}`,
+	})
+	bindGuardrail(t, store, id, model.GuardrailScopeSite, 0)
+	e := newLoadedEngine(t, store)
+	if _, err := e.Before(context.Background(), testSurface("x"), testMeta()); err != nil {
+		t.Fatalf("Before: %v", err)
+	}
+	left := <-p.remaining
+	if left < 25*time.Second || left > 30*time.Second {
+		t.Errorf("Evaluate 父 deadline 剩余 %v, want ~30s（不能有 5s 截断）", left)
 	}
 }
