@@ -85,6 +85,7 @@ func modelTables(t *testing.T, store *Store) map[string]map[string]bool {
 var (
 	createTableRe = regexp.MustCompile("(?s)CREATE TABLE IF NOT EXISTS `(\\w+)` \\((.*?)\\n\\) ENGINE")
 	columnLineRe  = regexp.MustCompile("^\\s+`(\\w+)`\\s+\\w")
+	uniqueKeyRe   = regexp.MustCompile("^\\s+UNIQUE KEY `(\\w+)` \\(([^)]+)\\)")
 )
 
 // initSQLTables 解析 sql/init.sql 中每张表的列名。
@@ -151,6 +152,165 @@ func TestInitSQLMatchesModels(t *testing.T) {
 	for table := range fromSQL {
 		if _, ok := fromModels[table]; !ok {
 			t.Errorf("sql/init.sql 多出表 %q（GORM 模型未定义，全新安装会建出无人使用的表）", table)
+		}
+	}
+}
+
+// 三张下游实体表的唯一约束：表名 → 唯一键名 → 列集合。
+// TestInitSQLMatchesModels 只比对表与列、不解析 UNIQUE KEY，故在此单独钉住。
+var newTableUniqueKeys = map[string]map[string]map[string]bool{
+	"service_models": {
+		"uk_service_models_name_key": {"name_key": true},
+	},
+	"api_key_service_models": {
+		"uk_api_key_service_model": {"api_key_id": true, "service_model_id": true},
+	},
+	"service_model_targets": {
+		"uk_service_model_targets": {
+			"service_model_id": true, "provider_model_id": true, "scope": true, "scope_id": true,
+		},
+	},
+}
+
+// initSQLUniqueKeys 解析 sql/init.sql 的 UNIQUE KEY 声明（只保留有唯一键的表）。
+func initSQLUniqueKeys(t *testing.T) map[string]map[string]map[string]bool {
+	t.Helper()
+
+	path, err := filepath.Abs(initSQLPath)
+	if err != nil {
+		t.Fatalf("resolve %s: %v", initSQLPath, err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+
+	out := map[string]map[string]map[string]bool{}
+	for _, m := range createTableRe.FindAllStringSubmatch(string(raw), -1) {
+		table, body := m[1], m[2]
+		for _, line := range strings.Split(body, "\n") {
+			u := uniqueKeyRe.FindStringSubmatch(line)
+			if u == nil {
+				continue
+			}
+			if out[table] == nil {
+				out[table] = map[string]map[string]bool{}
+			}
+			cols := map[string]bool{}
+			for _, col := range strings.Split(u[2], ",") {
+				cols[strings.Trim(strings.TrimSpace(col), "`")] = true
+			}
+			out[table][u[1]] = cols
+		}
+	}
+	return out
+}
+
+// sqliteUniqueKeys 读取 AutoMigrate 建出的真实唯一索引（表名 → 索引名 → 列集合）。
+func sqliteUniqueKeys(t *testing.T, store *Store) map[string]map[string]map[string]bool {
+	t.Helper()
+
+	db, err := store.db.DB()
+	if err != nil {
+		t.Fatalf("get sql db: %v", err)
+	}
+	out := map[string]map[string]map[string]bool{}
+	for table := range newTableUniqueKeys {
+		rows, err := db.Query("PRAGMA index_list(`" + table + "`)")
+		if err != nil {
+			t.Fatalf("pragma index_list(%s): %v", table, err)
+		}
+		var names []string
+		for rows.Next() {
+			var (
+				seq, unique, partial int
+				name, origin         string
+			)
+			if err := rows.Scan(&seq, &name, &unique, &origin, &partial); err != nil {
+				t.Fatalf("scan index of %s: %v", table, err)
+			}
+			if unique == 1 {
+				names = append(names, name)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("iterate indexes of %s: %v", table, err)
+		}
+		_ = rows.Close()
+
+		for _, name := range names {
+			colRows, err := db.Query("PRAGMA index_info(`" + name + "`)")
+			if err != nil {
+				t.Fatalf("pragma index_info(%s): %v", name, err)
+			}
+			cols := map[string]bool{}
+			for colRows.Next() {
+				var seqno, cid int
+				var col string
+				if err := colRows.Scan(&seqno, &cid, &col); err != nil {
+					t.Fatalf("scan index column of %s: %v", name, err)
+				}
+				cols[col] = true
+			}
+			if err := colRows.Err(); err != nil {
+				t.Fatalf("iterate index columns of %s: %v", name, err)
+			}
+			_ = colRows.Close()
+			if out[table] == nil {
+				out[table] = map[string]map[string]bool{}
+			}
+			out[table][name] = cols
+		}
+	}
+	return out
+}
+
+func sameCols(a, b map[string]bool) bool {
+	for col := range a {
+		if !b[col] {
+			return false
+		}
+	}
+	for col := range b {
+		if !a[col] {
+			return false
+		}
+	}
+	return true
+}
+
+// TestInitSQLUniqueKeys 断言三张新表的唯一键在 MySQL 建表脚本与 GORM 模型两侧同名同列。
+func TestInitSQLUniqueKeys(t *testing.T) {
+	store, err := Open(DBTypeSQLite, "file:"+filepath.Join(t.TempDir(), "schema.db")+"?_pragma=foreign_keys(0)")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.AutoMigrate(); err != nil {
+		t.Fatalf("auto migrate: %v", err)
+	}
+
+	sides := map[string]map[string]map[string]map[string]bool{
+		"sql/init.sql": initSQLUniqueKeys(t),
+		"GORM 模型":      sqliteUniqueKeys(t, store),
+	}
+	for table, wantKeys := range newTableUniqueKeys {
+		for side, tables := range sides {
+			got := tables[table]
+			if got == nil {
+				t.Errorf("%s 缺少表 %q 的唯一键定义", side, table)
+				continue
+			}
+			for keyName, wantCols := range wantKeys {
+				if !sameCols(got[keyName], wantCols) {
+					t.Errorf("%s 表 %q 的唯一键 %q 列集合不符：got %v, want %v", side, table, keyName, got[keyName], wantCols)
+				}
+			}
+			for keyName := range got {
+				if _, ok := wantKeys[keyName]; !ok {
+					t.Errorf("%s 表 %q 多出唯一键 %q", side, table, keyName)
+				}
+			}
 		}
 	}
 }

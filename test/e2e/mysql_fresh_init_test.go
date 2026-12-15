@@ -85,6 +85,7 @@ func TestE2E_MySQLFreshInit(t *testing.T) {
 			"ai_model_prices": true, "billing_calendar": true, "currency_rates": true,
 			"mcp_servers": true, "api_key_mcp_servers": true, "mcp_tool_calls": true,
 			"guardrails": true, "guardrail_bindings": true, "guardrail_runs": true,
+			"service_models": true, "service_model_targets": true, "api_key_service_models": true,
 		}
 		rows, err := freshDBHandle.Query("SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE()")
 		if err != nil {
@@ -182,6 +183,7 @@ func TestE2E_MySQLFreshInit(t *testing.T) {
 			"ai_model_prices", "billing_calendar", "currency_rates",
 			"mcp_servers", "api_key_mcp_servers", "mcp_tool_calls",
 			"guardrails", "guardrail_bindings", "guardrail_runs",
+			"service_models", "service_model_targets", "api_key_service_models",
 		} {
 			rows, err := freshDBHandle.Query("SELECT * FROM `" + table + "` LIMIT 0")
 			if err != nil {

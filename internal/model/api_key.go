@@ -62,6 +62,14 @@ type APIKeyModel struct {
 	CreatedAt time.Time `gorm:"not null"`
 }
 
+// APIKeyServiceModel 密钥与下游模型的绑定：只表达可见性，与上游无关。
+type APIKeyServiceModel struct {
+	ID             uint      `gorm:"primaryKey"`
+	APIKeyID       uint      `gorm:"not null;uniqueIndex:uk_api_key_service_model"`
+	ServiceModelID uint      `gorm:"not null;uniqueIndex:uk_api_key_service_model;index:idx_api_key_service_models_service_model_id"`
+	CreatedAt      time.Time `gorm:"not null"`
+}
+
 // BindingInfo 是绑定关系的展示视图（含模型基础信息）。
 type BindingInfo struct {
 	AIModelID uint   `json:"ai_model_id"`
@@ -272,6 +280,31 @@ func (s *Store) ReplaceBindings(ctx context.Context, keyID uint, bindings []APIK
 			bindings[i].APIKeyID = keyID
 			if err := tx.Create(&bindings[i]).Error; err != nil {
 				return fmt.Errorf("create key binding: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+// ReplaceKeyServiceModels 整体替换密钥绑定的下游模型（含空切片 → 清空）。
+func (s *Store) ReplaceKeyServiceModels(ctx context.Context, keyID uint, serviceModelIDs []uint) error {
+	seen := make(map[uint]struct{}, len(serviceModelIDs))
+	for _, id := range serviceModelIDs {
+		if id == 0 {
+			return invalidInput("service_model_id must be > 0")
+		}
+		if _, dup := seen[id]; dup {
+			return invalidInput("duplicate service model binding: service_model_id %d", id)
+		}
+		seen[id] = struct{}{}
+	}
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("api_key_id = ?", keyID).Delete(&APIKeyServiceModel{}).Error; err != nil {
+			return fmt.Errorf("clear key service models: %w", err)
+		}
+		for _, id := range serviceModelIDs {
+			if err := tx.Create(&APIKeyServiceModel{APIKeyID: keyID, ServiceModelID: id}).Error; err != nil {
+				return fmt.Errorf("create key service model: %w", err)
 			}
 		}
 		return nil
@@ -619,6 +652,20 @@ func (s *Store) ListModelIDsByOwner(ctx context.Context, ownerID uint) ([]uint, 
 		Pluck("api_key_models.ai_model_id", &ids).Error
 	if err != nil {
 		return nil, fmt.Errorf("list model ids by owner %d: %w", ownerID, err)
+	}
+	return ids, nil
+}
+
+// ListServiceModelIDsByOwner 返回某用户名下所有密钥绑定过的下游模型 ID（去重）。
+func (s *Store) ListServiceModelIDsByOwner(ctx context.Context, ownerID uint) ([]uint, error) {
+	var ids []uint
+	err := s.db.WithContext(ctx).Model(&APIKeyServiceModel{}).
+		Joins("JOIN api_keys ON api_keys.id = api_key_service_models.api_key_id").
+		Where("api_keys.user_id = ?", ownerID).
+		Distinct().
+		Pluck("api_key_service_models.service_model_id", &ids).Error
+	if err != nil {
+		return nil, fmt.Errorf("list service model ids by owner %d: %w", ownerID, err)
 	}
 	return ids, nil
 }

@@ -1,0 +1,142 @@
+//
+//
+// Tencent is pleased to support the open source community by making Tencent Cloud AIGate available.
+//
+// Copyright (C) 2026 Tencent.
+// All rights reserved.
+//
+// If you have downloaded a copy of the Tencent Cloud AIGate source code from Tencent,
+// please note that Tencent Cloud AIGate source code is licensed under the Apache 2.0 License,
+// A copy of the Apache 2.0 License is included in this file.
+//
+//
+
+package model
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+)
+
+// ServiceModel 下游对外模型服务：一个稳定的对外名 + 一份路由策略配置。
+//
+// Name 只作展示；NameKey 由 Name 归一化生成，是数据面唯一匹配键与唯一性口径。
+// 对外能力声明仅供 /v1/models 展示，不参与网关强制。
+type ServiceModel struct {
+	ID          uint   `gorm:"primaryKey"`
+	Name        string `gorm:"size:191;not null;default:''"`
+	NameKey     string `gorm:"size:191;not null;default:'';uniqueIndex:uk_service_models_name_key"`
+	DisplayName string `gorm:"size:191;not null;default:''"`
+	Description string `gorm:"size:512;not null;default:''"`
+	Enabled     bool   `gorm:"not null;default:true"`
+	// RoutingStrategy 是策略名，RoutingStrategyArgs 是策略私有配置 JSON。
+	RoutingStrategy     string `gorm:"size:32;not null;default:''"`
+	RoutingStrategyArgs string `gorm:"type:text;not null"`
+	// 以下四项是纯能力声明，不参与任何网关判定。
+	ContextWindow   int       `gorm:"not null;default:0"`
+	MaxOutputTokens int       `gorm:"not null;default:0"`
+	SupportsImage   bool      `gorm:"not null;default:false"`
+	EffortLevels    string    `gorm:"size:128;not null;default:''"`
+	CreatedAt       time.Time `gorm:"not null"`
+	UpdatedAt       time.Time `gorm:"not null"`
+}
+
+// TableName 显式指定表名（与 sql/init.sql 一致）。
+func (ServiceModel) TableName() string { return "service_models" }
+
+// ErrNameKeyTaken 表示归一化后的下游名已被占用。
+var ErrNameKeyTaken = errors.New("service model name already taken")
+
+// NormalizeServiceModelName 归一化下游名：小写、trim、'/' 与 ':' 等价 '-'。
+// 与 name_key 的唯一性口径、数据面匹配口径完全一致。
+func NormalizeServiceModelName(name string) string {
+	return normalizeModelKey(name)
+}
+
+// CreateServiceModel 创建下游模型并生成 name_key；归一化撞名返回 ErrNameKeyTaken。
+func (s *Store) CreateServiceModel(ctx context.Context, m *ServiceModel) error {
+	m.NameKey = NormalizeServiceModelName(m.Name)
+	if m.NameKey == "" {
+		return invalidInput("service model name is required")
+	}
+	if err := s.checkNameKeyUnique(ctx, 0, m.NameKey); err != nil {
+		return err
+	}
+	if err := s.db.WithContext(ctx).Create(m).Error; err != nil {
+		if IsDuplicated(err) {
+			return ErrNameKeyTaken
+		}
+		return fmt.Errorf("create service model: %w", err)
+	}
+	return nil
+}
+
+// checkNameKeyUnique 校验 name_key 未被其他下游模型占用（自身除外）。
+func (s *Store) checkNameKeyUnique(ctx context.Context, selfID uint, nameKey string) error {
+	var n int64
+	q := s.db.WithContext(ctx).Model(&ServiceModel{}).Where("name_key = ?", nameKey)
+	if selfID != 0 {
+		q = q.Where("id <> ?", selfID)
+	}
+	if err := q.Count(&n).Error; err != nil {
+		return fmt.Errorf("check service model name: %w", err)
+	}
+	if n > 0 {
+		return ErrNameKeyTaken
+	}
+	return nil
+}
+
+// GetServiceModel 按 ID 读取下游模型。
+func (s *Store) GetServiceModel(ctx context.Context, id uint) (*ServiceModel, error) {
+	var m ServiceModel
+	if err := s.db.WithContext(ctx).First(&m, id).Error; err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+// GetServiceModelByNameKey 按归一化后的名字精确匹配下游模型。
+func (s *Store) GetServiceModelByNameKey(ctx context.Context, nameKey string) (*ServiceModel, error) {
+	var m ServiceModel
+	if err := s.db.WithContext(ctx).Where("name_key = ?", NormalizeServiceModelName(nameKey)).First(&m).Error; err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+// ListServiceModels 列出全部下游模型（按 ID 升序）。
+func (s *Store) ListServiceModels(ctx context.Context) ([]ServiceModel, error) {
+	var rows []ServiceModel
+	if err := s.db.WithContext(ctx).Order("id ASC").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("list service models: %w", err)
+	}
+	return rows, nil
+}
+
+// UpdateServiceModel 按字段更新下游模型；fields 含 name 时同步重算 name_key 并校验撞名。
+func (s *Store) UpdateServiceModel(ctx context.Context, id uint, fields map[string]any) (*ServiceModel, error) {
+	// name_key 是只读派生列，只允许随 name 一起重算。
+	delete(fields, "name_key")
+	if v, ok := fields["name"].(string); ok {
+		nameKey := NormalizeServiceModelName(v)
+		if nameKey == "" {
+			return nil, invalidInput("service model name is required")
+		}
+		if err := s.checkNameKeyUnique(ctx, id, nameKey); err != nil {
+			return nil, err
+		}
+		fields["name_key"] = nameKey
+	}
+	if len(fields) > 0 {
+		if err := s.db.WithContext(ctx).Model(&ServiceModel{}).Where("id = ?", id).Updates(fields).Error; err != nil {
+			if IsDuplicated(err) {
+				return nil, ErrNameKeyTaken
+			}
+			return nil, fmt.Errorf("update service model: %w", err)
+		}
+	}
+	return s.GetServiceModel(ctx, id)
+}

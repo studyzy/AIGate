@@ -445,3 +445,54 @@ CREATE TABLE IF NOT EXISTS `guardrail_runs` (
     KEY `idx_guardrail_runs_created` (`created_at`),
     KEY `idx_guardrail_runs_guardrail` (`guardrail_id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- Service models: stable downstream names. name_key is the normalized unique match key;
+-- routing_strategy_args is strategy-private JSON; capability columns are display-only.
+CREATE TABLE IF NOT EXISTS `service_models` (
+    `id`                    BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `name`                  VARCHAR(191)    NOT NULL DEFAULT '',
+    `name_key`              VARCHAR(191)    NOT NULL DEFAULT '',
+    `display_name`          VARCHAR(191)    NOT NULL DEFAULT '',
+    `description`           VARCHAR(512)    NOT NULL DEFAULT '',
+    `enabled`               TINYINT(1)      NOT NULL DEFAULT 1,
+    `routing_strategy`      VARCHAR(32)     NOT NULL DEFAULT '',
+    `routing_strategy_args` TEXT            NOT NULL,
+    `context_window`        BIGINT          NOT NULL DEFAULT 0,
+    `max_output_tokens`     BIGINT          NOT NULL DEFAULT 0,
+    `supports_image`        TINYINT(1)      NOT NULL DEFAULT 0,
+    `effort_levels`         VARCHAR(128)    NOT NULL DEFAULT '',
+    `created_at`            DATETIME(3)     NOT NULL,
+    `updated_at`            DATETIME(3)     NOT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_service_models_name_key` (`name_key`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- Service model targets: downstream-to-upstream edges carrying scope and ordering.
+-- The four-tuple is unique; ordering is (priority, provider_model_id).
+CREATE TABLE IF NOT EXISTS `service_model_targets` (
+    `id`                BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `service_model_id`  BIGINT UNSIGNED NOT NULL,
+    `provider_model_id` BIGINT UNSIGNED NOT NULL,
+    `scope`             VARCHAR(16)     NOT NULL DEFAULT 'global',
+    `scope_id`          BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    `priority`          INT             NOT NULL DEFAULT 0,
+    `enabled`           TINYINT(1)      NOT NULL DEFAULT 1,
+    `created_at`        DATETIME(3)     NOT NULL,
+    `updated_at`        DATETIME(3)     NOT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_service_model_targets` (`service_model_id`, `provider_model_id`, `scope`, `scope_id`),
+    KEY `idx_service_model_targets_service_model_id` (`service_model_id`),
+    KEY `idx_service_model_targets_provider_model_id` (`provider_model_id`),
+    KEY `idx_service_model_targets_scope_id` (`scope_id`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- Per-key grants of downstream service models (visibility only, no upstream key material).
+CREATE TABLE IF NOT EXISTS `api_key_service_models` (
+    `id`               BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `api_key_id`       BIGINT UNSIGNED NOT NULL,
+    `service_model_id` BIGINT UNSIGNED NOT NULL,
+    `created_at`       DATETIME(3)     NOT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_api_key_service_model` (`api_key_id`, `service_model_id`),
+    KEY `idx_api_key_service_models_service_model_id` (`service_model_id`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;

@@ -1,0 +1,115 @@
+//
+//
+// Tencent is pleased to support the open source community by making Tencent Cloud AIGate available.
+//
+// Copyright (C) 2026 Tencent.
+// All rights reserved.
+//
+// If you have downloaded a copy of the Tencent Cloud AIGate source code from Tencent,
+// please note that Tencent Cloud AIGate source code is licensed under the Apache 2.0 License,
+// A copy of the Apache 2.0 License is included in this file.
+//
+//
+
+package model
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"gorm.io/gorm"
+)
+
+// ServiceModelTarget 下游模型到上游模型的关联边，承载作用域与顺序元数据。
+// 四元组 (service_model_id, provider_model_id, scope, scope_id) 唯一；
+// 定序统一按 (priority, provider_model_id)，同一档内 provider_model_id 不重复。
+type ServiceModelTarget struct {
+	ID              uint      `gorm:"primaryKey"`
+	ServiceModelID  uint      `gorm:"not null;uniqueIndex:uk_service_model_targets;index:idx_service_model_targets_service_model_id"`
+	ProviderModelID uint      `gorm:"not null;uniqueIndex:uk_service_model_targets;index:idx_service_model_targets_provider_model_id"`
+	Scope           string    `gorm:"size:16;not null;default:'global';uniqueIndex:uk_service_model_targets"`
+	ScopeID         uint      `gorm:"not null;default:0;uniqueIndex:uk_service_model_targets;index:idx_service_model_targets_scope_id"`
+	Priority        int       `gorm:"not null;default:0"`
+	Enabled         bool      `gorm:"not null;default:true"`
+	CreatedAt       time.Time `gorm:"not null"`
+	UpdatedAt       time.Time `gorm:"not null"`
+}
+
+// TableName 显式指定表名（与 sql/init.sql 一致）。
+func (ServiceModelTarget) TableName() string { return "service_model_targets" }
+
+// CreateServiceModelTarget 创建关联边；作用域经 NormalizeRouterScope 规范化，
+// 四元组重复时原样返回唯一键冲突（调用方经 IsDuplicated 映射 409）。
+func (s *Store) CreateServiceModelTarget(ctx context.Context, t *ServiceModelTarget) error {
+	scope, scopeID, err := NormalizeRouterScope(t.Scope, t.ScopeID)
+	if err != nil {
+		return err
+	}
+	t.Scope, t.ScopeID = scope, scopeID
+	if err := s.db.WithContext(ctx).Create(t).Error; err != nil {
+		return fmt.Errorf("create service model target: %w", err)
+	}
+	return nil
+}
+
+// GetServiceModelTarget 按 ID 读取关联边。
+func (s *Store) GetServiceModelTarget(ctx context.Context, id uint) (*ServiceModelTarget, error) {
+	var t ServiceModelTarget
+	if err := s.db.WithContext(ctx).First(&t, id).Error; err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+// UpdateServiceModelTarget 按字段更新关联边；作用域变更时重新规范化。
+func (s *Store) UpdateServiceModelTarget(
+	ctx context.Context,
+	id uint,
+	fields map[string]any,
+) (*ServiceModelTarget, error) {
+	existing, err := s.GetServiceModelTarget(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	merged := *existing
+	if v, ok := fields["scope"].(string); ok {
+		merged.Scope = v
+	}
+	if v, ok := fields["scope_id"].(uint); ok {
+		merged.ScopeID = v
+	}
+	scope, scopeID, err := NormalizeRouterScope(merged.Scope, merged.ScopeID)
+	if err != nil {
+		return nil, err
+	}
+	fields["scope"], fields["scope_id"] = scope, scopeID
+	if len(fields) > 0 {
+		if err := s.db.WithContext(ctx).Model(&ServiceModelTarget{}).Where("id = ?", id).Updates(fields).Error; err != nil {
+			return nil, fmt.Errorf("update service model target: %w", err)
+		}
+	}
+	return s.GetServiceModelTarget(ctx, id)
+}
+
+// DeleteServiceModelTarget 删除关联边；不存在时返回 gorm.ErrRecordNotFound。
+func (s *Store) DeleteServiceModelTarget(ctx context.Context, id uint) error {
+	res := s.db.WithContext(ctx).Where("id = ?", id).Delete(&ServiceModelTarget{})
+	if res.Error != nil {
+		return fmt.Errorf("delete service model target: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
+}
+
+// ListServiceModelTargets 列出某下游模型的全部关联边，按 (priority, provider_model_id) 排序。
+func (s *Store) ListServiceModelTargets(ctx context.Context, serviceModelID uint) ([]ServiceModelTarget, error) {
+	var rows []ServiceModelTarget
+	if err := s.db.WithContext(ctx).Where("service_model_id = ?", serviceModelID).
+		Order("priority ASC, provider_model_id ASC, id ASC").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("list service model targets: %w", err)
+	}
+	return rows, nil
+}

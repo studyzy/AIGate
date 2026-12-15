@@ -122,6 +122,9 @@ var autoMigrateModels = []any{
 	&Guardrail{},
 	&GuardrailBinding{},
 	&GuardrailRun{},
+	&ServiceModel{},
+	&ServiceModelTarget{},
+	&APIKeyServiceModel{},
 }
 
 // AutoMigrate 建表（仅用于 SQLite 本地开发；MySQL 生产使用 sql/init.sql）。
