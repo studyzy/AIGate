@@ -763,6 +763,40 @@ func TestGuardrailWebhookEvents(t *testing.T) {
 	}
 }
 
+// TestChatPreCallActionErrorSingleErrorEvent：同一次 pre_call 的聚合 ActionError
+// 恰好发一条 guardrail.error（决策事件与 fail_closed 补发点不得双发）。
+func TestChatPreCallActionErrorSingleErrorEvent(t *testing.T) {
+	e, eng := newGuardrailEnv(t, respondConstantJSON(http.StatusOK, okChatBodyHello))
+	capture := installGuardrailEventCapture(t, e)
+	proxy.CreateFailingGuardrailForTest(t, e.store, "single-error-event-g", `["pre_call"]`)
+	proxy.ReloadGuardrailEngineForTest(t, eng)
+	_, _, token := bindMockModel(t, e, "mock-a")
+
+	resp := e.postChat(t, token, reqWithModel("mock-a"), nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503 (body=%s)", resp.StatusCode, readBody(t, resp))
+	}
+	requestID := resp.Header.Get("X-AIGate-Request-Id")
+	data := capture.waitEvent(t, "guardrail.error")
+	assertGuardrailEventFields(t, data, requestID)
+	if data["error_type"] != "internal_error" || data["stage"] != "pre_call" ||
+		data["guardrail"] != "single-error-event-g" {
+		t.Fatalf("guardrail.error data = %v", data)
+	}
+	time.Sleep(200 * time.Millisecond) // 给可能的第二次投递留出窗口
+	n := 0
+	for _, evt := range capture.snapshot() {
+		if evt.Type == "guardrail.error" && evt.Data["request_id"] == requestID {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("同一次 pre_call ActionError 投递 guardrail.error %d 次, want 1: %+v",
+			n, capture.snapshot())
+	}
+}
+
 // TestUnknownGuardrailDoesNotEmitErrorEvent：unknown_guardrail 是调用方点名错误，
 // 不是护栏失败，不该给护栏失败率监控制造误报（§可观测性与事件）。
 func TestUnknownGuardrailDoesNotEmitErrorEvent(t *testing.T) {

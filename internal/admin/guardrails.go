@@ -27,7 +27,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -888,22 +887,14 @@ func handleGuardrailPresets() http.HandlerFunc {
 			items = append(items, dto.GuardrailPresetResponse{
 				Name:          m.Name(),
 				Category:      m.Category(),
+				Description:   m.Description(),
 				Embedded:      true,
-				Contextual:    isContextualPreset(m),
+				Contextual:    m.Contextual(),
 				DefaultAction: m.DefaultAction(),
 			})
 		}
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
 	}
-}
-
-// isContextualPreset 判断预置是否为上下文约束型（21 条 keyword_pattern 模式）。
-// preset.Matcher 目前只导出 Name/Category/DefaultAction，未导出 description 与 contextual；
-// 这里按实现的具体类型判定，避免管理面复制一份 85 条名单。若 preset 后续补上
-// Description()/Contextual() 导出方法，应改用它们。
-func isContextualPreset(m preset.Matcher) bool {
-	t := reflect.TypeOf(m)
-	return t != nil && t.Kind() == reflect.Pointer && t.Elem().Name() == "contextualMatcher"
 }
 
 // ---------------------------------------------------------------------------

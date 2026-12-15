@@ -31,6 +31,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"aigate/internal/event"
@@ -270,8 +271,40 @@ type guardrailEventFields struct {
 	errorType     string
 }
 
+// guardrailErrorEventWindow 是 guardrail.error 去重环形窗口的大小：裁决事件与
+// 各入口 fail_closed 补发点在同一请求内紧邻发生，只需覆盖近期请求，不随请求数增长。
+const guardrailErrorEventWindow = 1024
+
+var (
+	guardrailErrorEventMu   sync.Mutex
+	guardrailErrorEventKeys [guardrailErrorEventWindow]string
+	guardrailErrorEventNext int
+)
+
+// guardrailErrorEventSeen 按 (type, stage, request_id) 判重：首次登记并返回 false，
+// 重复返回 true。先到的裁决事件胜出，其 error_type 已按 guardrailErrorType 分类。
+func guardrailErrorEventSeen(key string) bool {
+	guardrailErrorEventMu.Lock()
+	defer guardrailErrorEventMu.Unlock()
+	for _, k := range guardrailErrorEventKeys {
+		if k == key {
+			return true
+		}
+	}
+	guardrailErrorEventKeys[guardrailErrorEventNext] = key
+	guardrailErrorEventNext = (guardrailErrorEventNext + 1) % len(guardrailErrorEventKeys)
+	return false
+}
+
 // emitGuardrailEvent 组装并异步投递护栏事件：event.Emit 队列满即丢，绝不阻塞数据面。
 func emitGuardrailEvent(typ string, f guardrailEventFields) {
+	// 同一次请求里 emitGuardrailDecisionEvents 与 fail_closed 补发点会重复发
+	// guardrail.error，按 (type, stage, request_id) 只放行一条，避免失败率监控双计。
+	// 只约束 error：同一请求里多条 block/flag 结果本就该各发一次。
+	if typ == event.TypeGuardrailError &&
+		guardrailErrorEventSeen(typ+"\x00"+f.stage+"\x00"+f.requestID) {
+		return
+	}
 	categories := append([]string(nil), f.categories...)
 	if categories == nil {
 		categories = []string{}

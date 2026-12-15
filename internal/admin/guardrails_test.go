@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sort"
 	"strings"
 	"testing"
@@ -30,6 +31,7 @@ import (
 	"aigate/internal/guardrail"
 	_ "aigate/internal/guardrail/keyword"  // 注册 keyword 类型（测试装配等价 main 的空导入）
 	_ "aigate/internal/guardrail/llmjudge" // 注册 llm_judge 类型（kind 配置 timeout 派生用例）
+	"aigate/internal/guardrail/preset"
 	"aigate/internal/httpx"
 	"aigate/internal/model"
 	"aigate/internal/protocol"
@@ -598,16 +600,64 @@ func TestGuardrailKindsAndPresets(t *testing.T) {
 	if len(presets.Items) < 80 {
 		t.Fatalf("presets count = %d, want >= 80", len(presets.Items))
 	}
+	// description / contextual 取自 patterns.json：description 原文逐条对齐，
+	// contextual 恰好覆盖 21 条带 keyword_pattern 的上下文约束型。
+	patternsRaw, err := os.ReadFile("../../internal/guardrail/preset/data/patterns.json")
+	if err != nil {
+		t.Fatalf("read patterns.json: %v", err)
+	}
+	var patterns struct {
+		Patterns []struct {
+			Name           string `json:"name"`
+			Description    string `json:"description"`
+			KeywordPattern string `json:"keyword_pattern"`
+		} `json:"patterns"`
+	}
+	if err := json.Unmarshal(patternsRaw, &patterns); err != nil {
+		t.Fatalf("decode patterns.json: %v", err)
+	}
+	wantDescription := make(map[string]string, len(patterns.Patterns))
+	wantContextual := make(map[string]bool, len(patterns.Patterns))
+	wantContextualCount := 0
+	for _, p := range patterns.Patterns {
+		wantDescription[p.Name] = p.Description
+		wantContextual[p.Name] = p.KeywordPattern != ""
+		if p.KeywordPattern != "" {
+			wantContextualCount++
+		}
+	}
+	wantNames := preset.Names()
+	if len(presets.Items) != len(wantNames) {
+		t.Fatalf("presets count = %d, want %d (preset.Names())", len(presets.Items), len(wantNames))
+	}
 	presetNames := make([]string, 0, len(presets.Items))
 	withAction := 0
-	for _, p := range presets.Items {
+	contextual := 0
+	for i, p := range presets.Items {
 		presetNames = append(presetNames, p.Name)
 		if !p.Embedded || p.Category == "" {
 			t.Errorf("preset %q missing embedded/category", p.Name)
 		}
+		if p.Name != wantNames[i] {
+			t.Errorf("presets[%d].Name = %q, want %q (preset.Names())", i, p.Name, wantNames[i])
+		}
+		if p.Description == "" || p.Description != wantDescription[p.Name] {
+			t.Errorf("preset %q description = %q, want %q (patterns.json)",
+				p.Name, p.Description, wantDescription[p.Name])
+		}
+		if p.Contextual != wantContextual[p.Name] {
+			t.Errorf("preset %q contextual = %v, want %v (keyword_pattern)",
+				p.Name, p.Contextual, wantContextual[p.Name])
+		}
+		if p.Contextual {
+			contextual++
+		}
 		if p.DefaultAction != "" {
 			withAction++
 		}
+	}
+	if contextual != 21 || wantContextualCount != 21 {
+		t.Errorf("contextual = %d, want 21 (patterns.json 声明 %d 条)", contextual, wantContextualCount)
 	}
 	if !sort.StringsAreSorted(presetNames) {
 		t.Error("presets not sorted")
