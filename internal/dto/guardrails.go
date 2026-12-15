@@ -208,6 +208,58 @@ func isSecretKey(key string) bool {
 	return false
 }
 
+// HasMaskedSecretValue 判断一份写请求 config 里是否含脱敏后的密钥值。
+// 详情接口的 config 是掩码后的展示值（如 header_secrets 的 api_key → ap***ey），
+// 不是可直接回写的 payload：管理面写库前用它拒绝，避免掩码值被当作真实凭据键名
+// 落库后运行期报 has no usable header secret（设计 §6.3「密钥已脱敏」）。
+func HasMaskedSecretValue(raw json.RawMessage) bool {
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return false // 非法 JSON 交给后续 config 校验报错
+	}
+	return containsMaskedSecretValue(v)
+}
+
+func containsMaskedSecretValue(v any) bool {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, item := range x {
+			if s, ok := item.(string); ok && isSecretKey(k) && isMaskedSecretString(s) {
+				return true
+			}
+			if containsMaskedSecretValue(item) {
+				return true
+			}
+		}
+	case []any:
+		for _, item := range x {
+			if containsMaskedSecretValue(item) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isMaskedSecretString 判定字符串是否是 model.MaskSecret 的产物：≤4 字符全为 *，
+// 更长时首 2 与末 2 之外全为 *（中间必然至少一个 *）。
+func isMaskedSecretString(s string) bool {
+	r := []rune(s)
+	if len(r) == 0 {
+		return false
+	}
+	for i, c := range r {
+		if c == '*' {
+			continue
+		}
+		if len(r) > 4 && (i < 2 || i >= len(r)-2) {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 // NewGuardrailRunResponse 把运行记录映射为对外表示；detail 非法时退化为 `{}`。
 func NewGuardrailRunResponse(r *model.GuardrailRun) GuardrailRunResponse {
 	detail := json.RawMessage(r.Detail)

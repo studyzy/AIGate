@@ -2007,7 +2007,7 @@ Four kinds are registered: `keyword` (local keywords/regex), `llm_judge` (LLM ju
 | `failure_mode` | string | `fail_open` / `fail_closed`, explicitly stored; `keyword` is always `fail_closed`, `llm_judge` always `fail_open`. |
 | `stream_mode` | string | `off` / `observe` / `buffer` (stored value). |
 | `timeout_ms` | integer | 100–60000, default 5000. |
-| `config` | object | Kind-specific JSON, validated with `DisallowUnknownFields`; secret values are masked on read. |
+| `config` | object | Kind-specific JSON, validated with `DisallowUnknownFields`; secret values are masked on read, so **`config` from a read is not a write-back payload**. |
 | `bindings` | array | Binding objects, `[]` when unbound. |
 | `runtime` | object | **This instance's** runtime state: `invalid`, `last_error` (optional), `effective_stream_mode`, `downgrade_reason` (optional). Not a database field. |
 | `created_at` / `updated_at` | string | RFC 3339 timestamps. |
@@ -2070,6 +2070,12 @@ from an explicit zero value, so `enabled: false`, `config: {}` and `bindings: []
 replacement failed, the response is `400`/`500` with a `guardrail saved, but bindings were not
 replaced: …` message. Response `200 OK` — the updated guardrail object.
 
+**Do not PUT back the `config` from a `GET`**: secret-like values are masked on read (e.g.
+`header_secrets.Authorization: "api_key"` becomes `"ap***ey"`), and writing a mask back would
+replace the real credential key and break the guardrail at runtime (`has no usable header secret`,
+503 under `fail_closed`). Such a `config` is rejected with `400`; either re-send the original
+secret keys or omit `config` to keep the stored value (the same applies to `POST`).
+
 #### DELETE /admin/guardrails/{id}
 
 Deletes the guardrail and its bindings; returns `200 OK` `{"ok": true}`.
@@ -2107,7 +2113,8 @@ built-in action (9 presets carry one).
               definition count, parameters, availability */ ]}
 ```
 
-Lists the 16 embedded policy templates.
+Lists the 16 embedded policy templates. Statuses: `401`, `403`, `503` (embedded template data
+could not be loaded).
 
 #### POST /admin/guardrails/templates/{id}/instantiate
 

@@ -59,6 +59,12 @@
   `/v1/*` 数据面路径，防止护栏调用递归进入数据面。
 - 远程护栏鉴权只能引用 `credentials`（配置里不出现明文密钥）；凭据被停用按护栏失败处理，
   不做静默回退。
+- **详情里的 `config` 已脱敏，不是可直接回写的 payload**：`GET /admin/guardrails*` 会掩码
+  密钥类值（`header_secrets.Authorization: "api_key"` 显示为 `"ap***ey"`）。按「读详情 →
+  改一个字段 → PUT 回去」操作时若把整个 `config` 一起回写，掩码会变成真实凭据键名，运行期
+  随即报 `has no usable header secret`，默认 `fail_closed` 下绑定流量全部 503。服务端对含掩码
+  的 `config` 明确返回 `400`；正确做法是省略 `config`（局部更新沿用库中原值）或重填原始
+  `header_secrets` 键名。WebUI 的编辑表单也走同样的省略/重选口径。
 
 ## 3. 灰度、监控与可用性
 

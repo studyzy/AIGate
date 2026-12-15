@@ -67,6 +67,43 @@ export interface GuardrailPreset {
   default_action: string;
 }
 
+/** template.Parameter（模板顶层参数，两个需要参数的模板都只有必填品牌名）。 */
+export interface GuardrailTemplateParameter {
+  name: string;
+  label: string;
+  type: string;
+  required: boolean;
+  placeholder: string;
+}
+
+/** template.TemplateSummary（GET /admin/guardrails/templates 的一项）。 */
+export interface GuardrailTemplate {
+  id: string;
+  title: string;
+  description: string;
+  complexity: string;
+  tags: string[];
+  definition_count: number;
+  requires_parameters: boolean;
+  parameters?: GuardrailTemplateParameter[];
+  estimated_latency_ms: number;
+  available: boolean;
+}
+
+/** POST /admin/guardrails/templates/{id}/instantiate 的请求体，字段均可省略。 */
+export interface GuardrailInstantiateInput {
+  parameters?: Record<string, string>;
+  model_id?: number;
+  name_prefix?: string;
+}
+
+/** template.InstantiateResult + 服务端 note（产出恒停用且无绑定）。 */
+export interface GuardrailInstantiateResult {
+  created: string[];
+  skipped: { name: string; reason: string }[];
+  note: string;
+}
+
 /** DTO GuardrailRunResponse；detail 是结构化细节 JSON，绝不含原文。 */
 export interface GuardrailRun {
   id: ID;
@@ -159,9 +196,9 @@ export interface GuardrailTestInput {
 
 export const guardrailKeys = {
   all: ["guardrails"],
-  detail: (id: ID) => ["guardrails", id],
   kinds: ["guardrail-kinds"],
   presets: ["guardrail-presets"],
+  templates: ["guardrail-templates"],
   bindings: (id: ID) => ["guardrail-bindings", id],
   runs: (filter: GuardrailRunFilter) => ["guardrail-runs", filter],
   runDetail: (id: ID) => ["guardrail-run", id],
@@ -187,14 +224,6 @@ export function useGuardrails() {
   });
 }
 
-export function useGuardrail(id: ID | null) {
-  return useQuery({
-    queryKey: guardrailKeys.detail(id ?? 0),
-    queryFn: () => api<Guardrail>("/admin/guardrails/" + id),
-    enabled: id !== null,
-  });
-}
-
 export function useKinds() {
   return useQuery({
     queryKey: guardrailKeys.kinds,
@@ -207,6 +236,21 @@ export function usePresets() {
     queryKey: guardrailKeys.presets,
     queryFn: () => api<{ items: GuardrailPreset[] }>("/admin/guardrails/presets"),
   });
+}
+
+export function useTemplates() {
+  return useQuery({
+    queryKey: guardrailKeys.templates,
+    queryFn: () => api<{ items: GuardrailTemplate[] }>("/admin/guardrails/templates"),
+  });
+}
+
+/** 批量实例化；产出恒 enabled=false 且无绑定，UI 需给出待启用清单逐条 review。 */
+export function instantiateTemplate(id: string, input: GuardrailInstantiateInput) {
+  return api<GuardrailInstantiateResult>(
+    "/admin/guardrails/templates/" + encodeURIComponent(id) + "/instantiate",
+    { method: "POST", body: JSON.stringify(input) },
+  );
 }
 
 export function useBindings(id: ID | null) {
@@ -269,6 +313,7 @@ export const guardrailApi = {
       method: "PUT",
       body: JSON.stringify({ bindings }),
     }),
+  instantiateTemplate,
   test: (id: ID, input: GuardrailTestInput) =>
     api<GuardrailTestResponse>("/admin/guardrails/" + id + "/test", {
       method: "POST",

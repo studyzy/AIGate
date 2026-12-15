@@ -29,8 +29,9 @@ import (
 	"aigate/internal/admin"
 	"aigate/internal/billing"
 	"aigate/internal/guardrail"
-	_ "aigate/internal/guardrail/keyword"  // 注册 keyword 类型（测试装配等价 main 的空导入）
-	_ "aigate/internal/guardrail/llmjudge" // 注册 llm_judge 类型（kind 配置 timeout 派生用例）
+	_ "aigate/internal/guardrail/httpguard" // 注册 http 类型（掩码回写用例走真实 http 配置）
+	_ "aigate/internal/guardrail/keyword"   // 注册 keyword 类型（测试装配等价 main 的空导入）
+	_ "aigate/internal/guardrail/llmjudge"  // 注册 llm_judge 类型（kind 配置 timeout 派生用例）
 	"aigate/internal/guardrail/preset"
 	"aigate/internal/httpx"
 	"aigate/internal/model"
@@ -200,6 +201,18 @@ func TestCreateGuardrailValidation(t *testing.T) {
 		{"http url points at data plane", func(b map[string]any) {
 			b["kind"] = "http"
 			b["config"] = map[string]any{"url": "http://127.0.0.1:8080/v1/chat/completions"}
+		}, "/v1/"},
+		{"http url double slash data plane", func(b map[string]any) {
+			b["kind"] = "http"
+			b["config"] = map[string]any{"url": "http://127.0.0.1:8080//v1/chat/completions"}
+		}, "/v1/"},
+		{"http url dot segment data plane", func(b map[string]any) {
+			b["kind"] = "http"
+			b["config"] = map[string]any{"url": "http://127.0.0.1:8080/foo/../v1/chat/completions"}
+		}, "/v1/"},
+		{"http url encoded dot segment data plane", func(b map[string]any) {
+			b["kind"] = "http"
+			b["config"] = map[string]any{"url": "http://127.0.0.1:8080/foo/%2e%2e/v1/chat/completions"}
 		}, "/v1/"},
 		{"http credential missing", func(b map[string]any) {
 			b["kind"] = "http"
@@ -1104,4 +1117,81 @@ func TestGuardrailTemplateDependencyFailureIs503(t *testing.T) {
 			"model_id":   99999, // 不存在的模型 → ResolveChatModel 报 ErrGuardrailUnavailable
 		})
 	assertStatus(t, status, http.StatusServiceUnavailable, raw)
+}
+
+// TestGuardrailMaskedConfigCannotBeWrittenBack 钉死「GET 详情 → 原样 PUT config」不得
+// 把掩码值当成真实凭据键名落库：header_secrets.Authorization 会脱敏成 ap***ey，
+// 静默落库后运行期会报 has no usable header secret，默认 fail_closed 下全站 503。
+func TestGuardrailMaskedConfigCannotBeWrittenBack(t *testing.T) {
+	srv, store, token, _ := newGuardrailServer(t)
+	cred := createCredential(t, srv, token, "http-guard-cred",
+		[]map[string]any{headerSecret("api_key", "sk-real-value")}, nil)
+	created := createGuardrail(t, srv, token, map[string]any{
+		"name": "masked-roundtrip", "kind": "http", "event_hooks": []string{"pre_call"},
+		"config": map[string]any{
+			"url": "https://guard.example.com/check", "credential_id": cred.ID,
+			"header_secrets": map[string]string{"Authorization": "api_key"},
+		},
+	})
+
+	status, raw := doRequest(t, srv, http.MethodGet, "/admin/guardrails/"+itoa(created.ID), token, nil)
+	assertStatus(t, status, http.StatusOK, raw)
+	detail := mustDecode[guardrailItem](t, raw)
+	secrets, ok := detail.Config["header_secrets"].(map[string]any)
+	if !ok {
+		t.Fatalf("GET config missing header_secrets: %v", detail.Config)
+	}
+	if got := secrets["Authorization"]; got != "ap***ey" {
+		t.Fatalf("GET header_secrets.Authorization = %v, want masked ap***ey", got)
+	}
+
+	// 读详情 → 改一个字段 → 原样 PUT config：必须显式 400，而不是把掩码落库。
+	detail.Config["headers"] = map[string]string{"X-Tenant": "aigate"}
+	status, raw = doRequest(t, srv, http.MethodPut, "/admin/guardrails/"+itoa(created.ID), token,
+		map[string]any{"name": "masked-roundtrip-renamed", "config": detail.Config})
+	assertStatus(t, status, http.StatusBadRequest, raw)
+	if msg := decodeError(t, raw).Error.Message; !strings.Contains(msg, "masked") {
+		t.Errorf("400 message = %q, want masked-secret hint", msg)
+	}
+
+	// 创建路径同样不能把掩码当真实键名落库。
+	status, raw = doRequest(t, srv, http.MethodPost, "/admin/guardrails", token, map[string]any{
+		"name": "masked-create", "kind": "http", "event_hooks": []string{"pre_call"},
+		"config": detail.Config,
+	})
+	assertStatus(t, status, http.StatusBadRequest, raw)
+	if msg := decodeError(t, raw).Error.Message; !strings.Contains(msg, "masked") {
+		t.Errorf("POST 400 message = %q, want masked-secret hint", msg)
+	}
+
+	// 被拒绝后 DB 里的真实凭据键名与名称都不变（写前拒绝，没有部分落库）。
+	row, err := store.GetGuardrail(context.Background(), created.ID)
+	if err != nil {
+		t.Fatalf("read guardrail: %v", err)
+	}
+	if row.Name != "masked-roundtrip" {
+		t.Errorf("name changed on rejected PUT: %q", row.Name)
+	}
+	if !strings.Contains(row.Config, `"Authorization":"api_key"`) {
+		t.Errorf("stored config lost the real secret key: %s", row.Config)
+	}
+
+	// 显式重填真实键名仍可成功；省略 config 的局部更新也不受影响。
+	real := map[string]any{
+		"url": "https://guard.example.com/check", "credential_id": cred.ID,
+		"header_secrets": map[string]string{"Authorization": "api_key"},
+	}
+	status, raw = doRequest(t, srv, http.MethodPut, "/admin/guardrails/"+itoa(created.ID), token,
+		map[string]any{"config": real})
+	assertStatus(t, status, http.StatusOK, raw)
+	status, raw = doRequest(t, srv, http.MethodPut, "/admin/guardrails/"+itoa(created.ID), token,
+		map[string]any{"enabled": false})
+	assertStatus(t, status, http.StatusOK, raw)
+	row, err = store.GetGuardrail(context.Background(), created.ID)
+	if err != nil {
+		t.Fatalf("read guardrail after valid PUT: %v", err)
+	}
+	if !strings.Contains(row.Config, `"Authorization":"api_key"`) {
+		t.Errorf("stored config lost the real secret key after valid PUT: %s", row.Config)
+	}
 }

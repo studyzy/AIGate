@@ -11,7 +11,7 @@ import { MemoryRouter } from "react-router-dom";
 import type { ReactNode } from "react";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { Guardrail, GuardrailRun } from "@/api/guardrails";
+import type { Guardrail, GuardrailRun, GuardrailTemplate } from "@/api/guardrails";
 import { setLang } from "@/i18n";
 import { api } from "@/lib/api";
 
@@ -61,6 +61,17 @@ const FIXTURES = vi.hoisted(() => ({
     detail: { input_type: "request", stream: false },
     created_at: "2026-12-14T00:00:00Z",
   } as GuardrailRun,
+  template: {
+    id: "baseline-pii-protection",
+    title: "Baseline PII protection",
+    description: "Blocks common PII patterns",
+    complexity: "low",
+    tags: ["pii"],
+    definition_count: 3,
+    requires_parameters: false,
+    estimated_latency_ms: 5,
+    available: true,
+  } as GuardrailTemplate,
 }));
 
 vi.mock("@/lib/api", () => ({
@@ -69,6 +80,14 @@ vi.mock("@/lib/api", () => ({
     if (url === "/admin/guardrails") return Promise.resolve({ items: [FIXTURES.guardrail] });
     if (url === "/admin/guardrails/kinds") return Promise.resolve({ items: [] });
     if (url === "/admin/guardrails/presets") return Promise.resolve({ items: [] });
+    if (url === "/admin/guardrails/templates") return Promise.resolve({ items: [FIXTURES.template] });
+    if (url === "/admin/guardrails/templates/baseline-pii-protection/instantiate") {
+      return Promise.resolve({
+        created: ["tpl-credentials-api-keys"],
+        skipped: [{ name: "tpl-financial-pii", reason: "name already exists" }],
+        note: "created guardrails are disabled and unbound; review and enable them individually",
+      });
+    }
     if (url === "/admin/guardrails/7/test") {
       return Promise.resolve({
         action: "block",
@@ -132,6 +151,8 @@ describe("guardrail pages", () => {
 
     expect(screen.getByText(/This test really calls upstream services/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Keyword hit" }));
+    // 护栏下拉由 useGuardrails 异步填充，未选中 id 时「Run test」是禁用的。
+    await waitFor(() => expect((screen.getByRole("button", { name: "Run test" }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole("button", { name: "Run test" }));
 
     await waitFor(() => expect(screen.getByTestId("test-action").textContent).toBe("block"));
@@ -149,5 +170,23 @@ describe("guardrail pages", () => {
     expect(await screen.findByText("req-1")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Test" }));
     expect(screen.getByText(/This test really calls upstream services/)).toBeTruthy();
+  });
+
+  it("opens the templates tab, instantiates and shows the pending list", async () => {
+    renderPage(<GuardrailsPage />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Templates" }));
+    expect(await screen.findByTestId("template-baseline-pii-protection")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Select" }));
+    fireEvent.click(screen.getByRole("button", { name: "Instantiate" }));
+
+    await waitFor(() => expect(screen.getByTestId("template-results").textContent).toContain("Created"));
+    expect(api).toHaveBeenCalledWith(
+      "/admin/guardrails/templates/baseline-pii-protection/instantiate",
+      expect.objectContaining({ method: "POST" }),
+    );
+    expect(screen.getByTestId("template-results").textContent).toContain("tpl-financial-pii · name already exists");
+    expect(screen.getByTestId("template-pending").textContent).toContain("Pending enable list");
+    expect(screen.getByTestId("pending-tpl-credentials-api-keys")).toBeTruthy();
   });
 });

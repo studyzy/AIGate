@@ -186,7 +186,8 @@ describe("guardrail form helpers", () => {
     expect(next.kind).toBe("llm_judge");
     expect(next.config).toEqual(defaultConfig("llm_judge"));
     expect(next.config.words).toBeUndefined();
-    expect(next.stream_mode).toBe("observe"); // keyword 不支持 buffer
+    // llm_judge 的 buffer_ok=true，切到它时保留 buffer；只有目标类型不支持 buffer 才归一到 observe。
+    expect(next.stream_mode).toBe("buffer");
     expect(next.failure_mode).toBe("fail_open");
   });
 

@@ -27,6 +27,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -205,6 +206,11 @@ func normalizeGuardrailWrite(ctx context.Context, store *model.Store, req *guard
 		v.Enabled = true
 	}
 	if req.Config != nil {
+		// GET 的 config 含掩码值，原样回写会把 ap***ey 落成真实凭据键名；
+		// 显式 400 优于静默替换，让管理员重填 header_secrets 或干脆省略 config。
+		if dto.HasMaskedSecretValue(*req.Config) {
+			return nil, errors.New("config contains masked secret values; re-send the original secret keys (e.g. header_secrets) or omit config")
+		}
 		v.Config = string(*req.Config)
 	}
 
@@ -387,8 +393,13 @@ func validateHTTPGuardrailConfig(ctx context.Context, store *model.Store, cfg st
 	if err != nil {
 		return fmt.Errorf("invalid http guardrail url: %v", err)
 	}
-	if u.Path == "/v1" || strings.HasPrefix(u.Path, "/v1/") {
-		return errors.New("http guardrail url must not point to /v1/* data plane paths")
+	// 先归一再判，堵住 //v1/...、/foo/../v1/... 与 %2e%2e 绕过前缀检查（设计 §安全要求 12）。
+	// Path 已解码、EscapedPath 保留原始转义，两个视角都判才不会被任一种写法绕过。
+	for _, raw := range []string{u.Path, u.EscapedPath()} {
+		cleanPath := path.Clean(raw)
+		if cleanPath == "/v1" || strings.HasPrefix(cleanPath, "/v1/") {
+			return errors.New("http guardrail url must not point to /v1/* data plane paths")
+		}
 	}
 	if c.CredentialID != 0 {
 		if _, err := store.GetCredentialByID(ctx, c.CredentialID); err != nil {

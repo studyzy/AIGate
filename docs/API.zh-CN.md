@@ -2002,7 +2002,7 @@ MySQL 表（`guardrails`、`guardrail_bindings`、`guardrail_runs`）；部署�
 | `failure_mode` | string | `fail_open` / `fail_closed`，由管理面显式落值；`keyword` 恒 `fail_closed`，`llm_judge` 恒 `fail_open`。 |
 | `stream_mode` | string | `off` / `observe` / `buffer`（存储态）。 |
 | `timeout_ms` | integer | 100–60000，默认 5000。 |
-| `config` | object | 类型专属 JSON，经 `DisallowUnknownFields` 校验；读接口对密钥类值脱敏。 |
+| `config` | object | 类型专属 JSON，经 `DisallowUnknownFields` 校验；读接口对密钥类值脱敏，**读回的 `config` 不是可直接回写的 payload**。 |
 | `bindings` | array | 绑定对象；未绑定时为 `[]`。 |
 | `runtime` | object | **本实例**运行态：`invalid`、`last_error`（可选）、`effective_stream_mode`、`downgrade_reason`（可选）。不是数据库字段。 |
 | `created_at` / `updated_at` | string | RFC 3339 时间戳。 |
@@ -2063,6 +2063,11 @@ curl -X POST http://127.0.0.1:8080/admin/guardrails \
 若护栏行已落库、绑定替换失败，则先 Reload 再返回 `400`/`500`，文案为
 `guardrail saved, but bindings were not replaced: …`。响应 `200 OK` —— 更新后的护栏对象。
 
+**不要把 `GET` 读到的 `config` 原样 PUT 回去**：读接口对密钥类值脱敏（例如
+`header_secrets.Authorization: "api_key"` 返回 `"ap***ey"`），回写掩码会把真实凭据键名替换掉，
+运行期随即报 `has no usable header secret`（`fail_closed` 下放大成 503）。含掩码的 `config`
+会被明确拒绝为 `400`；要么重填原始键名，要么省略 `config` 沿用库中原值（`POST` 同理）。
+
 #### DELETE /admin/guardrails/{id}
 
 删除护栏及其绑定，返回 `200 OK` `{"ok": true}`；错误码同上。
@@ -2097,7 +2102,7 @@ curl -X POST http://127.0.0.1:8080/admin/guardrails \
 {"items": [ /* 模板摘要：id、title、description、complexity、tags、定义条数、参数、是否可用 */ ]}
 ```
 
-列出 16 个内嵌策略模板。
+列出 16 个内嵌策略模板。状态码：`401`、`403`、`503`（内嵌模板数据加载失败）。
 
 #### POST /admin/guardrails/templates/{id}/instantiate
 

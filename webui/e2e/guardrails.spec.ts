@@ -52,7 +52,8 @@ test("toggle guardrail enabled state", async ({ page, request }) => {
   await page.getByRole("link", { name: "Guardrails" }).click();
   const toggle = page.getByLabel("Enabled · " + name);
   await expect(toggle).toBeChecked();
-  await toggle.uncheck();
+  // 受控 checkbox 在 mutation 失效缓存后会立刻回弹到 checked，用 click + 轮询断言落库结果。
+  await toggle.click();
   await expect
     .poll(async () => {
       const res = await request.get("/admin/guardrails", { headers: auth });
@@ -64,6 +65,39 @@ test("toggle guardrail enabled state", async ({ page, request }) => {
   await expect(page.getByText(/Requesters cannot disable guardrails through metadata/)).toBeVisible();
 });
 
-// TODO(Task 21): "instantiate template and review pending list" 依赖模板列表接口与待启用清单，
-// Task 21 尚未完成，先跳过；不需要 mock 上游配合，但接口不存在时无法驱动页面。
-test.skip("instantiate template and review pending list", async () => {});
+// 从模板创建只覆盖 keyword：baseline-pii-protection 无参数、无 llm_enrichment，
+// 零上游依赖（设计 §7.4）。模板接口与待启用清单均已上线，不再 skip。
+test("instantiate template and review pending list", async ({ page, request }) => {
+  const prefix = "e2e-tpl-" + Date.now() + "-";
+  await login(page);
+  await page.getByRole("link", { name: "Guardrails" }).click();
+  await page.getByRole("button", { name: "Templates" }).click();
+
+  const template = page.getByTestId("template-baseline-pii-protection");
+  await expect(template).toBeVisible();
+  await template.getByRole("button", { name: "Select" }).click();
+  await page.getByLabel("Name prefix").fill(prefix);
+  await page.getByRole("button", { name: "Instantiate" }).click();
+
+  // created / skipped 两组结果，随后进入待启用清单逐条 review。
+  await expect(page.getByTestId("template-results")).toContainText("Created");
+  await expect(page.getByTestId("template-results")).toContainText("Skipped");
+  const pending = page.getByTestId("template-pending");
+  await expect(pending.locator('[data-testid^="pending-"]')).toHaveCount(3);
+
+  const row = page.getByTestId("pending-" + prefix + "credentials-api-keys");
+  await expect(row).toContainText("Disabled");
+  await row.getByRole("button", { name: "Review, enable and bind to site" }).click();
+  await expect(row).toContainText("Enabled");
+
+  await expect
+    .poll(async () => {
+      const res = await request.get("/admin/guardrails", { headers: auth });
+      const body = (await res.json()) as {
+        items: { name: string; enabled: boolean; bindings: { scope: string }[] }[];
+      };
+      const g = body.items.find((it) => it.name === prefix + "credentials-api-keys");
+      return Boolean(g?.enabled && g.bindings.some((b) => b.scope === "site"));
+    })
+    .toBe(true);
+});

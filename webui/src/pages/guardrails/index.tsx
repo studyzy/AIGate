@@ -8,12 +8,14 @@ import type { MessageKey } from "@/i18n/en";
 import { GuardrailForm } from "./GuardrailForm";
 import { GuardrailList } from "./GuardrailList";
 import { RunList } from "./RunList";
+import { TemplatePanel } from "./TemplatePanel";
 import { TestPanel } from "./TestPanel";
 
-type Tab = "config" | "runs" | "test";
+type Tab = "config" | "templates" | "runs" | "test";
 
 const TABS: { key: Tab; label: MessageKey }[] = [
   { key: "config", label: "guardrail.tab.config" },
+  { key: "templates", label: "guardrail.tab.templates" },
   { key: "runs", label: "guardrail.tab.runs" },
   { key: "test", label: "guardrail.tab.test" },
 ];
@@ -52,6 +54,8 @@ export function GuardrailsPage() {
 
       {tab === "config" ? (
         <GuardrailList onCreate={() => setCreating(true)} onEdit={setEditing} />
+      ) : tab === "templates" ? (
+        <TemplatePanel />
       ) : tab === "runs" ? (
         <RunList />
       ) : (

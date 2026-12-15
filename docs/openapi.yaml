@@ -2094,7 +2094,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/GuardrailWriteRequest'
+              $ref: '#/components/schemas/GuardrailCreateRequest'
       responses:
         '201':
           description: 已创建的护栏（配置里的密钥类值已脱敏）
@@ -2168,6 +2168,12 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '503':
+          description: 内嵌模板数据不可用（加载失败）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
 
   /admin/guardrails/templates/{id}/instantiate:
     parameters:
@@ -2249,6 +2255,8 @@ paths:
         指针字段区分「未传」与「显式零值」；`bindings` 出现时整体替换，`[]` 清空。
         绑定替换失败时护栏行已落库，响应文案为
         `guardrail saved, but bindings were not replaced: …`。
+        所有字段均可省略（例如只发 `{"enabled": false}`）；`config` 里的密钥类值在
+        读接口已脱敏，掩码不可原样回写，见 docs/API.md §3.13。
       security:
         - bearerAuth: []
       requestBody:
@@ -2256,7 +2264,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/GuardrailWriteRequest'
+              $ref: '#/components/schemas/GuardrailUpdateRequest'
       responses:
         '200':
           description: 更新后的护栏
@@ -5642,11 +5650,54 @@ components:
             $ref: '#/components/schemas/Guardrail'
       required: [items]
 
-    GuardrailWriteRequest:
+    GuardrailUpdateRequest:
       type: object
       description: |
-        创建与局部更新共用；指针字段区分「未传」与「显式零值」。`http` 不接受 `action`、
-        `llm_judge` 不接受 `failure_mode`（「写了即拒绝」）。`config` 的未知键一律拒绝。
+        局部更新：任一字段都可省略，指针字段区分「未传」与「显式零值」。`http` 不接受
+        `action`、`llm_judge` 不接受 `failure_mode`（「写了即拒绝」）。`config` 的未知键
+        一律拒绝；详情接口返回的 `config` 含掩码，不是可直接回写的 payload。省略字段沿用
+        库中当前值，因此此处不声明创建期默认值。
+      properties:
+        name:
+          type: string
+          description: 唯一，1–128 字符
+        kind:
+          type: string
+          enum: [keyword, llm_judge, decision_model, http]
+        enabled:
+          type: boolean
+        event_hooks:
+          type: array
+          description: 非空、不重复
+          items:
+            type: string
+            enum: [pre_call, post_call, logging_only]
+        action:
+          type: string
+        failure_mode:
+          type: string
+          enum: [fail_open, fail_closed]
+        stream_mode:
+          type: string
+          enum: [off, observe, buffer]
+        timeout_ms:
+          type: integer
+          minimum: 100
+          maximum: 60000
+        config:
+          type: object
+          description: 类型专属配置；`http` 的 url 不得指向 `/v1/*`
+        bindings:
+          type: array
+          description: 出现时整体替换绑定
+          items:
+            $ref: '#/components/schemas/GuardrailBindingInput'
+
+    GuardrailCreateRequest:
+      type: object
+      description: |
+        创建请求；字段形状与 `GuardrailUpdateRequest` 一致，但四项必填。
+        `http` 不接受 `action`、`llm_judge` 不接受 `failure_mode`（「写了即拒绝」）。
       properties:
         name:
           type: string

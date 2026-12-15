@@ -16,7 +16,7 @@ export function isDowngraded(guardrail: Guardrail): boolean {
     Boolean(runtime.effective_stream_mode && runtime.effective_stream_mode !== guardrail.stream_mode);
 }
 
-/** 模板实例化结果的两组渲染；Task 21 的模板接口上线后由页面接入，此处先具备可复用视图。 */
+/** 模板实例化结果的两组渲染，由「从模板创建」页的实例化结果区接入。 */
 export interface TemplateResult {
   name: string;
   status: "created" | "skipped";
