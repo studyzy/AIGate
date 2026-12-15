@@ -387,6 +387,78 @@ func TestLookaroundBoundaryChecks(t *testing.T) {
 	}
 }
 
+// TestPhonePatternsUnicodeAdjacency 覆盖三条电话模式在「非 ASCII 邻接」时与上游的一致性。
+//
+// 上游这三条是「(?<!\\d) 前缀 ... \\b」：前缀前的 \\d 是 Unicode Nd，末尾的 \\b 是
+// Unicode 词边界。Go 的 \\b 与 \\d 都是 ASCII 语义，若粗正则保留尾部 \\b、前置判定用
+// ASCII 数字，会出现两类偏差（中文文本里号码紧跟汉字尤其常见）：
+//   - 误报：号码后紧跟汉字/重音字母（Python 的 \\b 不成立，Go 的 ASCII \\b 成立）；
+//   - 误报：全角数字作前缀（Python 的 (?<!\\d) 拒绝，ASCII 判定放过）。
+func TestPhonePatternsUnicodeAdjacency(t *testing.T) {
+	cases := []struct {
+		preset string
+		text   string
+		want   int
+		why    string
+	}{
+		// 尾部 Unicode 词边界：后接汉字/重音字母时上游不成立。
+		{"fr_phone", "call 0612345678é", 0, "é 是 Unicode 单词字符，尾部 \\b 不成立"},
+		{"fr_phone", "0612345678中文", 0, "汉字前不是 Unicde 词边界"},
+		{"uae_phone", "call 0501234567é", 0, "é 后不是词边界"},
+		{"uae_phone", "0501234567中文", 0, "汉字前不是词边界"},
+		{"sg_phone", "+65 9123 4567é", 0, "+ +65 形式的 é 后不是词边界"},
+		{"sg_phone", "65 9123 4567中文", 0, "裸 65 形式的汉字前不是词边界"},
+		// 前缀前是 Unicode 数字（Nd）：上游 (?<!\\d) 拒绝。
+		{"fr_phone", "９0612345678", 0, "全角 ９ 是 Nd，前缀前不得为数字"},
+		{"uae_phone", "９0501234567", 0, "同上"},
+		{"sg_phone", "９65 9123 4567", 0, "同上"},
+		{"fr_phone", "٣0612345678", 0, "阿拉伯-印度数字也是 Nd"},
+		// 正例：ASCII 标点/空白邻接仍然命中，证明没有修过头。
+		{"fr_phone", "call 0612345678.", 2 - 1, "句号不是单词字符，尾部 \\b 成立"},
+		{"fr_phone", "call 0612345678", 1, "行尾成立"},
+		{"uae_phone", "call 0501234567", 1, "行尾成立"},
+		{"sg_phone", "+65 9123 4567", 1, "行尾成立"},
+	}
+	for _, c := range cases {
+		m, ok := Lookup(c.preset)
+		if !ok {
+			t.Fatalf("预置 %q 不存在", c.preset)
+		}
+		got := m.FindAll(c.text)
+		if len(got) != c.want {
+			t.Errorf("%s: FindAll(%q) = %v（%s）, want %d 个命中", c.preset, c.text, got, c.why, c.want)
+		}
+	}
+}
+
+// TestSSNNoDashUnicodeDigits 覆盖 us_ssn_no_dash 的 Unicode 数字值。
+//
+// 粗正则是 \\d{9}（Python 语义是 Unicode Nd），因此 9 个全角数字也算一个合法值；
+// 校验函数若用「字节长度 == 9」判断，会把 27 字节的全角序列错误拒绝。
+func TestSSNNoDashUnicodeDigits(t *testing.T) {
+	cases := []struct {
+		text string
+		want int
+	}{
+		{"SSN 123456789", 1},
+		{"SSN １２３４５６７８９", 1}, // 全角 Nd，9 个字符 / 27 字节
+		{"SSN ١٢٣٤٥٦٧٨٩", 1}, // 阿拉伯-印度 Nd
+		{"SSN 000123456", 0}, // 号段断言仍生效
+		{"SSN 666123456", 0},
+		{"SSN 912345678", 0},
+	}
+	m, ok := Lookup("us_ssn_no_dash")
+	if !ok {
+		t.Fatal("预置 us_ssn_no_dash 不存在")
+	}
+	for _, c := range cases {
+		got := m.FindAll(c.text)
+		if len(got) != c.want {
+			t.Errorf("FindAll(%q) = %v, want %d 个命中", c.text, got, c.want)
+		}
+	}
+}
+
 // TestDefaultActions 断言 9 条自带 action 的预置通过 DefaultAction 暴露给调用方。
 func TestDefaultActions(t *testing.T) {
 	want := map[string]string{

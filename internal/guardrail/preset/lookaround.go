@@ -28,6 +28,8 @@ package preset
 import (
 	"fmt"
 	"regexp"
+	"unicode"
+	"unicode/utf8"
 )
 
 // lookaroundValidator 校验一个粗定位命中，返回最终命中的结束位置。
@@ -54,10 +56,14 @@ var lookaroundCoarse = map[string]string{
 	// IPv6 的交替式单独处理（见 ipv6Alternatives）：上游靠尾断言回溯到其它分支，
 	// 单一粗定位正则无法表达这种顺序，按上游分支逐条枚举。
 	"ipv6": `[0-9a-fA-F:]+`,
-	// 三个电话号码：断言是「前缀前不得是数字」，定位部分含尾部的 \b。
-	"fr_phone":  `(?:\+33|0033|0)[1-9][0-9]{8}\b`,
-	"uae_phone": `(?:\+971|00971|0)\s?(?:2|3|4|6|7|9|50|52|54|55|56|58)\s?\d{3}\s?\d{4}\b`,
-	"sg_phone":  `(?:\+65|0065|65)\s?[689]\d{3}\s?\d{4}\b`,
+	// 三个电话号码：上游是 `(?<!\d) 前缀 ... \b`。
+	// 粗定位**去掉尾部 \b**，由 validatePhoneNotPrecededByDigit 用 wordBoundaryAt
+	// 按 Unicode 语义重放——Go 的 \b 是 ASCII 语义，保留会让「号码紧跟汉字/重音字母」
+	// 误报（"0612345678中文" 在上游不命中）。前缀前的 \d 亦为 Unicode Nd，同样在
+	// 校验函数里用 unicode.IsDigit 判定（"９0612345678" 上游不命中）。
+	"fr_phone":  `(?:\+33|0033|0)[1-9][0-9]{8}`,
+	"uae_phone": `(?:\+971|00971|0)\s?(?:2|3|4|6|7|9|50|52|54|55|56|58)\s?\d{3}\s?\d{4}`,
+	"sg_phone":  `(?:\+65|0065|65)\s?[689]\d{3}\s?\d{4}`,
 }
 
 // lookaroundValidators 是 8 条断言型各自的边界校验函数。
@@ -207,21 +213,34 @@ func matchIPv6At(text string, start, runEnd int) (int, bool) {
 // validateSSNNoDash 重放 `\b(?!000|666|9\d{2})\d{3}(?!00)\d{2}(?!0000)\d{4}\b` 的三处断言：
 // 区号不得为 000 / 666 / 9xx，组号不得为 00，序列号不得为 0000。
 func validateSSNNoDash(text string, start, end int) (int, bool) {
-	if end-start != 9 {
+	// 上游 \d 是 Unicode Nd，所以「9 位」是 9 个**字符**而不是 9 个字节：
+	// 全角 "１２３４５６７８９" 有 27 字节，按字节长度判断会把它错误拒绝。
+	runes := []rune(text[start:end])
+	if len(runes) != 9 {
 		return 0, false
 	}
-	// 上游  两侧：Unicode 语义（与 wordBoundaryAt 一致）。
+	// 上游 \b 两侧：Unicode 语义（与 wordBoundaryAt 一致）。
 	if !wordBoundaryAt(text, start) || !wordBoundaryAt(text, end) {
 		return 0, false
 	}
-	digits := text[start:end]
-	if digits[0:3] == "000" || digits[0:3] == "666" || digits[0] == '9' {
+	// 号段断言必须按 **ASCII 字面量** 比较，不能做数字规范化。
+	// 上游的 (?!000|666|9\d{2}) / (?!00) / (?!0000) 里的 0/6/9 都是 ASCII 字面量，
+	// 因此全角 "０００１２３４５６" 在上游**是命中的**（只有 \d 是 Unicode Nd）。
+	// 用 rune 直接与 ASCII 字面量比较，天然复现这一点；若改成 unicode.IsDigit 再比数值，
+	// 就会把上游本该命中的全角号段错误拒绝。
+	if runes[0] == '0' && runes[1] == '0' && runes[2] == '0' {
 		return 0, false
 	}
-	if digits[3:5] == "00" {
+	if runes[0] == '6' && runes[1] == '6' && runes[2] == '6' {
 		return 0, false
 	}
-	if digits[5:9] == "0000" {
+	if runes[0] == '9' {
+		return 0, false
+	}
+	if runes[3] == '0' && runes[4] == '0' {
+		return 0, false
+	}
+	if runes[5] == '0' && runes[6] == '0' && runes[7] == '0' && runes[8] == '0' {
 		return 0, false
 	}
 	return end, true
@@ -372,9 +391,20 @@ func validateIPv6(text string, start, end int) (int, bool) {
 	return end, true
 }
 
-// validatePhoneNotPrecededByDigit 重放 `(?<!\d)`：前缀前不得是数字。
+// validatePhoneNotPrecededByDigit 重放 `(?<!\d)...\b` 两侧的断言语义：
+//
+//   - `(?<!\d)` 的 \d 是 Unicode Nd（Python 语义）：前缀前一个 rune 不得是 Nd。
+//     这里用 unicode.IsDigit（正是 Nd），而不是 isPythonDigit——后者是 str.isdigit()
+//     的超集（还含 Nl），会让 「Ⅳ123…」 这类上游接受的输入被误拒。
+//   - 尾部 `\b` 是 Unicode 词边界：后接汉字/重音字母时不成立，后接标点/空白/行尾成立。
 func validatePhoneNotPrecededByDigit(text string, start, end int) (int, bool) {
-	if start > 0 && isASCIIDigit(text[start-1]) {
+	if start > 0 {
+		prev, _ := utf8.DecodeLastRuneInString(text[:start])
+		if unicode.IsDigit(prev) {
+			return 0, false
+		}
+	}
+	if !wordBoundaryAt(text, end) {
 		return 0, false
 	}
 	return end, true
