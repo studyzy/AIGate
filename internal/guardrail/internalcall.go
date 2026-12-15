@@ -81,12 +81,12 @@ func CallChatModel(ctx context.Context, r *model.Resolved, reqBody []byte) (stri
 	if status != http.StatusOK {
 		return "", fmt.Errorf("internal chat call returned status %d", status)
 	}
-	return ChatMessageContent(result.Body)
+	return chatMessageContent(result.Body)
 }
 
-// ChatMessageContent 取出 OpenAI 兼容 chat 响应体里首条回复的文本。
+// chatMessageContent 取出 OpenAI 兼容 chat 响应体里首条回复的文本。
 // provider 的各实现（含 Anthropic / Gemini / Responses）在 200 时都会转成该形状。
-func ChatMessageContent(body []byte) (string, error) {
+func chatMessageContent(body []byte) (string, error) {
 	var parsed struct {
 		Choices []struct {
 			Message struct {

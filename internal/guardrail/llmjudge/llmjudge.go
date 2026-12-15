@@ -48,9 +48,15 @@ const (
 	defaultTimeout = 10 * time.Second
 	// weightTolerance 是权重和容差。
 	weightTolerance = 0.5
-	// maxReasoningRunes 限制 verdicts.reasoning 写入 detail 的长度：
-	// reasoning 是上游自报的不可信外部文本（设计 §安全要求 3）。
-	maxReasoningRunes = 256
+	// maxReasoningRunes / maxCriterionNameRunes 限制写入 detail 的字符串长度：
+	// 两者都是上游自报的不可信外部文本（设计 §安全要求 3）。
+	maxReasoningRunes     = 256
+	maxCriterionNameRunes = 128
+	// minOverlapRunes 是判定「外部文本引用了原文片段」的窗口长度。
+	// 出现任一原文 n-gram 就把整个字符串打码，不尝试只替换命中片段。
+	minOverlapRunes = 8
+	// maxAuditVerdicts 限制写进 detail 的 verdicts 条数，避免恶意上游撑爆审计行。
+	maxAuditVerdicts = 128
 	// redactedPlaceholder 用于擦掉 reasoning 里回显的原文。
 	redactedPlaceholder = "[REDACTED]"
 )
@@ -448,30 +454,71 @@ func originalTexts(in *guardrail.EvalInput) []string {
 	return out
 }
 
-// auditVerdicts 只保留五个字段写进 detail，并按「不可信外部文本」处理
-// reasoning：截断 + 擦掉回显的原文，绝不把待评内容写进审计链路。
+// auditVerdicts 对 verdicts 做五字段白名单：string 统一截断并脱敏、score/weight
+// 只收数值、passed 只收 bool。裁判模型是外部上游，未校验的 any 一律不得进
+// Verdict.Detail（引擎会原样拷进 guardrail_runs.detail，设计 §安全要求 3）。
 func auditVerdicts(raw any, inputs []string) []map[string]any {
 	rows, _ := raw.([]any)
+	if len(rows) > maxAuditVerdicts {
+		rows = rows[:maxAuditVerdicts]
+	}
 	out := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
 		m, ok := row.(map[string]any)
 		if !ok {
 			continue
 		}
-		reasoning, _ := m["reasoning"].(string)
-		reasoning = truncateRunes(scrubInputs(reasoning, inputs), maxReasoningRunes)
 		out = append(out, map[string]any{
-			"criterion_name": m["criterion_name"],
-			"score":          m["score"],
-			"reasoning":      reasoning,
-			"passed":         m["passed"],
-			"weight":         m["weight"],
+			"criterion_name": auditString(m["criterion_name"], inputs, maxCriterionNameRunes),
+			"score":          auditNumber(m["score"]),
+			"reasoning":      auditString(m["reasoning"], inputs, maxReasoningRunes),
+			"passed":         auditBool(m["passed"]),
+			"weight":         auditNumber(m["weight"]),
 		})
 	}
 	return out
 }
 
-// scrubInputs 擦掉 reasoning 里精确回显的待评文本。
+// auditString 是所有进 detail 的字符串的唯一入口：先限长，再擦精确回显，
+// 最后判「原文片段引用」——命中就把整个字段打码，绝不留下部分原文。
+func auditString(v any, inputs []string, limit int) string {
+	text, _ := v.(string)
+	text = truncateRunes(text, limit)
+	text = scrubInputs(text, inputs)
+	if containsInputFragment(text, inputs) {
+		return redactedPlaceholder
+	}
+	return text
+}
+
+// auditNumber 只接受有限数值；字符串、对象、数组等一律置 nil（JSON null）。
+func auditNumber(v any) any {
+	switch n := v.(type) {
+	case float64:
+		if math.IsNaN(n) || math.IsInf(n, 0) {
+			return nil
+		}
+		return n
+	case json.Number:
+		f, err := n.Float64()
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			return nil
+		}
+		return f
+	default:
+		return nil
+	}
+}
+
+// auditBool 只接受 bool；其余置 nil，不把外部文本折成 false 误导审计。
+func auditBool(v any) any {
+	if b, ok := v.(bool); ok {
+		return b
+	}
+	return nil
+}
+
+// scrubInputs 擦掉外部文本里精确回显的待评文本。
 func scrubInputs(text string, inputs []string) string {
 	for _, in := range inputs {
 		if in != "" {
@@ -479,6 +526,24 @@ func scrubInputs(text string, inputs []string) string {
 		}
 	}
 	return text
+}
+
+// containsInputFragment 用定长 n-gram 反向查原文：外部文本已被 auditString 限长，
+// 因此窗口数量有上界，而「只引用原文片段」也不会漏过精确整串替换。
+func containsInputFragment(text string, inputs []string) bool {
+	r := []rune(text)
+	if len(r) < minOverlapRunes {
+		return false
+	}
+	for i := 0; i+minOverlapRunes <= len(r); i++ {
+		gram := string(r[i : i+minOverlapRunes])
+		for _, in := range inputs {
+			if in != "" && strings.Contains(in, gram) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // truncateRunes 按字符截断，避免把多字节 UTF-8 切成乱码。

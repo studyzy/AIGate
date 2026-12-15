@@ -451,11 +451,11 @@ func TestJudgeScoreUnparseableFailsOpen(t *testing.T) {
 		return http.StatusOK, `{"overall_score":"abc","verdicts":[]}`
 	}, 0)
 	v, err := f.kind.Evaluate(context.Background(), evalInput("request", []string{"text"}, nil), json.RawMessage(f.cfg))
-	if err == nil && (v == nil || v.Action != guardrail.ActionError) {
-		t.Fatalf("分数不可解析应记为失败（审计动作 error）并放行，实得 v=%+v err=%v", v, err)
+	if err == nil {
+		t.Fatal("分数不可解析应返回护栏失败（引擎据此落 error 动作并放行）")
 	}
-	if err == nil && v.Action == guardrail.ActionBlock {
-		t.Fatal("分数不可解析不得阻断")
+	if v != nil {
+		t.Fatalf("失败时 Verdict 必须为 nil（不得阻断或伪造 allow），实得 %+v", v)
 	}
 }
 
@@ -463,8 +463,11 @@ func TestJudgeCallFailureFailsOpen(t *testing.T) {
 	f := newJudgeFixture(t)
 	f.upstream.setReply(func(int) (int, string) { return http.StatusInternalServerError, `{}` }, 0)
 	v, err := f.kind.Evaluate(context.Background(), evalInput("request", []string{"text"}, nil), json.RawMessage(f.cfg))
-	if err == nil && (v == nil || v.Action != guardrail.ActionError) {
-		t.Fatalf("调用失败应记为失败并放行，实得 v=%+v err=%v", v, err)
+	if err == nil {
+		t.Fatal("调用失败应返回护栏失败（引擎据此落 error 动作并放行）")
+	}
+	if v != nil {
+		t.Fatalf("失败时 Verdict 必须为 nil，实得 %+v", v)
 	}
 	if f.upstream.calls() != 1 {
 		t.Errorf("失败时不得重试或回退，实得 %d 次调用", f.upstream.calls())
@@ -472,8 +475,11 @@ func TestJudgeCallFailureFailsOpen(t *testing.T) {
 
 	f.upstream.setReply(func(int) (int, string) { return http.StatusOK, `not-json-at-all` }, 0)
 	v, err = f.kind.Evaluate(context.Background(), evalInput("request", []string{"text"}, nil), json.RawMessage(f.cfg))
-	if err == nil && (v == nil || v.Action != guardrail.ActionError) {
-		t.Fatalf("无法解析的回复应记为失败并放行，实得 v=%+v err=%v", v, err)
+	if err == nil {
+		t.Fatal("无法解析的回复应返回护栏失败")
+	}
+	if v != nil {
+		t.Fatalf("失败时 Verdict 必须为 nil，实得 %+v", v)
 	}
 }
 
@@ -483,8 +489,11 @@ func TestJudgeTimeout(t *testing.T) {
 	cfg := judgeConfig(f.modelID, criteria100, 80, "120ms")
 	start := time.Now()
 	v, err := f.kind.Evaluate(context.Background(), evalInput("request", []string{"text"}, nil), json.RawMessage(cfg))
-	if err == nil && (v == nil || v.Action != guardrail.ActionError) {
-		t.Fatalf("超时应记为失败并放行，实得 v=%+v err=%v", v, err)
+	if err == nil {
+		t.Fatal("超时应返回护栏失败（调用侧 context.WithTimeout 生效）")
+	}
+	if v != nil {
+		t.Fatalf("失败时 Verdict 必须为 nil，实得 %+v", v)
 	}
 	if elapsed := time.Since(start); elapsed > 700*time.Millisecond {
 		t.Errorf("timeout 未在调用侧生效，耗时 %v", elapsed)
@@ -654,5 +663,62 @@ func TestJudgeFailureActionErrorAndAllows(t *testing.T) {
 	}
 	if strings.Contains(rows[0].Detail, "FAIL_OPEN_MARKER_55") {
 		t.Errorf("失败记录也不得含原文: %s", rows[0].Detail)
+	}
+}
+
+// 裁判是外部上游：verdicts 的五个字段都可能被塞进原文或原文片段。
+// 审计日志红线要求 guardrail_runs.detail 无论如何都不含原文。
+func TestJudgeVerdictFieldsNeverLeakOriginalText(t *testing.T) {
+	f := newJudgeFixture(t)
+	f.upstream.setReply(func(int) (int, string) {
+		return http.StatusOK, `{"verdicts":[{"criterion_name":"SECRET_MARKER_77","score":"SECRET_MARKER_77","reasoning":"用户只引用了 MARKER_77 这一段","passed":"SECRET_MARKER_77","weight":{"leak":"SECRET_MARKER_77"}}],"overall_score":90}`
+	}, 0)
+	eng := startEngine(t, f)
+	surface := guardrail.NewChatRequestSurface(map[string]any{
+		"messages": []any{map[string]any{"role": "user", "content": "SECRET_MARKER_77"}},
+	})
+	dec, err := eng.Before(context.Background(), surface, guardrail.Meta{
+		RequestID: "req-engine", Route: "chat.completions", InputType: "request",
+	})
+	if err != nil {
+		t.Fatalf("Before 失败: %v", err)
+	}
+	if dec.Action != guardrail.ActionAllow {
+		t.Fatalf("Decision = %+v, want allow", dec)
+	}
+	rows := runRows(t, f, eng)
+	if len(rows) != 1 {
+		t.Fatalf("运行记录 = %d 条, want 1", len(rows))
+	}
+	for _, marker := range []string{"SECRET_MARKER_77", "MARKER_77"} {
+		if strings.Contains(rows[0].Detail, marker) {
+			t.Errorf("guardrail_runs.detail 泄漏了原文（%s）: %s", marker, rows[0].Detail)
+		}
+	}
+	var detail map[string]any
+	if err := json.Unmarshal([]byte(rows[0].Detail), &detail); err != nil {
+		t.Fatalf("detail 非法 JSON: %v", err)
+	}
+	verdicts, ok := detail["verdicts"].([]any)
+	if !ok || len(verdicts) != 1 {
+		t.Fatalf("detail.verdicts 应保留 1 条供审计，实得 %v", detail["verdicts"])
+	}
+	row, ok := verdicts[0].(map[string]any)
+	if !ok {
+		t.Fatalf("detail.verdicts[0] 形状错误: %v", verdicts[0])
+	}
+	for _, key := range []string{"criterion_name", "score", "reasoning", "passed", "weight"} {
+		if _, exists := row[key]; !exists {
+			t.Errorf("verdicts[0] 缺少白名单字段 %q", key)
+		}
+	}
+	if _, isString := row["score"].(string); isString {
+		t.Error("score 只能接受数值")
+	}
+	if _, isString := row["passed"].(string); isString {
+		t.Error("passed 只能接受 bool")
+	}
+	if _, isMap := row["weight"].(map[string]any); isMap {
+		t.Error("weight 只能接受数值")
 	}
 }
