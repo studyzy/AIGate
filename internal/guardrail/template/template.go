@@ -323,14 +323,12 @@ func instantiate(
 		if err != nil {
 			return nil, fmt.Errorf("%w: definition %q: %v", ErrInstantiate, name, err)
 		}
-		// 纯分类定义（46 处）没有 words/patterns：keyword 的 categories 分支接线
-		// 尚未落地，其 Validate 仍要求至少一个规则。只对有规则的配置走 Kind.Validate，
-		// 分类定义按设计 §内置护栏规格 5 原样保存 categories，等接线后自然生效。
-		mapped := configOfMapped(cfg)
-		if len(mapped.Words)+len(mapped.Patterns) > 0 {
-			if err := impl.Validate(cfg); err != nil {
-				return nil, fmt.Errorf("%w: definition %q has invalid keyword config: %v", ErrInstantiate, name, err)
-			}
+		// 所有配置都过一次 Kind.Validate：纯分类定义（46 处）由 fix-wiring 的
+		// categories 分支接线（keyword.compileCategories + preset.ScanCategories）
+		// 支持，Validate 已能接受 categories 作为唯一规则来源。跳过它只会让非法
+		// 配置落库，等管理员启用后在 buildEntry 变 invalid → 全站 503。
+		if err := impl.Validate(cfg); err != nil {
+			return nil, fmt.Errorf("%w: definition %q has invalid keyword config: %v", ErrInstantiate, name, err)
 		}
 		encoded, err := json.Marshal(hooks)
 		if err != nil {
@@ -350,13 +348,6 @@ func instantiate(
 		}
 	}
 	return result, nil
-}
-
-// configOfMapped 只为判定「是否有规则」做一次宽松解码，不用于落库。
-func configOfMapped(raw json.RawMessage) keywordConfig {
-	var cfg keywordConfig
-	_ = json.Unmarshal(raw, &cfg)
-	return cfg
 }
 
 // resolveParameters 校验必填参数，并把 llm_enrichment 引用的参数一并归一。
@@ -414,6 +405,14 @@ func buildConfig(d *definition, values map[string]string, lists *wordLists) (jso
 	words, err := resolveBlockedWords(d, values, lists)
 	if err != nil {
 		return nil, nil, err
+	}
+	// 目标定义的规则数上限：词表已在 capWordLists 按最紧的定义封顶，这里再按
+	// 本定义已有的 patterns 数兜底，保证 words+patterns 不超过 500 条上限。
+	if budget := maxKeywordRules - len(cfg.Patterns); budget < len(words) {
+		if budget < 0 {
+			budget = 0
+		}
+		words = words[:budget]
 	}
 	cfg.Words = words
 	for _, c := range lp.Categories {

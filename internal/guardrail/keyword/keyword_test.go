@@ -18,10 +18,12 @@ package keyword_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"aigate/internal/guardrail"
 	_ "aigate/internal/guardrail/keyword" // 注册 keyword 类型
@@ -725,6 +727,72 @@ func TestCategoriesValidation(t *testing.T) {
 	mustValidate(t, k, onlyDisabledWithWord)
 	if v := mustEvaluate(t, k, onlyDisabledWithWord, "how to kill someone"); v.Action != guardrail.ActionAllow {
 		t.Errorf("disabled 分类不得参与扫描，实得 %+v", v)
+	}
+}
+
+// TestValidateCategoryCountLimit 是整分支审查 Important #4 的回归用例：
+// categories 数量无上限会成倍放大本地扫描成本，必须按嵌入数据集规模封顶。
+func TestValidateCategoryCountLimit(t *testing.T) {
+	k := mustKind(t)
+	var b strings.Builder
+	b.WriteString(`{"categories":[`)
+	const ref = `{"category":"harmful_violence","enabled":true,"action":"log"}`
+	for i := 0; i < 65; i++ {
+		if i > 0 {
+			b.WriteString(",")
+		}
+		b.WriteString(ref)
+	}
+	b.WriteString(`]}`)
+	mustReject(t, k, b.String())
+	// 上限之内的配置仍可用。
+	var allowed strings.Builder
+	allowed.WriteString(`{"categories":[`)
+	for i := 0; i < 64; i++ {
+		if i > 0 {
+			allowed.WriteString(",")
+		}
+		allowed.WriteString(ref)
+	}
+	allowed.WriteString(`]}`)
+	mustValidate(t, k, allowed.String())
+}
+
+// TestLargeInputHonorsContextCancellation 是 Important #4 的延迟回归用例：
+// 大输入（httpx body 上限量级）在 ctx 取消/超时后必须及时返回，不能让纯 CPU
+// 的本地分类扫描拖住引擎 5s WithTimeout 之外的一核。不要求精确耗时，只断言
+// 取消后能在宽松预算内返回取消错误；同时钉住正常小输入的裁决不受影响。
+func TestLargeInputHonorsContextCancellation(t *testing.T) {
+	k := mustKind(t)
+	const cfg = `{"categories":[{"category":"harm_toxic_abuse","enabled":true,"action":"log","severity_threshold":"medium"}]}`
+	mustValidate(t, k, cfg)
+	large := strings.Repeat("harmless words and phrases ", 10000) // ≈270 KiB
+	// 先热一次规则集缓存：分类词表的首次编译是一次性成本，不该算进扫描延迟。
+	_ = mustEvaluate(t, k, cfg, "warmup")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := k.Evaluate(ctx, evalTexts(large), json.RawMessage(cfg))
+	elapsed := time.Since(start)
+	if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+		t.Fatalf("大输入应在 ctx 取消后返回取消错误，实得 err=%v（耗时 %v）", err, elapsed)
+	}
+	if elapsed > 2*time.Second {
+		t.Errorf("大输入在 ctx 取消后仍耗时 %v（预算 2s）", elapsed)
+	}
+	t.Logf("≈270 KiB 文本在 20ms 超时后于 %v 返回", elapsed)
+
+	// 周期性检查不得改变正常小输入的行为（含真实分类命中）。
+	const smallCfg = `{"categories":[{"category":"denied_insults","enabled":true,"action":"log","severity_threshold":"medium"}]}`
+	v := mustEvaluate(t, k, smallCfg, "you idiot")
+	if v.Action != guardrail.ActionFlag {
+		t.Errorf("小输入分类扫描结果被改变: %+v", v)
+	}
+	start = time.Now()
+	_ = mustEvaluate(t, k, cfg, "hello world")
+	if small := time.Since(start); small > 500*time.Millisecond {
+		t.Errorf("正常小输入变慢: %v", small)
 	}
 }
 

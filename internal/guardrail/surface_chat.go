@@ -118,9 +118,17 @@ func (*chatSurface) Route() string { return routeChatCompletions }
 func (s *chatSurface) Units() []TextUnit {
 	units := make([]TextUnit, len(s.units))
 	for i, u := range s.units {
-		units[i] = TextUnit{Path: u.path, Text: u.text, Role: u.role}
+		units[i] = TextUnit{Path: u.path, Text: u.text, Role: u.role, Kind: u.unitKind()}
 	}
 	return units
+}
+
+// unitKind 由定位信息推导种类，避免 Surface 内部另起一套路径字符串判定。
+func (u chatUnit) unitKind() UnitKind {
+	if u.toolCall >= 0 {
+		return UnitKindToolArguments
+	}
+	return UnitKindText
 }
 
 // Messages 见 Surface。返回副本。
@@ -528,25 +536,53 @@ func isChatTextBlock(block map[string]any) bool {
 	return ok && t == chatBlockTypeText
 }
 
-// StripGuardrailMetadata 删除 body 里的 metadata.guardrails 控制键，返回是否删了。
+// guardrailControlKeys 是必须从转发 body 主动剥离的护栏控制键（设计 §安全要求 17）。
+// 剥离请求方可伪造的护栏控制键、
+// 旧单数别名与 guardrail_config 的 pop；metadata.guardrails 是 AIGate 自己的
+// 内部迁就字段（§5.1），也在其中。网关不读这些键，但兼容上游会读，
+// 不剥离就会出现「网关不认、上游真把护栏关掉」的两套真相。
+var guardrailControlKeys = []string{
+	"guardrails",
+	"disable_global_guardrails",
+	"disable_global_guardrail",
+	"guardrails_opt_out",
+	"opted_out_global_guardrails",
+	"guardrail_config",
+	"applied_guardrails",
+	"applied_policies",
+	"policy_sources",
+	"guardrail_scan_ids",
+	"guardrail_scan_metadata",
+	"_guardrail_pipelines",
+	"_pipeline_managed_guardrails",
+}
+
+// StripGuardrailMetadata 删除 body 顶层与 metadata 内的护栏控制键，返回是否删了。
 // metadata 因此变空时整个 metadata 键一并删除，避免把空对象发给上游。
-//
-// 该键是 AIGate 的内部迁就字段（设计 §5.1）：读取后必须剥离，否则会原样转发给
-// 严格的上游并可能被 400 拒绝。
+// 返回值为数据面判断「是否需要重新序列化转发 body」的依据。
 func StripGuardrailMetadata(body map[string]any) bool {
 	if body == nil {
 		return false
 	}
+	stripped := false
+	for _, key := range guardrailControlKeys {
+		if _, exists := body[key]; exists {
+			delete(body, key)
+			stripped = true
+		}
+	}
 	metadata, ok := body["metadata"].(map[string]any)
 	if !ok {
-		return false
+		return stripped
 	}
-	if _, exists := metadata["guardrails"]; !exists {
-		return false
+	for _, key := range guardrailControlKeys {
+		if _, exists := metadata[key]; exists {
+			delete(metadata, key)
+			stripped = true
+		}
 	}
-	delete(metadata, "guardrails")
 	if len(metadata) == 0 {
 		delete(body, "metadata")
 	}
-	return true
+	return stripped
 }

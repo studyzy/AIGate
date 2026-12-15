@@ -56,6 +56,7 @@ type responsesUnit struct {
 	path       string
 	role       string
 	text       string
+	kind       UnitKind
 	owner      map[string]any
 	key        string
 	blockIndex int
@@ -107,7 +108,7 @@ func (*responsesSurface) Route() string { return routeResponses }
 func (s *responsesSurface) Units() []TextUnit {
 	units := make([]TextUnit, len(s.units))
 	for i, u := range s.units {
-		units[i] = TextUnit{Path: u.path, Text: u.text, Role: u.role}
+		units[i] = TextUnit{Path: u.path, Text: u.text, Role: u.role, Kind: u.kind}
 	}
 	return units
 }
@@ -225,7 +226,7 @@ func (s *responsesSurface) scanRequest() {
 				if args, ok := item["arguments"].(string); ok {
 					s.units = append(s.units, responsesUnit{
 						path: prefix + ".arguments", role: "assistant", text: args,
-						owner: item, key: "arguments", blockIndex: -1,
+						kind: UnitKindToolArguments, owner: item, key: "arguments", blockIndex: -1,
 					})
 				}
 			case responsesItemFunctionCallOutput, "custom_tool_call_output":

@@ -105,7 +105,8 @@ func TestResponsesInputArray(t *testing.T) {
 		{Path: "input.0.content", Text: "hello secret", Role: "user"},
 		{Path: "input.1.content.1.text", Text: "reply secret", Role: "assistant"},
 		{Path: "input.1.content.2.text", Text: "more secret", Role: "assistant"},
-		{Path: "input.2.arguments", Text: `{"q":"secret"}`, Role: "assistant"},
+		{Path: "input.2.arguments", Text: `{"q":"secret"}`, Role: "assistant",
+			Kind: guardrail.UnitKindToolArguments},
 		{Path: "input.3.output", Text: "tool secret", Role: "tool"},
 	}
 	if got := s.Units(); !reflect.DeepEqual(got, want) {

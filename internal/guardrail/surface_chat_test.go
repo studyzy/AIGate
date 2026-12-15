@@ -111,7 +111,8 @@ func TestChatRequestSurfaceUnits(t *testing.T) {
 		{Path: "messages.1.content.0.text", Text: "hi", Role: "user"},
 		// image_url 部件跳过，因此 text 块的定位符带块下标而不是连续编号。
 		{Path: "messages.1.content.2.text", Text: "there", Role: "user"},
-		{Path: "messages.2.tool_calls.0.function.arguments", Text: `{"q":"secret"}`, Role: "assistant"},
+		{Path: "messages.2.tool_calls.0.function.arguments", Text: `{"q":"secret"}`, Role: "assistant",
+			Kind: guardrail.UnitKindToolArguments},
 		{Path: "messages.3.content", Text: "tool result", Role: "tool"},
 	}
 	if !reflect.DeepEqual(units, want) {
@@ -196,7 +197,8 @@ func TestChatResponseSurfaceUnits(t *testing.T) {
 	units := guardrail.NewChatResponseSurface(body).Units()
 	want := []guardrail.TextUnit{
 		{Path: "choices.0.message.content", Text: "answer", Role: "assistant"},
-		{Path: "choices.0.message.tool_calls.0.function.arguments", Text: `{"a":1}`, Role: "assistant"},
+		{Path: "choices.0.message.tool_calls.0.function.arguments", Text: `{"a":1}`, Role: "assistant",
+			Kind: guardrail.UnitKindToolArguments},
 		{Path: "choices.1.message.content.0.text", Text: "block", Role: "assistant"},
 	}
 	if !reflect.DeepEqual(units, want) {
@@ -533,7 +535,7 @@ func TestChatSurfaceApplyMessages(t *testing.T) {
 	})
 
 	t.Run("回显行保持原结构", func(t *testing.T) {
-		// 与原样返回 Messages() 等价：body 必须逐字节不变（数组仍分块、null 仍是 null）。
+		// 与原样返回 Messages() 等价：body 必须原样节不变（数组仍分块、null 仍是 null）。
 		body := newChatRequestBody()
 		s := guardrail.NewChatRequestSurface(body)
 		before, err := json.Marshal(body)
@@ -792,6 +794,90 @@ func TestStripGuardrailMetadata(t *testing.T) {
 		}
 		if _, ok := body["metadata"]; ok {
 			t.Error("metadata 删空后应整个删除")
+		}
+	})
+}
+
+// TestStripGuardrailControlKeys 覆盖设计 §安全要求 17：兼容上游会认
+// _UNTRUSTED_METADATA_CONTROL_FIELDS 与 guardrail_config，网关「不读」不等于上游
+// 不生效，必须把顶层与 metadata 内的这些控制键都从转发 body 主动剥掉。
+func TestStripGuardrailControlKeys(t *testing.T) {
+	keys := []string{
+		"disable_global_guardrails", "disable_global_guardrail", "guardrails_opt_out",
+		"opted_out_global_guardrails", "guardrail_config", "applied_guardrails",
+		"applied_policies", "policy_sources", "guardrail_scan_ids", "guardrail_scan_metadata",
+		"_guardrail_pipelines", "_pipeline_managed_guardrails", "guardrails",
+	}
+	for _, key := range keys {
+		t.Run("顶层/"+key, func(t *testing.T) {
+			body := map[string]any{"model": "m", key: true, "metadata": map[string]any{"trace": "abc"}}
+			if !guardrail.StripGuardrailMetadata(body) {
+				t.Fatal("StripGuardrailMetadata() = false, want true")
+			}
+			if _, ok := body[key]; ok {
+				t.Errorf("顶层 %q 未被剥离: %v", key, body)
+			}
+			if body["model"] != "m" || mustMap(t, body["metadata"], "metadata")["trace"] != "abc" {
+				t.Errorf("无关键被改动: %v", body)
+			}
+		})
+		t.Run("metadata 内/"+key, func(t *testing.T) {
+			body := map[string]any{"model": "m", "metadata": map[string]any{key: true, "trace": "abc"}}
+			if !guardrail.StripGuardrailMetadata(body) {
+				t.Fatal("StripGuardrailMetadata() = false, want true")
+			}
+			meta := mustMap(t, body["metadata"], "metadata")
+			if _, ok := meta[key]; ok {
+				t.Errorf("metadata.%s 未被剥离: %v", key, meta)
+			}
+			if meta["trace"] != "abc" {
+				t.Errorf("无关 metadata 键被改动: %v", meta)
+			}
+		})
+	}
+
+	t.Run("两层同时剥离且 metadata 删空后整个键删除", func(t *testing.T) {
+		body := map[string]any{
+			"model":                     "m",
+			"disable_global_guardrails": true,
+			"guardrail_config":          map[string]any{"mode": "off"},
+			"metadata": map[string]any{
+				"guardrails":                  []any{"g1"},
+				"guardrails_opt_out":          true,
+				"opted_out_global_guardrails": []any{"g2"},
+			},
+		}
+		if !guardrail.StripGuardrailMetadata(body) {
+			t.Fatal("StripGuardrailMetadata() = false, want true")
+		}
+		if _, ok := body["metadata"]; ok {
+			t.Errorf("metadata 删空后应整个删除: %v", body)
+		}
+		for _, key := range []string{"disable_global_guardrails", "guardrail_config"} {
+			if _, ok := body[key]; ok {
+				t.Errorf("顶层 %q 未被剥离: %v", key, body)
+			}
+		}
+		if body["model"] != "m" {
+			t.Errorf("无关键被改动: %v", body)
+		}
+	})
+
+	t.Run("无控制键时返回 false 且不动 body", func(t *testing.T) {
+		body := map[string]any{"model": "m", "metadata": map[string]any{"trace": "abc"}, "temperature": 0.3}
+		before, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if guardrail.StripGuardrailMetadata(body) {
+			t.Fatal("StripGuardrailMetadata() = true, want false")
+		}
+		after, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(before) != string(after) {
+			t.Errorf("body 被改动\nbefore=%s\nafter=%s", before, after)
 		}
 	})
 }

@@ -29,6 +29,7 @@ package preset
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -45,7 +46,37 @@ const (
 	severityHigh             = "high"
 	defaultSeverityThreshold = severityMedium
 	defaultCategoryAction    = "block"
+	// scanCheckInterval 是正常小输入下检查 ctx.Err() 的间隔（按已扫正则/句子数）。
+	scanCheckInterval = 64
+	// scanCheckBytes 是两次 ctx.Err() 检查之间允许累计扫过的文本字节数。
+	// 大输入下一条正则本身就可能耗几毫秒，固定间隔 64 条会拖到数百毫秒才发现
+	// ctx 已取消；按文本长度反推间隔，等价于「每 N 个 regex 或每 M 字节」取更密者。
+	scanCheckBytes = 64 << 10
 )
+
+// scanCheck 是扫描循环里的周期性取消检查，nil 表示不检查（单分类查询/词表接口）。
+type scanCheck func() error
+
+// checkScanProgress 按迭代次数与文本规模共同决定的间隔做一次检查。
+// textLen 是该轮扫描的文本字节数；小输入保持 64 次的稀疏检查，大输入逐次检查。
+func checkScanProgress(check scanCheck, i, textLen int) error {
+	if check == nil {
+		return nil
+	}
+	interval := scanCheckInterval
+	if textLen > 0 {
+		if byBytes := scanCheckBytes / textLen; byBytes < interval {
+			interval = byBytes
+		}
+	}
+	if interval < 1 {
+		interval = 1
+	}
+	if i%interval == 0 {
+		return check()
+	}
+	return nil
+}
 
 var (
 	// sentenceTerminators 与上游 SENTENCE_TERMINATORS 一致：条件式分类按句判定。
@@ -71,7 +102,7 @@ type CategoryConfig struct {
 // categoryMatcher 是分类内的一类匹配规则。
 // find 返回该类规则的第一条命中；words 返回该类规则的实际词表，供分类词表接口使用。
 type categoryMatcher interface {
-	find(text string) (hit, severity string, ok bool)
+	find(text string, check scanCheck) (hit, severity string, ok bool, err error)
 	words() []string
 }
 
@@ -120,23 +151,36 @@ type CategoryHit struct {
 //
 // 分类匹配不返回区间（Find 只有 hit/severity/ok），因此本接口也不返回 Span，
 // 调用方只能据此做 block/log，不能伪造 mask 的字节偏移。
-func ScanCategories(cats []Category, text string) []CategoryHit {
+//
+// 本地纯 CPU 扫描不响应 ctx/引擎超时会让 fail_closed 下一个大请求拖住一核
+// 远超 deadline，因此把 ctx 传进扫描并在每个匹配器的循环里周期性检查。
+func ScanCategories(ctx context.Context, cats []Category, text string) ([]CategoryHit, error) {
 	if len(cats) == 0 {
-		return nil
+		return nil, nil
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	check := func() error { return ctx.Err() }
 	// 与 LoadCategories 的 all_exceptions 一致：白名单优先于全部匹配档位。
 	// LoadCategories 会把同一份合集挂到每个分类上，去重后只判一次，避免
 	// 46 个分类 × 812 条例外的重复子串扫描。
 	lower := strings.ToLower(text)
 	seen := make(map[string]bool)
 	for i := range cats {
-		for _, exception := range cats[i].exceptions {
+		for j, exception := range cats[i].exceptions {
+			if err := checkScanProgress(check, j, len(text)); err != nil {
+				return nil, err
+			}
 			if exception == "" || seen[exception] {
 				continue
 			}
 			seen[exception] = true
 			if strings.Contains(lower, exception) {
-				return nil
+				return nil, nil
 			}
 		}
 	}
@@ -147,7 +191,13 @@ func ScanCategories(cats []Category, text string) []CategoryHit {
 				if m == nil || j >= len(cats[i].tiers) || cats[i].tiers[j] != tier {
 					continue
 				}
-				_, severity, ok := m.find(text)
+				if err := check(); err != nil {
+					return nil, err
+				}
+				_, severity, ok, err := m.find(text, check)
+				if err != nil {
+					return nil, err
+				}
 				if !ok {
 					continue
 				}
@@ -158,7 +208,7 @@ func ScanCategories(cats []Category, text string) []CategoryHit {
 			}
 		}
 	}
-	return hits
+	return hits, nil
 }
 
 // IsPlaceholderWord 报告一个词是否是模板实例化期才替换的 {{...}} 占位符。
@@ -180,7 +230,8 @@ func (c *Category) Find(text string) (hit string, severity string, ok bool) {
 		if m == nil {
 			continue
 		}
-		if hit, severity, ok = m.find(text); ok {
+		hit, severity, ok, _ = m.find(text, nil)
+		if ok {
 			return hit, severity, true
 		}
 	}
@@ -213,14 +264,17 @@ func newKeywordMatcher(words []categoryKeyword) *keywordMatcher {
 	return m
 }
 
-func (m *keywordMatcher) find(text string) (hit, severity string, ok bool) {
+func (m *keywordMatcher) find(text string, check scanCheck) (hit, severity string, ok bool, err error) {
 	lower := strings.ToLower(text)
-	for _, w := range m.keywords {
+	for i, w := range m.keywords {
+		if err = checkScanProgress(check, i, len(text)); err != nil {
+			return "", "", false, err
+		}
 		if w.re.MatchString(lower) {
-			return w.word, w.severity, true
+			return w.word, w.severity, true, nil
 		}
 	}
-	return "", "", false
+	return "", "", false, nil
 }
 
 func (m *keywordMatcher) words() []string {
@@ -262,8 +316,11 @@ func newConditionalMatcher(identifiers, blockWords []string) *conditionalMatcher
 	return m
 }
 
-func (m *conditionalMatcher) find(text string) (hit, severity string, ok bool) {
-	for _, sentence := range sentenceTerminators.Split(text, -1) {
+func (m *conditionalMatcher) find(text string, check scanCheck) (hit, severity string, ok bool, err error) {
+	for s, sentence := range sentenceTerminators.Split(text, -1) {
+		if err = checkScanProgress(check, s, len(text)); err != nil {
+			return "", "", false, err
+		}
 		sentence = strings.ToLower(strings.TrimSpace(sentence))
 		if sentence == "" {
 			continue
@@ -279,6 +336,9 @@ func (m *conditionalMatcher) find(text string) (hit, severity string, ok bool) {
 			continue
 		}
 		for i, w := range m.blockWords {
+			if err = checkScanProgress(check, i, len(sentence)); err != nil {
+				return "", "", false, err
+			}
 			if m.blockRE[i] != nil {
 				if !m.blockRE[i].MatchString(sentence) {
 					continue
@@ -286,10 +346,10 @@ func (m *conditionalMatcher) find(text string) (hit, severity string, ok bool) {
 			} else if !strings.Contains(sentence, w) {
 				continue
 			}
-			return identifier + " + " + w, severityHigh, true
+			return identifier + " + " + w, severityHigh, true, nil
 		}
 	}
-	return "", "", false
+	return "", "", false, nil
 }
 
 func (m *conditionalMatcher) words() []string { return m.blockWords }
@@ -318,13 +378,16 @@ func newPhraseMatcher(patterns []string) *phraseMatcher {
 	return m
 }
 
-func (m *phraseMatcher) find(text string) (hit, severity string, ok bool) {
-	for _, p := range m.patterns {
+func (m *phraseMatcher) find(text string, check scanCheck) (hit, severity string, ok bool, err error) {
+	for i, p := range m.patterns {
+		if err = checkScanProgress(check, i, len(text)); err != nil {
+			return "", "", false, err
+		}
 		if p.re.MatchString(text) {
-			return "phrase: " + p.src, severityHigh, true
+			return "phrase: " + p.src, severityHigh, true, nil
 		}
 	}
-	return "", "", false
+	return "", "", false, nil
 }
 
 func (m *phraseMatcher) words() []string { return nil }

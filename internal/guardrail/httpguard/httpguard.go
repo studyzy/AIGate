@@ -485,10 +485,11 @@ func decide(in *guardrail.EvalInput, got *inbound) *guardrail.Verdict {
 			return hardFailure(fail)
 		}
 		if structured {
-			// Task 17 硬前置（方案 a）：结构化通道不覆盖 tool_calls.arguments，
-			// 而引擎「rows 胜出即丢弃 texts 链」会让 arguments 的脱敏被整条丢掉。
-			// 存在 arguments 单元时禁止走结构化回写：优先用严格等长的 texts，
-			// 没有可用 texts 就硬失败，绝不静默放过明文参数。
+			// Task 17 硬前置（方案 a）：结构化通道不覆盖工具参数单元
+			// （chat 的 tool_calls.arguments、Anthropic 的 tool_use.input、
+			// Responses 的 function_call.arguments），而引擎「rows 胜出即丢弃
+			// texts 链」会让这些单元的脱敏被整条丢掉。存在此类单元时禁止走
+			// 结构化回写：优先用严格等长的 texts，没有可用 texts 就硬失败。
 			if hasToolCallArguments(in) {
 				// texts 是 echo 时对 args 单元没有实际改写：此时若放行，
 				// 动作记 mask 而 ApplyMask 是 no-op，明文参数会发往上游。
@@ -701,30 +702,30 @@ func containsAll(outer, inner map[string]any) bool {
 	return true
 }
 
-// hasToolCallArguments 报告本次请求是否含 tool_calls 参数单元。
-// Path 由 Surface 生成，形状为 "...tool_calls.N.function.arguments"。
+// hasToolCallArguments 报告本次请求是否含工具参数单元（由 Surface 显式标注种类）。
 func hasToolCallArguments(in *guardrail.EvalInput) bool {
 	for _, u := range in.Units {
-		if isToolCallArgumentsPath(u.Path) {
+		if isToolArgumentsUnit(u) {
 			return true
 		}
 	}
 	return false
 }
 
-// isToolCallArgumentsPath 报告一个 unit 路径是否指向 tool_calls 参数。
-func isToolCallArgumentsPath(path string) bool {
-	return strings.Contains(path, ".tool_calls.") && strings.HasSuffix(path, ".arguments")
+// isToolArgumentsUnit 按显式种类判定；Path 只用于审计定位，不做形状猜测，
+// 避免三个入口各写一套路径匹配导致漏判。
+func isToolArgumentsUnit(u guardrail.TextUnit) bool {
+	return u.Kind == guardrail.UnitKindToolArguments
 }
 
-// argsTextsRewritten 断言 texts 改写真的覆盖了全部 tool_calls.arguments 单元。
+// argsTextsRewritten 断言 texts 改写真的覆盖了全部工具参数单元。
 // in.Texts 与 in.Units 由引擎一一对应生成；长度不自洽时按未改写处理（硬失败）。
 func argsTextsRewritten(in *guardrail.EvalInput, texts []string) bool {
 	if len(texts) != len(in.Texts) || len(in.Units) != len(in.Texts) {
 		return false
 	}
 	for i, u := range in.Units {
-		if isToolCallArgumentsPath(u.Path) && texts[i] == in.Texts[i] {
+		if isToolArgumentsUnit(u) && texts[i] == in.Texts[i] {
 			return false
 		}
 	}

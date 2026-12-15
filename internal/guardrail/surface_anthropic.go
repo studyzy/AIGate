@@ -117,9 +117,17 @@ func (*anthropicSurface) Route() string { return routeAnthropicMessages }
 func (s *anthropicSurface) Units() []TextUnit {
 	units := make([]TextUnit, len(s.units))
 	for i, u := range s.units {
-		units[i] = TextUnit{Path: u.path, Text: u.text, Role: u.role}
+		units[i] = TextUnit{Path: u.path, Text: u.text, Role: u.role, Kind: u.unitKind()}
 	}
 	return units
+}
+
+// unitKind 由定位信息推导种类；tool_use.input 没有结构化表达位置。
+func (u anthropicUnit) unitKind() UnitKind {
+	if u.kind == anthUnitToolUseInput {
+		return UnitKindToolArguments
+	}
+	return UnitKindText
 }
 
 // Messages 见 Surface。返回副本。

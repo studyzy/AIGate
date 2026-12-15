@@ -118,7 +118,8 @@ func TestAnthropicSystemExtraction(t *testing.T) {
 			{Path: "system.1.text", Text: "sys-two", Role: "system"},
 			{Path: "messages.0.content", Text: "plain-text", Role: "user"},
 			{Path: "messages.1.content.0.text", Text: "before-tool", Role: "assistant"},
-			{Path: "messages.1.content.1.input", Text: `{"q":"secret-key"}`, Role: "assistant"},
+			{Path: "messages.1.content.1.input", Text: `{"q":"secret-key"}`, Role: "assistant",
+				Kind: guardrail.UnitKindToolArguments},
 			{Path: "messages.2.content.0.content", Text: "result-text", Role: "user"},
 			{Path: "messages.2.content.1.content.0.text", Text: "nested-result", Role: "user"},
 		}
@@ -300,7 +301,8 @@ func TestAnthropicResponseSurfaceUnits(t *testing.T) {
 	s := guardrail.NewAnthropicResponseSurface(body)
 	want := []guardrail.TextUnit{
 		{Path: "content.0.text", Text: "answer-secret", Role: "assistant"},
-		{Path: "content.1.input", Text: `{"q":"arg-secret"}`, Role: "assistant"},
+		{Path: "content.1.input", Text: `{"q":"arg-secret"}`, Role: "assistant",
+			Kind: guardrail.UnitKindToolArguments},
 		{Path: "content.3.text", Text: "tail", Role: "assistant"},
 	}
 	if got := s.Units(); !reflect.DeepEqual(got, want) {

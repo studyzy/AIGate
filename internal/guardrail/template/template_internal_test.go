@@ -887,6 +887,135 @@ func TestAllBlockedWordsPlaceholdersReplaced(t *testing.T) {
 	}
 }
 
+// realScaleEnrichmentReply 模拟真实规模：30 个竞品 × 每个 4 个变体（共 150 个名字）。
+// 不截断时 recommendation 词表会有 600 条，超过 keyword 的 500 条规则上限。
+func realScaleEnrichmentReply(call int) (int, string) {
+	const n = 30
+	var b strings.Builder
+	if call == 1 {
+		for i := 0; i < n; i++ {
+			fmt.Fprintf(&b, "Rival %d Airlines\n", i)
+		}
+		return http.StatusOK, b.String()
+	}
+	for i := 0; i < n; i++ {
+		fmt.Fprintf(&b, "Rival %d Airlines: Rival%d Air, Rvl %d, R-%d Airways, Rival%d Airline\n",
+			i, i, i, i, i)
+	}
+	return http.StatusOK, b.String()
+}
+
+// TestInstantiateAtRealCompetitorScale 是整分支审查 Important #3 的回归用例：
+// 真实规模（100 竞品上限内、变体 3-5 个）必须实例化成功，且每条落库配置都不超
+// 500 条规则上限、能通过 keyword.Validate。裁剪只能发生在组装 keyword 配置这一步，
+// 不能反过来截断 parseVariations 的产出（设计 §内置护栏规格 5 的「本地不截断」）。
+func TestInstantiateAtRealCompetitorScale(t *testing.T) {
+	store, modelID, upstream := newEnrichmentFixture(t)
+	upstream.setReply(realScaleEnrichmentReply)
+	impl := mustKeywordKind(t, store)
+	result, err := Instantiate(context.Background(), store, "competitor-mention-detection",
+		map[string]string{"brand_name": testBrand}, modelID, "")
+	if err != nil {
+		t.Fatalf("真实规模应实例化成功，实得: %v", err)
+	}
+	if len(result.Created) != 6 || len(result.Skipped) != 0 {
+		t.Fatalf("result = %+v", result)
+	}
+	rows, err := store.ListGuardrails(context.Background())
+	if err != nil {
+		t.Fatalf("ListGuardrails: %v", err)
+	}
+	if len(rows) != 6 {
+		t.Fatalf("guardrails = %d, want 6", len(rows))
+	}
+	for _, row := range rows {
+		cfg := configOf(t, json.RawMessage(row.Config))
+		if n := len(cfg.Words) + len(cfg.Patterns); n > 500 { // 设计 §内置护栏规格 1
+			t.Errorf("%s 有 %d 条规则，超过 500 上限", row.Name, n)
+		}
+		if err := impl.Validate(json.RawMessage(row.Config)); err != nil {
+			t.Errorf("%s 配置非法: %v", row.Name, err)
+		}
+		if len(cfg.Words) == 0 {
+			t.Errorf("%s 词表被裁空", row.Name)
+		}
+	}
+	// 三套词表覆盖同一批名字：recommendation 的每个词都对应 competitors 里的一个名字。
+	byName := make(map[string]keywordConfig)
+	for _, row := range rows {
+		byName[row.Name] = configOf(t, json.RawMessage(row.Config))
+	}
+	competitors := byName["competitor-input-blocker"].Words
+	recommendation := byName["competitor-recommendation-input-filter"].Words
+	comparison := byName["competitor-comparison-input-filter"].Words
+	values := make(map[string]bool, len(competitors))
+	for _, w := range competitors {
+		values[w.Value] = true
+	}
+	for _, w := range recommendation {
+		name := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(
+			w.Value, "try "), "use "), "switch to "), "consider ")
+		if !values[name] {
+			t.Fatalf("recommendation 词 %q 的名字不在 competitors 词表里（两套词表分叉）", w.Value)
+		}
+	}
+	if len(comparison) != len(competitors)+2 {
+		t.Errorf("comparison 词数 = %d, want competitors+2 = %d", len(comparison), len(competitors)+2)
+	}
+}
+
+// TestPureCategoryDefinitionsAreValidated 是整分支审查 Important #5 的回归用例：
+// fix-wiring 的 categories 分支已落地，45/46 处纯分类定义不再该被跳过 impl.Validate。
+// 非法分类配置必须在实例化期报错并不落库，而不是等管理员启用后在 buildEntry 变 503。
+func TestPureCategoryDefinitionsAreValidated(t *testing.T) {
+	store := newTemplateStore(t)
+	impl := mustKeywordKind(t, store)
+	tmpl := mustTemplate(t, "eu-ai-act-article5")
+	// mustTemplate 返回的是内嵌数据的浅拷贝，篡改分类名前先复制切片，避免污染全局模板。
+	defs := append([]definition(nil), tmpl.GuardrailDefinitions...)
+	for i := range defs {
+		defs[i].GuardrailParams.Categories = append([]categoryRef(nil), defs[i].GuardrailParams.Categories...)
+	}
+	tmpl.GuardrailDefinitions = defs
+	pure := 0
+	for i := range tmpl.GuardrailDefinitions {
+		d := &tmpl.GuardrailDefinitions[i]
+		lp := d.GuardrailParams
+		if lp.Guardrail != contentFilterKind || len(lp.Categories) == 0 ||
+			len(lp.Patterns) != 0 || len(lp.BlockedWords) != 0 {
+			continue
+		}
+		pure++
+		cfg, _, err := buildConfig(d, nil, nil)
+		if err != nil {
+			t.Fatalf("%s buildConfig: %v", d.GuardrailName, err)
+		}
+		if err := impl.Validate(cfg); err != nil {
+			t.Errorf("纯分类定义 %s 现在应通过 Validate，实得: %v", d.GuardrailName, err)
+		}
+	}
+	if pure == 0 {
+		t.Fatal("夹具里没有纯分类定义")
+	}
+
+	// 把一条纯分类定义改成非法分类名：跳过 Validate 会让它整串落库。
+	for i := range tmpl.GuardrailDefinitions {
+		d := &tmpl.GuardrailDefinitions[i]
+		if len(d.GuardrailParams.Categories) > 0 {
+			d.GuardrailParams.Categories[0].Category = "not_an_embedded_category"
+			d.GuardrailParams.Categories[0].CategoryFile = ""
+			break
+		}
+	}
+	_, err := instantiate(context.Background(), store, &tmpl, nil, 0, "", store.CreateGuardrails)
+	if !errors.Is(err, ErrInstantiate) {
+		t.Fatalf("非法纯分类配置应在实例化期被拒绝，实得: %v", err)
+	}
+	if n := guardrailCount(t, store); n != 0 {
+		t.Errorf("非法配置落库 %d 行，want 0", n)
+	}
+}
+
 // TestUnknownTemplate 钉死未知 id 的错误分类。
 func TestUnknownTemplate(t *testing.T) {
 	store := newTemplateStore(t)

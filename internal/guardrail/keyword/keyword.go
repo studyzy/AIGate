@@ -49,6 +49,10 @@ import (
 const (
 	// maxRules 是 words 与 patterns 的合计条数上限。
 	maxRules = 500
+	// maxCategories 是分类引用条数上限：嵌入数据集共 60 个分类文件，留少量余量。
+	// 分类数无上限时每多一份分类就成倍放大本地扫描成本，配合 ScanCategories 的
+	// 周期性 ctx 检查把纯 CPU 扫描的预算钉住。
+	maxCategories = 64
 	// maxRegexRunes 是单条自定义正则的长度上限（按字符计）。预置库最长 1121 字符，
 	// 2048 留出余量；原先的 1024 会误杀 race_ethnicity_national_origin。
 	maxRegexRunes = 2048
@@ -156,7 +160,11 @@ func (k *kind) Evaluate(ctx context.Context, in *guardrail.EvalInput, cfg json.R
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		for _, ch := range preset.ScanCategories(rs.categories, text) {
+		categoryHits, err := preset.ScanCategories(ctx, rs.categories, text)
+		if err != nil {
+			return nil, err
+		}
+		for _, ch := range categoryHits {
 			if ch.Index < 0 || ch.Index >= len(rs.categoryActions) {
 				return nil, fmt.Errorf("%w: keyword category hit has an invalid index", guardrail.ErrInvalidConfig)
 			}
@@ -175,6 +183,11 @@ func (k *kind) Evaluate(ctx context.Context, in *guardrail.EvalInput, cfg json.R
 			flaggedCategories = append(flaggedCategories, categoryFlag{name: ch.Category})
 		}
 		for _, rule := range rs.rules {
+			// 一条规则对 1 MiB 文本的 FindAll 也可能是毫秒级，逐条检查 ctx，
+			// 让引擎的 WithTimeout 能打断 500 条规则的整段纯 CPU 扫描。
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			for _, span := range rule.findAll(text) {
 				// 零宽命中（如正则 "a*" 在任意位置的空匹配）没有匹配到任何内容：
 				// 既不能算命中（否则一条笔误的正则会让所有请求都被 block），
@@ -461,6 +474,10 @@ func parseConfig(raw json.RawMessage) (*ruleset, error) {
 func compileCategories(raw []json.RawMessage) ([]preset.Category, []guardrail.Action, error) {
 	if len(raw) == 0 {
 		return nil, nil, nil
+	}
+	if len(raw) > maxCategories {
+		return nil, nil, fmt.Errorf("%w: keyword config has %d categories, limit is %d",
+			guardrail.ErrInvalidConfig, len(raw), maxCategories)
 	}
 	configs := make([]preset.CategoryConfig, 0, len(raw))
 	for i, item := range raw {

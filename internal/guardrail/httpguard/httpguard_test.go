@@ -609,9 +609,8 @@ func chatBodyWithToolRows() map[string]any {
 	}
 }
 
-// surfaceInput 从 chat Surface 派生 EvalInput，模拟引擎给出的 Texts/Units/Messages。
-func surfaceInput(body map[string]any) *guardrail.EvalInput {
-	s := guardrail.NewChatRequestSurface(body)
+// surfaceInputFrom 从任意 Surface 派生 EvalInput，模拟引擎给出的 Texts/Units/Messages。
+func surfaceInputFrom(s guardrail.Surface) *guardrail.EvalInput {
 	units := s.Units()
 	texts := make([]string, len(units))
 	for i := range units {
@@ -620,7 +619,13 @@ func surfaceInput(body map[string]any) *guardrail.EvalInput {
 	in := input(texts...)
 	in.Units = units
 	in.Messages = s.Messages()
+	in.Route = s.Route()
 	return in
+}
+
+// surfaceInput 从 chat Surface 派生 EvalInput。
+func surfaceInput(body map[string]any) *guardrail.EvalInput {
+	return surfaceInputFrom(guardrail.NewChatRequestSurface(body))
 }
 
 // TestOutboundStructuredMessagesStrictRemote 是跨任务必办 H 的集成用例：
@@ -737,6 +742,7 @@ func withArguments() *guardrail.EvalInput {
 		Path: "messages.0.tool_calls.0.function.arguments",
 		Text: `{"token":"secret"}`,
 		Role: "assistant",
+		Kind: guardrail.UnitKindToolArguments,
 	}
 	in.Messages = []guardrail.Message{{Role: "user", Content: "call secret"}}
 	return in
@@ -795,6 +801,92 @@ func TestStructuredRewriteBlockedWithToolCallArguments(t *testing.T) {
 			t.Errorf("全 echo 不应触发结构化硬前置，实得 %+v", v)
 		}
 	})
+}
+
+// toolArgumentsBodies 是三个入口各含一个工具参数单元的请求体。
+// 工具参数单元没有 role 结构化表达位置：结构化回写覆盖不到它，只有 texts 链能改写。
+func toolArgumentsBodies() []struct {
+	name    string
+	body    map[string]any
+	surface func(map[string]any) guardrail.Surface
+} {
+	return []struct {
+		name    string
+		body    map[string]any
+		surface func(map[string]any) guardrail.Surface
+	}{
+		{"chat.completions", map[string]any{
+			"model": "m",
+			"messages": []any{map[string]any{
+				"role": "assistant", "content": "call secret",
+				"tool_calls": []any{map[string]any{
+					"id": "call_1", "type": "function",
+					"function": map[string]any{"name": "lookup", "arguments": `{"token":"secret"}`},
+				}},
+			}},
+		}, guardrail.NewChatRequestSurface},
+		{"anthropic.messages", map[string]any{
+			"model": "m",
+			"messages": []any{map[string]any{
+				"role": "assistant", "content": []any{
+					map[string]any{"type": "text", "text": "call secret"},
+					map[string]any{"type": "tool_use", "id": "toolu_1", "name": "lookup",
+						"input": map[string]any{"token": "secret"}},
+				},
+			}},
+		}, guardrail.NewAnthropicRequestSurface},
+		{"responses", map[string]any{
+			"model": "m",
+			"input": []any{
+				map[string]any{"type": "message", "role": "assistant", "content": []any{
+					map[string]any{"type": "input_text", "text": "call secret"},
+				}},
+				map[string]any{"type": "function_call", "call_id": "call_1", "name": "lookup",
+					"arguments": `{"token":"secret"}`},
+			},
+		}, guardrail.NewResponsesRequestSurface},
+	}
+}
+
+// TestStructuredRewriteBlockedWithToolArgumentsAcrossSurfaces 是整分支审查 Critical #1 的
+// 回归用例：三个 Surface 的工具参数形状都必须被识别。远端只回 structured_messages 时
+// 若走结构化回写，引擎会丢弃 texts 链，明文 tool_use.input / function_call.arguments
+// 照发上游而裁决/审计记 mask。
+func TestStructuredRewriteBlockedWithToolArgumentsAcrossSurfaces(t *testing.T) {
+	k := mustKind(t, nil)
+	for _, tc := range toolArgumentsBodies() {
+		t.Run(tc.name, func(t *testing.T) {
+			in := surfaceInputFrom(tc.surface(tc.body))
+			if len(in.Texts) != 2 || len(in.Messages) != 1 {
+				t.Fatalf("夹具应含 1 行结构化消息 + 1 个工具参数单元，实得 texts=%v rows=%+v", in.Texts, in.Messages)
+			}
+			if in.Units[1].Text != `{"token":"secret"}` {
+				t.Fatalf("工具参数单元 = %+v", in.Units[1])
+			}
+
+			t.Run("只回 structured_messages 时禁止结构化回写", func(t *testing.T) {
+				endpoint, _ := remote(t, `{"action":"GUARDRAIL_INTERVENED","structured_messages":[{"role":"assistant","content":"[REDACTED]"}]}`)
+				v := evaluate(t, k, configFor(endpoint), in)
+				if !isHardFailure(v) {
+					t.Fatalf("%s 的工具参数单元未被识别，明文参数会外发: %+v", tc.name, v)
+				}
+				if len(v.MaskedMessages) != 0 || len(v.MaskedTexts) != 0 {
+					t.Errorf("硬失败不得携带改写: %+v", v)
+				}
+			})
+
+			t.Run("texts 覆盖工具参数时仍走 texts", func(t *testing.T) {
+				endpoint, _ := remote(t, `{"action":"GUARDRAIL_INTERVENED","structured_messages":[{"role":"assistant","content":"[REDACTED]"}],"texts":["[REDACTED]","{\"token\":\"[REDACTED]\"}"]}`)
+				v := evaluate(t, k, configFor(endpoint), in)
+				if v.Action != guardrail.ActionMask || len(v.MaskedMessages) != 0 {
+					t.Fatalf("应走 texts 回写，实得 %+v", v)
+				}
+				if !reflect.DeepEqual(v.MaskedTexts, []string{"[REDACTED]", `{"token":"[REDACTED]"}`}) {
+					t.Errorf("MaskedTexts = %v（参数必须被脱敏）", v.MaskedTexts)
+				}
+			})
+		})
+	}
 }
 
 // TestCredentialDisabled 覆盖凭据停用 / 未找到指定 secret / 正常注入三条路径。

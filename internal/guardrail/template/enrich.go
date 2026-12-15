@@ -34,7 +34,17 @@ const (
 	competitorLLMTemperature = 0.3
 	// brandPlaceholder 是 llm_enrichment.prompt 里唯一的参数占位符。
 	brandPlaceholder = "{{brand_name}}"
+	// maxKeywordRules 是 keyword 配置的 words+patterns 合计上限（设计 §内置护栏规格 1）。
+	// 设计偏离：500 上限优先于 §内置护栏规格 5 的「变体数本地不截断」——后者说的是
+	// parseVariations 不按 3-5 截断 LLM 产出，而不是允许组装出超限的 keyword 配置；
+	// 裁剪因此只发生在词表组装成配置这一步。
+	maxKeywordRules = 500
+	// brandComparisonWords 是 comparison 词表末尾的品牌级词条数。
+	brandComparisonWords = 2
 )
+
+// competitorRecommendationPrefixes 是 recommendation 词表每个名字生成的前缀词条。
+var competitorRecommendationPrefixes = []string{"try", "use", "switch to", "consider"}
 
 // wordLists 是 llm_enrichment 产出的三套词表。
 //
@@ -142,7 +152,28 @@ func enrich(ctx context.Context, resolved *model.Resolved, promptTemplate, brand
 	if err != nil {
 		return nil, err
 	}
-	return buildWordLists(competitors, variations, brand), nil
+	return capWordLists(buildWordLists(competitors, variations, brand)), nil
+}
+
+// capWordLists 在词表被组装成 keyword 配置之前按目标定义的规则数上限裁剪。
+// 三套词表的规则数分别是 N、len(prefixes)*N、N+brandComparisonWords，最紧的是
+// recommendation；由 maxKeywordRules 反推 N ≤ maxKeywordRules/len(prefixes)，
+// 三套统一按同一批名字封顶，避免「某竞品只出现在 competitors、不出现在
+// recommendation」的语义分叉。parseVariations 与 buildWordLists 均不动。
+func capWordLists(lists *wordLists) *wordLists {
+	names := maxKeywordRules / len(competitorRecommendationPrefixes)
+	if len(lists.competitors) > names {
+		lists.competitors = lists.competitors[:names]
+	}
+	if limit := names * len(competitorRecommendationPrefixes); len(lists.recommendation) > limit {
+		lists.recommendation = lists.recommendation[:limit]
+	}
+	if limit := names + brandComparisonWords; len(lists.comparison) > limit {
+		// 品牌级两条在末尾，裁剪时不能把它们丢掉。
+		tail := lists.comparison[len(lists.comparison)-brandComparisonWords:]
+		lists.comparison = append(append([]wordRule{}, lists.comparison[:names]...), tail...)
+	}
+	return lists
 }
 
 // chatCall 发出一次非流式的内部直连调用，返回首条回复文本。
@@ -265,7 +296,7 @@ func buildWordLists(competitors []string, variations map[string][]string, brand 
 				desc = "Competitor variation (" + comp + "): " + name
 			}
 			lists.competitors = append(lists.competitors, newCompetitorWord(name, desc))
-			for _, prefix := range []string{"try", "use", "switch to", "consider"} {
+			for _, prefix := range competitorRecommendationPrefixes {
 				lists.recommendation = append(lists.recommendation,
 					newCompetitorWord(prefix+" "+name, "Recommendation to competitor ("+comp+")"))
 			}

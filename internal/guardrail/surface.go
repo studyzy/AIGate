@@ -18,14 +18,31 @@ import (
 	"fmt"
 )
 
-// TextUnit 是一个待扫描的文本片段。Path 是稳定定位符，用于审计与回写，
-// 例如 "messages.3.content"、"messages.0.tool_calls.0.function.arguments"。
+// UnitKind 标记一个待扫描片段的种类。结构化回写（MaskedMessages）只能覆盖
+// role 结构化行里的文本；工具参数单元没有对应的表达位置，只能由 ApplyMask 改写。
+// 用显式种类而不是从 Path 猜形状：三个入口的工具参数路径各不相同，靠字符串
+// 匹配会漏掉整类单元，进而让结构化通道丢掉它们的脱敏结果。
+type UnitKind string
+
+const (
+	// UnitKindText 是普通文本（零值，保持既有构造方式不变）。
+	UnitKindText UnitKind = ""
+	// UnitKindToolArguments 是工具参数：chat 的 tool_calls.arguments、
+	// Anthropic 的 tool_use.input、Responses 的 function_call.arguments。
+	UnitKindToolArguments UnitKind = "tool_arguments"
+)
+
+// TextUnit 是一个待扫描的文本片段。Path 是稳定定位符，用于审计与定位，
+// 例如 "messages.3.content"、"messages.0.tool_calls.0.function.arguments"；
+// Kind 由 Surface 在构造时填好，供护栏判定可用的回写通道。
 type TextUnit struct {
 	Path string
 	Text string
 	// Role 是该片段所属消息的角色（system/user/assistant/tool）；
 	// 不属于任何消息的片段（如 Responses 的 instructions）为空。
 	Role string
+	// Kind 是单元种类；零值表示普通文本。
+	Kind UnitKind
 }
 
 // Message 是 role 结构化的一行，对应 structured_messages 视图。

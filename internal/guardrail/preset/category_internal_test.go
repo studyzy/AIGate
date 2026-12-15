@@ -19,7 +19,9 @@ package preset
 // 见 TestWildcardSemanticsMatchPython 的注释。
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -62,7 +64,10 @@ func TestScanCategoriesGlobalTierOrder(t *testing.T) {
 	// 全局按档扫描必须先命中后者的条件式。
 	cats := mustLoadCategories(t,
 		enabledCategory("denied_insults"), enabledCategory("harmful_child_safety"))
-	got := ScanCategories(cats, "the minor said bullshit you idiot")
+	got, err := ScanCategories(context.Background(), cats, "the minor said bullshit you idiot")
+	if err != nil {
+		t.Fatalf("ScanCategories: %v", err)
+	}
 	if len(got) < 2 {
 		t.Fatalf("ScanCategories = %+v, want 至少两档命中", got)
 	}
@@ -82,11 +87,31 @@ func TestScanCategoriesGlobalTierOrder(t *testing.T) {
 	}
 
 	// exceptions 是全局白名单：命中后所有分类的所有档都不命中。
-	if hits := ScanCategories(cats, "child safety is important you idiot"); len(hits) != 0 {
+	if hits, err := ScanCategories(context.Background(), cats, "child safety is important you idiot"); err != nil || len(hits) != 0 {
 		t.Errorf("例外命中后仍有分类命中: %+v", hits)
 	}
-	if hits := ScanCategories(nil, "you idiot"); len(hits) != 0 {
+	if hits, err := ScanCategories(context.Background(), nil, "you idiot"); err != nil || len(hits) != 0 {
 		t.Errorf("无分类时不应有命中: %+v", hits)
+	}
+}
+
+// TestScanCategoriesHonorsContext 钉住本地纯 CPU 扫描响应 ctx 取消：
+// 引擎 WithTimeout 到期后必须立即返回，不能把整段词表正则跑完。
+func TestScanCategoriesHonorsContext(t *testing.T) {
+	cats := mustLoadCategories(t, enabledCategory("harmful_child_safety"))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	hits, err := ScanCategories(ctx, cats, "the minor said bullshit you idiot")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("ScanCategories err = %v, want context.Canceled", err)
+	}
+	if len(hits) != 0 {
+		t.Errorf("取消后不应返回命中: %+v", hits)
+	}
+	// 正常 ctx 下仍按上游档位给出命中。
+	hits, err = ScanCategories(context.Background(), cats, "the minor said bullshit you idiot")
+	if err != nil || len(hits) == 0 {
+		t.Errorf("正常 ctx 下应有分类命中: hits=%+v err=%v", hits, err)
 	}
 }
 
@@ -340,7 +365,7 @@ func TestWildcardSemanticsMatchPython(t *testing.T) {
 		{"bi*tch", "what a bitch", true},
 	} {
 		m := newKeywordMatcher([]categoryKeyword{{word: tc.keyword, severity: "high"}})
-		_, _, ok := m.find(tc.text)
+		_, _, ok, _ := m.find(tc.text, nil)
 		if ok != tc.want {
 			t.Errorf("keyword=%q text=%q got %v, want %v", tc.keyword, tc.text, ok, tc.want)
 		}
@@ -360,7 +385,7 @@ func TestSingleWordBoundary(t *testing.T) {
 func TestMultiWordSubstring(t *testing.T) {
 	// 多词短语用子串匹配，不加 \b 边界；单词边界会漏掉贴着字母的情况。
 	m := newKeywordMatcher([]categoryKeyword{{word: "not hire", severity: "high"}})
-	if _, _, ok := m.find("xnot hirey"); !ok {
+	if _, _, ok, _ := m.find("xnot hirey", nil); !ok {
 		t.Fatal("多词短语应走子串匹配")
 	}
 	// 真实数据里的多词短语。
