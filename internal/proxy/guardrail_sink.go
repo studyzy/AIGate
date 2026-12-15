@@ -77,6 +77,10 @@ type guardrailSink struct {
 
 	buf bytes.Buffer // 响应侧缓冲：非流式累积整个 body；流式直通时为空
 
+	// aborted 标记内层已以错误收尾（见 Abort）：此后 Commit 不得再跑 After、
+	// 不得改写状态码，只能把已缓冲内容（通常是内层的错误响应）原样下发。
+	aborted bool
+
 	// pendingUsage 是推迟到 Commit 才提交的用量记账：post_call 可能把结论改成
 	// block 并把最终状态码改成 400，而 token 已经在上游消耗，仍须落库（设计 §5.7）。
 	pendingUsage []func(status int)
@@ -192,7 +196,10 @@ func (s *guardrailSink) Commit(makeSurface func([]byte) (guardrail.Surface, erro
 		s.release()
 		return nil
 	}
-	if s.headerSent {
+	// 已 Abort：内层以错误收尾，不得再跑 After，也不得改写状态码。
+	// 已缓冲的内容（若保留）由 release 原样下发。
+	if s.aborted || s.headerSent {
+		s.release()
 		return nil
 	}
 	if !isSuccessStatus(finalStatus) || s.buf.Len() == 0 {
@@ -268,20 +275,33 @@ func (s *guardrailSink) Commit(makeSurface func([]byte) (guardrail.Surface, erro
 	}
 }
 
-// Abort 在内层流程以错误收尾时调用：丢弃已缓冲内容，保留内层随后写出的错误响应。
+// Abort 在内层流程以错误收尾时调用：丢弃失败尝试的缓冲、保留内层的错误响应。
 //
-// 头部已下发（流式直通）时无法回收已写出的字节，只丢弃缓冲；其余情形切换为直通
-// 并复位待发状态，使内层随后的 httpx.WriteError 立即下发——客户端因此只会看到
-// 内层的错误响应，不会看到失败尝试留下的半截成功响应。
+// 语义（设计 §响应侧接入点「内层流程以错误收尾时调用 Abort(原错误)」）：
+//   - 内层已经写出错误响应（statusCode >= 400）时，**保留**该响应并只切到直通，
+//     后续 Commit 不再跑 After（aborted 标记），错误体原样到达客户端；
+//   - 否则丢弃缓冲、切换直通并复位待发状态：内层随后写出的 httpx.WriteError
+//     会立即下发，客户端不会看到失败尝试留下的半截成功响应。
+//
+// 两种顺序都必须安全：先写错误再 Abort（设计描述的顺序），以及先 Abort 再写错误
+// （降级循环当前的实际顺序）。前者若清空缓冲会吞掉错误体，是 Task 20 的陷阱。
 func (s *guardrailSink) Abort(err error) {
 	if err != nil {
 		slog.Debug("guardrail sink aborted",
 			"error", err, "request_id", s.meta.RequestID, "route", s.meta.Route)
 	}
-	s.buf.Reset()
+	s.aborted = true
 	if s.headerSent {
+		// 头部已下发：只能丢弃未下发的缓冲。
+		s.buf.Reset()
 		return
 	}
+	// 内层已明确写出错误响应：保留它，只切到直通，不重置状态。
+	if s.wroteHeader && s.statusCode >= http.StatusBadRequest {
+		s.buffer = false
+		return
+	}
+	s.buf.Reset()
 	s.buffer = false
 	s.wroteHeader = false
 	s.statusCode = 0
@@ -319,6 +339,7 @@ func (s *guardrailSink) block(dec *guardrail.Decision) {
 		Type:          guardrailViolationType,
 		Message:       guardrailBlockedMessage(dec),
 		GuardrailName: firstGuardrailName(dec),
+		GuardrailKind: firstGuardrailKind(dec),
 		Stage:         string(guardrail.EventPostCall),
 		Categories:    decisionCategories(dec),
 	})

@@ -178,6 +178,9 @@ func TestChatPreCallBlockNoUsage(t *testing.T) {
 	if detail.Error.GuardrailName != "pre-block" {
 		t.Fatalf("error.guardrail_name = %q, want pre-block", detail.Error.GuardrailName)
 	}
+	if detail.Error.GuardrailKind != "keyword" {
+		t.Fatalf("error.guardrail_kind = %q, want keyword", detail.Error.GuardrailKind)
+	}
 
 	if calls := e.rec.Calls(); calls != 0 {
 		t.Fatalf("上游调用次数 = %d, want 0（pre_call 拦截不应发起上游请求）", calls)
@@ -355,13 +358,43 @@ func TestChatMaskMarshalFailureRejected(t *testing.T) {
 	restore := proxy.InstallChatBodyRebuildFailureForTest()
 	defer restore()
 
+	// 带 metadata.guardrails：让「剥离控制键后重建 body」这一步也走到同一个判空分支，
+	// 否则本用例只覆盖 mask 回写后的重建，剥离路径的判空无人钉住。
 	resp := e.postChat(t, token,
-		`{"model":"mock-a","messages":[{"role":"user","content":"key is topsecretvalue"}]}`, nil)
+		`{"model":"mock-a","messages":[{"role":"user","content":"key is topsecretvalue"}],`+
+			`"metadata":{"guardrails":["pre-mask"]}}`, nil)
 	if resp.StatusCode != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500 (body=%s)", resp.StatusCode, readBody(t, resp))
 	}
 	if calls := e.rec.Calls(); calls != 0 {
 		t.Fatalf("上游调用次数 = %d, want 0（绝不能把 nil body 转发给上游）", calls)
+	}
+}
+
+// TestChatStripMetadataRebuildFailureRejected：只剥离 metadata.guardrails（不触发 mask）
+// 时，重建失败的判空分支同样必须拒绝转发。与上一条用例分工：那条走 mask 回写路径，
+// 这条专门走「剥离后重建」路径。
+func TestChatStripMetadataRebuildFailureRejected(t *testing.T) {
+	e, eng := newGuardrailEnv(t, respondConstantJSON(http.StatusOK, okChatBodyHello))
+	proxy.CreateKeywordGuardrailForTest(t, e.store, proxy.KeywordGuardrailSpec{
+		Name:   "noop-g",
+		Hooks:  `["pre_call"]`,
+		Config: `{"words":[{"value":"never-matches-token","action":"block"}]}`,
+	})
+	proxy.ReloadGuardrailEngineForTest(t, eng)
+	_, _, token := bindMockModel(t, e, "mock-a")
+
+	restore := proxy.InstallChatBodyRebuildFailureForTest()
+	defer restore()
+
+	resp := e.postChat(t, token,
+		`{"model":"mock-a","messages":[{"role":"user","content":"hi"}],`+
+			`"metadata":{"guardrails":["noop-g"]}}`, nil)
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500 (body=%s)", resp.StatusCode, readBody(t, resp))
+	}
+	if calls := e.rec.Calls(); calls != 0 {
+		t.Fatalf("上游调用次数 = %d, want 0（剥离后重建失败不得转发）", calls)
 	}
 }
 
@@ -723,5 +756,122 @@ func TestGuardrailWebhookEvents(t *testing.T) {
 	assertGuardrailEventFields(t, errData, failed.Header.Get("X-AIGate-Request-Id"))
 	if errData["error_type"] != "unknown_guardrail" {
 		t.Fatalf("guardrail.error data.error_type = %v, want unknown_guardrail", errData["error_type"])
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 10. pre_call 的 fail_closed 必须阻断（§5.6：503 guardrail_unavailable）
+// ---------------------------------------------------------------------------
+
+// TestChatPreCallFailClosedRejects：护栏运行期失败 + failure_mode=fail_closed 时，
+// 引擎聚合出 ActionError。pre_call 必须回 503 且不发起上游调用——这条路径若被
+// 当作 allow 放行，fail_closed 就退化成 fail_open，未脱敏内容会直送上游。
+func TestChatPreCallFailClosedRejects(t *testing.T) {
+	e, eng := newGuardrailEnv(t, respondConstantJSON(http.StatusOK, okChatBodyHello))
+	proxy.CreateFailingGuardrailForTest(t, e.store, "pre-failing", `["pre_call"]`)
+	proxy.ReloadGuardrailEngineForTest(t, eng)
+	_, _, token := bindMockModel(t, e, "mock-a")
+
+	resp := e.postChat(t, token,
+		`{"model":"mock-a","messages":[{"role":"user","content":"must not reach upstream"}]}`, nil)
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503（fail_closed 必须阻断，不得放行）body=%s",
+			resp.StatusCode, readBody(t, resp))
+	}
+	detail := decodeGuardrailError(t, resp)
+	if detail.Error.Type != "guardrail_unavailable" {
+		t.Fatalf("error.type = %q, want guardrail_unavailable", detail.Error.Type)
+	}
+	if detail.Error.Code != http.StatusServiceUnavailable {
+		t.Fatalf("error.code = %d, want 503", detail.Error.Code)
+	}
+	if detail.Error.GuardrailName != "pre-failing" {
+		t.Fatalf("error.guardrail_name = %q, want pre-failing", detail.Error.GuardrailName)
+	}
+	if detail.Error.GuardrailKind != proxy.FailingKindName {
+		t.Fatalf("error.guardrail_kind = %q, want %q", detail.Error.GuardrailKind, proxy.FailingKindName)
+	}
+	if calls := e.rec.Calls(); calls != 0 {
+		t.Fatalf("上游调用次数 = %d, want 0（fail_closed 拦截下不得转发）", calls)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 11. post_call mask：客户端收到 mask_tag（§5.1 绑定要求）
+// ---------------------------------------------------------------------------
+
+// TestChatPostCallMaskRewritesResponse：上游响应含敏感串、post_call 返回 mask 时，
+// 客户端收到的 body 必须是脱敏后的；上游只被调用一次，用量照常记 1 行 200。
+func TestChatPostCallMaskRewritesResponse(t *testing.T) {
+	const upstreamBody = `{"id":"chatcmpl-m","object":"chat.completion","model":"mock-a",` +
+		`"choices":[{"index":0,"message":{"role":"assistant","content":"secret is topsecretvalue"},"finish_reason":"stop"}],` +
+		`"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}`
+	e, eng := newGuardrailEnv(t, respondConstantJSON(http.StatusOK, upstreamBody))
+	proxy.CreateKeywordGuardrailForTest(t, e.store, proxy.KeywordGuardrailSpec{
+		Name:     "post-mask",
+		Hooks:    `["post_call"]`,
+		Config:   `{"mask_tag":"[MASKED]","words":[{"value":"topsecretvalue","action":"mask"}]}`,
+		BindSite: true,
+	})
+	proxy.ReloadGuardrailEngineForTest(t, eng)
+	_, _, token := bindMockModel(t, e, "mock-a")
+
+	resp := e.postChat(t, token, reqWithModel("mock-a"), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body=%s)", resp.StatusCode, readBody(t, resp))
+	}
+	got := readBody(t, resp)
+	if strings.Contains(got, "topsecretvalue") {
+		t.Fatalf("客户端收到原文, 违反 mask 契约: %s", got)
+	}
+	if !strings.Contains(got, "[MASKED]") {
+		t.Fatalf("客户端未收到 mask_tag: %s", got)
+	}
+	assertOutcome(t, resp, "mask")
+
+	if calls := e.rec.Calls(); calls != 1 {
+		t.Fatalf("上游调用次数 = %d, want 1", calls)
+	}
+	e.stopUsage()
+	read := openReadDB(t, e.dsn)
+	if n := countRows(t, read, &model.LLMUsageLog{}); n != 1 {
+		t.Fatalf("用量行数 = %d, want 1", n)
+	}
+	row := latestUsageLog(t, read)
+	if row.StatusCode != http.StatusOK {
+		t.Fatalf("用量行 status_code = %d, want 200（mask 放行）", row.StatusCode)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 12. post_call fail_closed → 503
+// ---------------------------------------------------------------------------
+
+// TestChatPostCallFailClosedRejects：上游已返回但 post_call 失败且 fail_closed 时
+// 回 503，用量仍记 1 行（token 已消耗）。
+func TestChatPostCallFailClosedRejects(t *testing.T) {
+	e, eng := newGuardrailEnv(t, respondConstantJSON(http.StatusOK, okChatBodyHello))
+	proxy.CreateFailingGuardrailForTest(t, e.store, "post-failing", `["post_call"]`)
+	proxy.ReloadGuardrailEngineForTest(t, eng)
+	_, _, token := bindMockModel(t, e, "mock-a")
+
+	resp := e.postChat(t, token, reqWithModel("mock-a"), nil)
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503 (body=%s)", resp.StatusCode, readBody(t, resp))
+	}
+	detail := decodeGuardrailError(t, resp)
+	if detail.Error.Type != "guardrail_unavailable" {
+		t.Fatalf("error.type = %q, want guardrail_unavailable", detail.Error.Type)
+	}
+	if calls := e.rec.Calls(); calls != 1 {
+		t.Fatalf("上游调用次数 = %d, want 1", calls)
+	}
+	e.stopUsage()
+	read := openReadDB(t, e.dsn)
+	if n := countRows(t, read, &model.LLMUsageLog{}); n != 1 {
+		t.Fatalf("用量行数 = %d, want 1（上游 token 已消耗）", n)
+	}
+	if row := latestUsageLog(t, read); row.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("用量行 status_code = %d, want 503", row.StatusCode)
 	}
 }

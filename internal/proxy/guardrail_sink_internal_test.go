@@ -27,9 +27,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"aigate/internal/guardrail"
@@ -143,6 +145,69 @@ func StartGuardrailEngineForTest(t *testing.T, store *model.Store) *guardrail.En
 	}
 	t.Cleanup(func() { _ = eng.Stop(context.Background()) })
 	return eng
+}
+
+// failingKindName 是测试用「运行期必失败」护栏的注册名。
+//
+// 它模拟 llm_judge / http 这类远程护栏的可失败路径：Evaluate 返回 error（不是命中、
+// 也不是契约违约），引擎据此按该护栏的 failure_mode 裁决——fail_closed 时聚合出
+// ActionError。这条路径是「pre_call 把 ActionError 当 allow 放行」缺陷唯一能真实
+// 触发的方式，因此需要一个真正会失败的 Kind。
+const failingKindName = "proxy_test_failing"
+
+// FailingKindName 是测试护栏的注册名（供外部测试包断言 guardrail_kind 使用）。
+const FailingKindName = failingKindName
+
+// failingKind 的 Evaluate 恒返回错误；Validate 接受任意合法 JSON。
+type failingKind struct{}
+
+func (failingKind) Name() string { return failingKindName }
+
+func (failingKind) Validate(cfg json.RawMessage) error {
+	if len(cfg) == 0 {
+		return errors.New("config is empty")
+	}
+	return nil
+}
+
+func (failingKind) SupportsMask() bool { return false }
+
+func (failingKind) Evaluate(context.Context, *guardrail.EvalInput, json.RawMessage) (*guardrail.Verdict, error) {
+	return nil, errors.New("simulated remote guardrail failure")
+}
+
+// registerFailingKindOnce 保证测试 Kind 在本测试进程内只注册一次。
+var registerFailingKindOnce sync.Once
+
+// CreateFailingGuardrailForTest 入库一条「运行期必失败」的护栏并绑定站点，返回护栏 ID。
+//
+// FailureMode 显式写 fail_closed：fail_open 的语义是「护栏跑不动就放行」，
+// 与本用例要钉住的 fail_closed 阻断是相反结论，必须区分开。
+func CreateFailingGuardrailForTest(t *testing.T, store *model.Store, name, hooks string) uint {
+	t.Helper()
+	registerFailingKindOnce.Do(func() {
+		guardrail.Register(failingKindName, func(*guardrail.Deps) guardrail.Kind { return failingKind{} })
+	})
+	row := &model.Guardrail{
+		Name:        name,
+		Kind:        failingKindName,
+		Enabled:     true,
+		EventHooks:  hooks,
+		Action:      "block",
+		FailureMode: "fail_closed",
+		StreamMode:  "observe",
+		TimeoutMS:   5000,
+		Config:      `{}`,
+	}
+	if err := store.CreateGuardrail(context.Background(), row); err != nil {
+		t.Fatalf("create failing guardrail %q: %v", name, err)
+	}
+	if err := store.ReplaceGuardrailBindings(context.Background(), row.ID, []model.GuardrailBinding{{
+		Scope: model.GuardrailScopeSite, TargetID: 0, Enabled: true,
+	}}); err != nil {
+		t.Fatalf("bind failing guardrail %q: %v", name, err)
+	}
+	return row.ID
 }
 
 // ReloadGuardrailEngineForTest 在数据变更后刷新快照（生产由管理面写后同步调用）。
@@ -433,5 +498,204 @@ func TestSinkNonJSONResponsePassesThrough(t *testing.T) {
 	}
 	if rec.status() != http.StatusOK || rec.body.String() != "plain hello" {
 		t.Fatalf("非 JSON 响应必须原样下发: code=%d body=%q", rec.status(), rec.body.String())
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Commit 的失败映射：ActionError → 503、makeSurface error → 500
+// ---------------------------------------------------------------------------
+
+// TestSinkPostCallFailClosedReturns503：post_call 聚合出 ActionError（fail_closed）时
+// Commit 必须回 503 guardrail_unavailable、写 error 结论头、清掉 SSE 头。
+func TestSinkPostCallFailClosedReturns503(t *testing.T) {
+	store := newGuardrailTestStore(t)
+	CreateFailingGuardrailForTest(t, store, "sink-post-failing", `["post_call"]`)
+	eng := StartGuardrailEngineForTest(t, store)
+
+	rec := newSinkRecorder()
+	sink := newGuardrailSink(rec, eng, guardrail.Meta{RequestID: "req-post-error", Route: chatRoute})
+	for _, key := range sseRollbackHeaders {
+		sink.Header().Set(key, "sse-value")
+	}
+	sink.WriteHeader(http.StatusOK)
+	if _, err := sink.Write([]byte(okChatResponseForSink)); err != nil {
+		t.Fatalf("sink write: %v", err)
+	}
+	if err := sink.Commit(newChatResponseSurface); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	if rec.status() != http.StatusServiceUnavailable {
+		t.Fatalf("状态码 = %d, want 503", rec.status())
+	}
+	var eb guardrailErrorBody
+	if err := json.Unmarshal(rec.body.Bytes(), &eb); err != nil {
+		t.Fatalf("错误体不是 JSON: %v (body=%q)", err, rec.body.String())
+	}
+	if eb.Error.Type != guardrailUnavailableType {
+		t.Fatalf("error.type = %q, want %q", eb.Error.Type, guardrailUnavailableType)
+	}
+	if got := rec.Header().Get(guardrailOutcomeHeader); got != string(guardrail.ActionError) {
+		t.Fatalf("outcome 头 = %q, want error", got)
+	}
+	if got := rec.Header().Get("Content-Type"); got != "application/json" {
+		t.Fatalf("Content-Type = %q, want application/json（不能残留 SSE）", got)
+	}
+}
+
+// TestSinkSurfaceBuildErrorReturns500：makeSurface 返回 error 时必须回 500，
+// 且不能下发未扫描的原始响应。
+func TestSinkSurfaceBuildErrorReturns500(t *testing.T) {
+	store := newGuardrailTestStore(t)
+	CreateKeywordGuardrailForTest(t, store, KeywordGuardrailSpec{
+		Name:     "any",
+		Hooks:    `["post_call"]`,
+		Config:   `{"words":[{"value":"never","action":"block"}]}`,
+		BindSite: true,
+	})
+	eng := StartGuardrailEngineForTest(t, store)
+
+	rec := newSinkRecorder()
+	sink := newGuardrailSink(rec, eng, guardrail.Meta{RequestID: "req-surface-err", Route: chatRoute})
+	sink.WriteHeader(http.StatusOK)
+	if _, err := sink.Write([]byte(`{"choices":[]}`)); err != nil {
+		t.Fatalf("sink write: %v", err)
+	}
+
+	buildErr := errors.New("surface build exploded")
+	err := sink.Commit(func([]byte) (guardrail.Surface, error) { return nil, buildErr })
+	if !errors.Is(err, buildErr) {
+		t.Fatalf("Commit 应返回构造错误, got %v", err)
+	}
+	if rec.status() != http.StatusInternalServerError {
+		t.Fatalf("状态码 = %d, want 500", rec.status())
+	}
+	if got := rec.body.String(); strings.Contains(got, `"choices"`) {
+		t.Fatalf("未扫描的原始响应不得下发: %q", got)
+	}
+}
+
+// okChatResponseForSink 是一段可被 chat 响应 Surface 解析的最小响应体。
+const okChatResponseForSink = `{"choices":[{"index":0,"message":{"role":"assistant","content":"hello"}}]}`
+
+// ---------------------------------------------------------------------------
+// 不变式 2 的 buffer 侧：Flush 不得提前下发字节
+// ---------------------------------------------------------------------------
+
+// TestSinkFlushIsNoOpWhileBuffering：buffer 模式下 Flush 必须 no-op——
+// 既不能向真实 writer 写字节，也不能触发 Flush 透传，否则「首字节前阻断」失效。
+func TestSinkFlushIsNoOpWhileBuffering(t *testing.T) {
+	rec := newSinkRecorder()
+	sink := newGuardrailSink(rec, nil, guardrail.Meta{RequestID: "req-flush", Route: chatRoute})
+
+	sink.WriteHeader(http.StatusOK)
+	if _, err := sink.Write([]byte(`{"choices":[]}`)); err != nil {
+		t.Fatalf("sink write: %v", err)
+	}
+	sink.Flush()
+	sink.Flush()
+
+	if rec.writes != 0 || rec.flushes != 0 {
+		t.Fatalf("buffer 模式 Flush 必须 no-op: writes=%d flushes=%d", rec.writes, rec.flushes)
+	}
+	if rec.body.Len() != 0 {
+		t.Fatalf("buffer 模式不得下发字节, got %q", rec.body.String())
+	}
+}
+
+// TestSinkFlushPassesThroughOnlyAfterHeaderSent：头部下发前 Flush no-op；
+// 直通模式下发头部后 Flush 才真正透传。
+func TestSinkFlushPassesThroughOnlyAfterHeaderSent(t *testing.T) {
+	rec := newSinkRecorder()
+	sink := newGuardrailSink(rec, nil, guardrail.Meta{Route: chatRoute, Stream: true})
+
+	// 直通模式：WriteHeader 立即下发 → headerSent 置位 → Flush 透传。
+	sink.Flush()
+	if rec.flushes != 0 {
+		t.Fatalf("头部未下发时 Flush 必须 no-op, got %d", rec.flushes)
+	}
+	sink.WriteHeader(http.StatusOK)
+	sink.Flush()
+	if rec.flushes != 1 {
+		t.Fatalf("头部下发后 Flush 必须透传, got %d", rec.flushes)
+	}
+}
+
+// TestSinkFlushDoesNotAffectStreamWriterCommitted：内层 streamWriter 的 wrote 判据
+// 只看 Write，不看 Flush。sink 的 Flush no-op 不得让 sw.wrote 变真（否则 committed
+// 误判，失败时不再 fallback）；反之写出字节后流式直通仍必须让 sw.wrote 为真。
+func TestSinkFlushDoesNotAffectStreamWriterCommitted(t *testing.T) {
+	rec := newSinkRecorder()
+	sink := newGuardrailSink(rec, nil, guardrail.Meta{Route: chatRoute, Stream: true})
+	sink.WriteHeader(http.StatusOK)
+
+	flusher, ok := http.ResponseWriter(sink).(http.Flusher)
+	if !ok {
+		t.Fatal("sink 必须实现 http.Flusher（chatStreamAttempt 会断言）")
+	}
+	sw := &streamWriter{ResponseWriter: sink, flusher: flusher}
+	sw.Flush()
+	if sw.wrote {
+		t.Fatal("仅 Flush 不得让 streamWriter.wrote 为真（committed 判据会误判）")
+	}
+	if _, err := sw.Write([]byte("data: {}\n\n")); err != nil {
+		t.Fatalf("stream write: %v", err)
+	}
+	if !sw.wrote {
+		t.Fatal("写出字节后 streamWriter.wrote 必须为真")
+	}
+	if rec.body.String() != "data: {}\n\n" {
+		t.Fatalf("流式直通必须立即到达真实 writer, got %q", rec.body.String())
+	}
+}
+
+// ---------------------------------------------------------------------------
+// I2：Abort 与内层错误响应的先后顺序都不能丢错误体
+// ---------------------------------------------------------------------------
+
+// TestSinkAbortAfterErrorBodyKeepsError：按设计 §响应侧接入点的顺序
+// 「内层先写错误体、再 Abort」时，错误响应不得被 Abort 吞掉。
+//
+// 这是 Task 20 的陷阱：若 Abort 无脑清空缓冲并复位状态，先写出的 502 会被丢弃，
+// 随后 Commit 会以 200 空 body 收尾。
+func TestSinkAbortAfterErrorBodyKeepsError(t *testing.T) {
+	rec := newSinkRecorder()
+	sink := newGuardrailSink(rec, nil, guardrail.Meta{RequestID: "req-abort-after", Route: chatRoute})
+
+	httpx.WriteError(sink, http.StatusBadGateway, msgUpstreamConnect)
+	sink.Abort(errStreamNotSupported)
+	if err := sink.Commit(newChatResponseSurface); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	if rec.status() != http.StatusBadGateway {
+		t.Fatalf("状态码 = %d, want 502（Abort 不得吞掉已缓冲的错误响应）", rec.status())
+	}
+	if !strings.Contains(rec.body.String(), msgUpstreamConnect) {
+		t.Fatalf("错误体必须保留, got %q", rec.body.String())
+	}
+}
+
+// TestSinkAbortThenCommitDoesNotWrite200：Abort 后 Commit 不得改写既有状态码
+// （无论错误体是在 Abort 之前还是之后写出）。
+func TestSinkAbortThenCommitDoesNotWrite200(t *testing.T) {
+	rec := newSinkRecorder()
+	sink := newGuardrailSink(rec, nil, guardrail.Meta{RequestID: "req-abort-then-commit", Route: chatRoute})
+
+	sink.WriteHeader(http.StatusOK)
+	if _, err := sink.Write([]byte(`{"choices":[{"message":{"content":"half"}}]}`)); err != nil {
+		t.Fatalf("sink write: %v", err)
+	}
+	sink.Abort(errStreamNotSupported)
+	httpx.WriteError(sink, http.StatusBadGateway, msgUpstreamConnect)
+	if err := sink.Commit(newChatResponseSurface); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	if rec.status() != http.StatusBadGateway {
+		t.Fatalf("状态码 = %d, want 502", rec.status())
+	}
+	if strings.Contains(rec.body.String(), "half") {
+		t.Fatalf("半截成功响应必须丢弃, got %q", rec.body.String())
 	}
 }

@@ -139,6 +139,23 @@ func firstGuardrailName(dec *guardrail.Decision) string {
 	return ""
 }
 
+// firstGuardrailKind 返回 firstGuardrailName 对应结果的护栏类型（用于错误体与事件）。
+func firstGuardrailKind(dec *guardrail.Decision) string {
+	if dec == nil {
+		return ""
+	}
+	for _, r := range dec.Results {
+		switch r.Action {
+		case guardrail.ActionBlock, guardrail.ActionMask, guardrail.ActionError:
+			return r.Kind
+		}
+	}
+	if len(dec.Results) > 0 {
+		return dec.Results[0].Kind
+	}
+	return ""
+}
+
 // decisionCategories 汇总本次裁决命中结果的分类（去重、保序）。
 func decisionCategories(dec *guardrail.Decision) []string {
 	if dec == nil {
@@ -197,6 +214,7 @@ const (
 	errorTypeUnavailable      = "guardrail_unavailable"
 	errorTypeInvalidConfig    = "invalid_config"
 	errorTypeRewriteFailed    = "rewrite_failed"
+	errorTypeEvaluateFailed   = "evaluate_error"
 	errorTypeInternal         = "internal_error"
 )
 
@@ -478,8 +496,37 @@ func (h *Handler) runChatPreCall(
 			Type:          guardrailViolationType,
 			Message:       guardrailBlockedMessage(dec),
 			GuardrailName: firstGuardrailName(dec),
+			GuardrailKind: firstGuardrailKind(dec),
 			Stage:         string(guardrail.EventPreCall),
 			Categories:    decisionCategories(dec),
+		})
+		// 被 pre_call 拦截的请求不记主请求用量（§5.7）：未产生上游调用。
+		return chatPreCallResult{}, false
+	}
+
+	// 护栏自身失败且 fail_closed：引擎把它聚合成 ActionError（不是 error 返回，
+	// 因为那是「契约违约」的通道）。必须按 §5.6 回 503 guardrail_unavailable，
+	// 绝不能落到末尾按 allow 放行——否则 fail_closed 退化成 fail_open，
+	// 未脱敏内容会被直送上游。这一支与 post_call 侧（guardrail_sink.go 的
+	// ActionError 分支）必须对称。
+	if dec != nil && dec.Action == guardrail.ActionError {
+		slog.Warn("guardrail pre_call unavailable, failing closed",
+			"request_id", meta.RequestID, "route", meta.Route,
+			"guardrail", firstGuardrailName(dec))
+		emitGuardrailEvent(event.TypeGuardrailError, guardrailEventFields{
+			requestID:     meta.RequestID,
+			guardrailName: firstGuardrailName(dec),
+			kind:          firstGuardrailKind(dec),
+			stage:         string(guardrail.EventPreCall),
+			model:         meta.Model,
+			errorType:     errorTypeEvaluateFailed,
+		})
+		writeGuardrailError(w, http.StatusServiceUnavailable, guardrailErrorDetail{
+			Type:          guardrailUnavailableType,
+			Message:       msgGuardrailUnavailable,
+			GuardrailName: firstGuardrailName(dec),
+			GuardrailKind: firstGuardrailKind(dec),
+			Stage:         string(guardrail.EventPreCall),
 		})
 		// 被 pre_call 拦截的请求不记主请求用量（§5.7）：未产生上游调用。
 		return chatPreCallResult{}, false
