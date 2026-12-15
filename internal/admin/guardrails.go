@@ -36,6 +36,7 @@ import (
 	"aigate/internal/dto"
 	"aigate/internal/guardrail"
 	"aigate/internal/guardrail/preset"
+	"aigate/internal/guardrail/template"
 	"aigate/internal/httpx"
 	"aigate/internal/model"
 	"aigate/internal/queryparams"
@@ -798,6 +799,69 @@ func handleGuardrailPresets() http.HandlerFunc {
 func isContextualPreset(m preset.Matcher) bool {
 	t := reflect.TypeOf(m)
 	return t != nil && t.Kind() == reflect.Pointer && t.Elem().Name() == "contextualMatcher"
+}
+
+// ---------------------------------------------------------------------------
+// 模板（设计 §6.3 模板路由 / §内置护栏规格 5）
+// ---------------------------------------------------------------------------
+
+// templateInstantiateRequest 是批量实例化请求体；model_id 与 name_prefix 可选。
+type templateInstantiateRequest struct {
+	Parameters map[string]string `json:"parameters"`
+	ModelID    uint              `json:"model_id"`
+	NamePrefix string            `json:"name_prefix"`
+}
+
+// handleGuardrailTemplates 列出 16 个内嵌模板的展示信息与可用性。
+func handleGuardrailTemplates() http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": template.List()})
+	}
+}
+
+// handleInstantiateGuardrailTemplate 在单事务里批量创建模板定义。
+// 写成功后同步 Reload 引擎快照，与护栏 CRUD 的口径一致。
+func handleInstantiateGuardrailTemplate(store *model.Store, eng *guardrail.Engine) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req templateInstantiateRequest
+		if err := decodeGuardrailWrite(r, &req); err != nil {
+			httpx.WriteError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		result, err := template.Instantiate(r.Context(), store, r.PathValue("id"),
+			req.Parameters, req.ModelID, req.NamePrefix)
+		if err != nil {
+			writeTemplateError(w, err)
+			return
+		}
+		if !reloadGuardrails(w, r, eng) {
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{
+			"created": result.Created,
+			"skipped": result.Skipped,
+			// UI 提示：产出恒停用且无绑定；llm_enrichment 失败会整体回滚，不会留下空词表护栏。
+			"note": "created guardrails are disabled and unbound; review and enable them individually; " +
+				"llm_enrichment failure aborts the whole instantiation (rolled back)",
+		})
+	}
+}
+
+// writeTemplateError 把模板层的哨兵映射为管理面状态码：
+// 未知模板 404、参数/模型校验 400、llm_enrichment 失败 502、依赖不可用 503、其余 500。
+func writeTemplateError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, template.ErrUnknownTemplate):
+		httpx.WriteError(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, template.ErrInvalidParameter), errors.Is(err, guardrail.ErrInvalidConfig):
+		httpx.WriteError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, template.ErrEnrichment):
+		httpx.WriteError(w, http.StatusBadGateway, err.Error())
+	case errors.Is(err, guardrail.ErrGuardrailUnavailable):
+		httpx.WriteError(w, http.StatusServiceUnavailable, err.Error())
+	default:
+		writeInternalError(w, err)
+	}
 }
 
 // ---------------------------------------------------------------------------

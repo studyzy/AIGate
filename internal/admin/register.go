@@ -122,6 +122,8 @@ func Register(mux *http.ServeMux, store *model.Store, src *billing.StoreSource, 
 	m.HandleFunc("POST /admin/guardrails", handleCreateGuardrail(store, guardrails))
 	m.HandleFunc("GET /admin/guardrails/kinds", handleGuardrailKinds())
 	m.HandleFunc("GET /admin/guardrails/presets", handleGuardrailPresets())
+	m.HandleFunc("GET /admin/guardrails/templates", handleGuardrailTemplates())
+	m.HandleFunc("POST /admin/guardrails/templates/{id}/instantiate", handleInstantiateGuardrailTemplate(store, guardrails))
 	m.HandleFunc("GET /admin/guardrails/{id}", handleGetGuardrail(store, guardrails))
 	m.HandleFunc("PUT /admin/guardrails/{id}", handleUpdateGuardrail(store, guardrails))
 	m.HandleFunc("DELETE /admin/guardrails/{id}", handleDeleteGuardrail(store, guardrails))

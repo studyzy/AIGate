@@ -31,6 +31,8 @@ import (
 	_ "aigate/internal/guardrail/keyword" // 注册 keyword 类型（测试装配等价 main 的空导入）
 	"aigate/internal/httpx"
 	"aigate/internal/model"
+	"aigate/internal/protocol"
+	"aigate/internal/provider"
 )
 
 // uncataloguedKind 是一个已注册但未收录进管理面能力表的类型，用于钉死
@@ -808,3 +810,138 @@ func TestUncataloguedKindFailureModeIsExplicit(t *testing.T) {
 }
 
 var _ = httpx.ErrorBody{}
+
+// ---------------------------------------------------------------------------
+// 模板路由（Task 22）：经 Register + httptest 走真实 mux
+// ---------------------------------------------------------------------------
+
+type templateSummaryItem struct {
+	ID                 string `json:"id"`
+	DefinitionCount    int    `json:"definition_count"`
+	RequiresParameters bool   `json:"requires_parameters"`
+	Available          bool   `json:"available"`
+}
+
+type templateSkippedItem struct {
+	Name   string `json:"name"`
+	Reason string `json:"reason"`
+}
+
+type templateInstantiateResp struct {
+	Created []string              `json:"created"`
+	Skipped []templateSkippedItem `json:"skipped"`
+	Note    string                `json:"note"`
+}
+
+// TestGuardrailTemplateRoutesRegistered 证明两个模板路由真的注册了且不被
+// /admin/guardrails/{id} 通配吃掉，实例化后引擎快照同步刷新。
+func TestGuardrailTemplateRoutesRegistered(t *testing.T) {
+	srv, store, token, _ := newGuardrailServer(t)
+
+	status, raw := doRequest(t, srv, http.MethodGet, "/admin/guardrails/templates", token, nil)
+	assertStatus(t, status, http.StatusOK, raw)
+	list := mustDecode[struct {
+		Items []templateSummaryItem `json:"items"`
+	}](t, raw)
+	if len(list.Items) != 16 {
+		t.Fatalf("templates = %d, want 16", len(list.Items))
+	}
+	var unavailable, parameterized int
+	for _, it := range list.Items {
+		if !it.Available {
+			unavailable++
+		}
+		if it.RequiresParameters {
+			parameterized++
+		}
+	}
+	if unavailable != 1 || parameterized != 2 {
+		t.Errorf("unavailable=%d parameterized=%d, want 1/2", unavailable, parameterized)
+	}
+
+	status, raw = doRequest(t, srv, http.MethodPost,
+		"/admin/guardrails/templates/baseline-pii-protection/instantiate", token,
+		map[string]any{"name_prefix": "tpl-"})
+	assertStatus(t, status, http.StatusOK, raw)
+	got := mustDecode[templateInstantiateResp](t, raw)
+	if len(got.Created) != 3 || len(got.Skipped) != 0 {
+		t.Fatalf("created=%v skipped=%v", got.Created, got.Skipped)
+	}
+	if !strings.Contains(got.Note, "rolled back") {
+		t.Errorf("UI note missing rollback hint: %q", got.Note)
+	}
+
+	rows, err := store.ListGuardrails(context.Background())
+	if err != nil {
+		t.Fatalf("ListGuardrails: %v", err)
+	}
+	if len(rows) != 3 {
+		t.Fatalf("guardrails = %d, want 3", len(rows))
+	}
+	var testID uint
+	for _, row := range rows {
+		if row.Enabled || row.Kind != "keyword" {
+			t.Errorf("%s enabled=%v kind=%q", row.Name, row.Enabled, row.Kind)
+		}
+		if row.Name == "tpl-credentials-api-keys" {
+			testID = row.ID
+		}
+	}
+	if testID == 0 {
+		t.Fatal("credentials-api-keys not created")
+	}
+
+	// instantiate 传的是真实引擎：Reload 后 /test 能立刻看到新配置。
+	status, raw = doRequest(t, srv, http.MethodPost,
+		fmt.Sprintf("/admin/guardrails/%d/test", testID), token,
+		map[string]any{"texts": []string{"AKIAIOSFODNN7EXAMPLE"}})
+	assertStatus(t, status, http.StatusOK, raw)
+	testResp := mustDecode[guardrailTestResp](t, raw)
+	if len(testResp.Results) != 1 || testResp.Results[0].GuardrailName != "tpl-credentials-api-keys" ||
+		testResp.Results[0].Action == "allow" {
+		t.Errorf("test result = %+v", testResp)
+	}
+
+	// 未知模板与参数校验的状态码映射。
+	status, raw = doRequest(t, srv, http.MethodPost,
+		"/admin/guardrails/templates/not-a-template/instantiate", token, map[string]any{})
+	assertStatus(t, status, http.StatusNotFound, raw)
+	status, raw = doRequest(t, srv, http.MethodPost,
+		"/admin/guardrails/templates/competitor-mention-detection/instantiate", token, map[string]any{})
+	assertStatus(t, status, http.StatusBadRequest, raw)
+}
+
+// TestGuardrailTemplateEnrichmentFailureIs502 证明 llm_enrichment 失败映射为 502 且整体回滚。
+func TestGuardrailTemplateEnrichmentFailureIs502(t *testing.T) {
+	provider.SetAllowPrivateUpstreams(true)
+	t.Cleanup(func() { provider.SetAllowPrivateUpstreams(false) })
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(upstream.Close)
+
+	srv, store, token, _ := newGuardrailServer(t)
+	m := &model.AIModel{
+		Provider: "test-provider", ModelID: "enrich-model", ModelName: "enrich-model",
+		URL: upstream.URL + "/v1", APIKey: "sk-enrich-test",
+		ModelType: protocol.TypeOpenAICompletions, BillingMode: model.BillingModePerToken, Enabled: true,
+	}
+	if err := store.CreateAIModel(context.Background(), m); err != nil {
+		t.Fatalf("create enrichment model: %v", err)
+	}
+
+	status, raw := doRequest(t, srv, http.MethodPost,
+		"/admin/guardrails/templates/aviation-operations-security/instantiate", token,
+		map[string]any{
+			"parameters": map[string]string{"brand_name": "Acme Airlines"},
+			"model_id":   m.ID,
+		})
+	assertStatus(t, status, http.StatusBadGateway, raw)
+	rows, err := store.ListGuardrails(context.Background())
+	if err != nil {
+		t.Fatalf("ListGuardrails: %v", err)
+	}
+	if len(rows) != 0 {
+		t.Errorf("guardrails after failed enrichment = %d, want 0", len(rows))
+	}
+}
