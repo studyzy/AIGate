@@ -280,8 +280,26 @@ List the models available to the presented key, in OpenAI list format.
 | `data[].max_output_tokens` | integer \| null | Largest output the model can produce. `null` when not configured. Must never be confused with the key's `max_tokens` limit, which is a gateway-side cap. |
 | `data[].supports_image` | bool | Whether the model accepts image input. `false` when not configured. |
 | `data[].effort_levels` | string[] \| null | Accepted `reasoning_effort` values, ascending (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`). `null` when not configured. |
+| `data[].name` | string | Display name (`model_name`); falls back to `id`. |
+| `data[].display_name` | string | Same value as `name`; the alias read by Claude Code gateway discovery. |
+| `data[].context_length` | integer | Same value as `context_window`; omitted when unconfigured. |
+| `data[].max_input_tokens` | integer | Derived input ceiling: `context_window - max_output_tokens`, or `context_window` when the output limit is absent. Omitted when the subtraction is `<= 0` or nothing is configured. This is a **derived** value, not a pass-through of an upstream number. |
+| `data[].input` / `data[].input_modalities` | string[] | `["text","image"]` when `supports_image`, otherwise `["text"]`. |
+| `data[].output_modalities` | string[] | Always `["text"]`. |
+| `data[].mode` | string | Always `"chat"`; the gateway only forwards conversation requests. |
+| `data[].effort.supported_levels` | string[] | `effort_levels` without `none`; omitted when unconfigured. |
+| `data[].supported_reasoning_levels` / `data[].reasoning.supported_efforts` | string[] | `effort_levels` without `minimal` (`none` stays as the off switch); omitted when unconfigured. |
 
 Only **enabled** bound models are returned, de-duplicated by lower-cased `model_id`.
+
+The alias fields are projections of the same four capability declarations. Fields derivable from
+identity or gateway behaviour (`name`, `display_name`, `input`, `input_modalities`,
+`output_modalities`, `mode`) are present on every row; capability-derived fields
+(`context_length`, `max_input_tokens`, `effort`, `supported_reasoning_levels`, `reasoning`) are
+**omitted** when their truth is unconfigured — they never appear as `null`, empty arrays or empty
+objects. `context_window` is the **input plus output** token capacity ([DeepSeek's definition](https://api-docs.deepseek.com/zh-cn/api/list-models.md)),
+and `context_length` is the same number. The `auto` pseudo-model keeps its minimal four-field
+shape. No `default_level` / `default_effort` is advertised because the gateway has no such truth.
 
 The four capability fields are **declarations only**: they are set on the model in the admin
 plane and passed through verbatim so downstream agents can size their requests. The gateway
@@ -952,6 +970,14 @@ The result follows the connectivity convention — always HTTP `200`, with succe
 |------|---------|
 | `{"ok": true, "models": ["gpt-4o", …]}` | Model ids reported by the upstream `/models` endpoint. |
 | `{"ok": false, "error_kind": "…", "message": "…"}` | Same `error_kind` enum as the connectivity probe. |
+
+On success the body also carries `model_info`: an array of the parsed capability truth shape
+(`id`, and optionally `name`, `context_window`, `max_output_tokens`, `supports_image`,
+`effort_levels`), one entry per id in `models` and in the same order. Only fields the upstream
+actually declared appear; an upstream that returns bare ids yields entries with only `id`.
+`models` stays a `string[]`, and the failure body is unchanged. The parser accepts DeepSeek-style
+and capability-rich listings as well as the legacy OpenAI / Anthropic / Gemini shapes, normalising
+their aliases into this shape.
 
 Outbound requests use the data-plane SSRF protection: private/loopback targets are allowed by default; with `-allow-private-upstreams=false` they are blocked and reported as `network_unreachable`.
 

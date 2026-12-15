@@ -856,11 +856,11 @@ paths:
       tags: [admin]
       summary: 拉取上游模型列表
       description: |
-        用密钥向上游 `/models` 查询可用模型 ID，供控制台做选择器。
+        用密钥向上游 `/models` 查询可用模型 ID 与能力声明，供控制台做选择器。
 
         **结果一律以 HTTP 200 返回**，成功/失败体现在 body 的 `ok`：
 
-        - 成功：`{"ok":true,"models":["gpt-4o",…]}`；
+        - 成功：`{"ok":true,"models":["gpt-4o",…],"model_info":[…]}`；
         - 失败：`{"ok":false,"error_kind":"…","message":"…"}`，`error_kind` 与连通性探测同一枚举。
 
         出站复用数据面 SSRF 防护；私网/回环地址默认放行，置
@@ -901,6 +901,35 @@ paths:
                     type: array
                     items:
                       type: string
+                  model_info:
+                    type: array
+                    description: |
+                      解析后的能力真值形状，与 models 一一对应、顺序一致；只包含上游确实声明过的字段。
+                      老形状（只有 id）时每项也只有一个 id。
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        name:
+                          type: string
+                          description: 模型展示名
+                        context_window:
+                          type: integer
+                          description: 上下文窗口（输入与输出 token 合计）
+                        max_output_tokens:
+                          type: integer
+                          description: 单次最多产出的 token 数
+                        supports_image:
+                          type: boolean
+                          description: 是否接受图片输入
+                        effort_levels:
+                          type: array
+                          items:
+                            type: string
+                            enum: [none, minimal, low, medium, high, xhigh, max]
+                          description: 支持的 reasoning_effort 等级（升序）
+                      required: [id]
                   error_kind:
                     type: string
                   message:
@@ -3854,6 +3883,67 @@ components:
                   type: string
                   enum: [none, minimal, low, medium, high, xhigh, max]
                 description: 支持的 `reasoning_effort` 取值（升序）；未配置时为 `null`。纯能力声明。
+              name:
+                type: string
+                description: 显示名（`model_name`），为空时回退 `id`
+              display_name:
+                type: string
+                description: 与 `name` 同值，供 Claude Code 网关发现读取
+              context_length:
+                type: integer
+                description: 与 `context_window` 同值；未配置时省略
+              max_input_tokens:
+                type: integer
+                description: |
+                  派生的输入上限：context_window - max_output_tokens（未配输出上限时取 context_window）。
+                  结果 <= 0 或都未配置时省略；是派生值而非上游透传值。
+              input:
+                type: array
+                items:
+                  type: string
+                  enum: [text, image]
+                description: 支持的输入模态，与 `input_modalities` 同值
+              input_modalities:
+                type: array
+                items:
+                  type: string
+                  enum: [text, image]
+                description: 支持的输入模态；`supports_image` 为 true 时含 `image`
+              output_modalities:
+                type: array
+                items:
+                  type: string
+                  enum: [text]
+                description: 恒为 `["text"]`
+              mode:
+                type: string
+                enum: [chat]
+                description: 恒为 `chat`
+              effort:
+                type: object
+                description: 未配置或无可下发档位时省略
+                properties:
+                  supported_levels:
+                    type: array
+                    items:
+                      type: string
+                    description: `effort_levels` 去掉 `none`
+                required: [supported_levels]
+              supported_reasoning_levels:
+                type: array
+                items:
+                  type: string
+                description: `effort_levels` 去掉 `minimal`（保留 `none` 作为关闭开关）
+              reasoning:
+                type: object
+                description: 未配置或无可下发档位时省略
+                properties:
+                  supported_efforts:
+                    type: array
+                    items:
+                      type: string
+                    description: 与 `supported_reasoning_levels` 同值
+                required: [supported_efforts]
             required: [id, object, created, owned_by, supports_image]
       required: [object, data]
 
