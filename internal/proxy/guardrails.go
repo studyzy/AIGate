@@ -17,7 +17,7 @@ package proxy
 //   - 构造 Meta（身份 + 形态），解析本次请求的 RequestID；
 //   - 在 chat 入口执行 pre_call：剥离 metadata.guardrails、跑引擎、按裁决写错误或回写 body；
 //   - 设置 X-AIGate-Guardrails / X-AIGate-Guardrail-Outcome 响应头；
-//   - 组装护栏错误体（Task 13 会把 httpx 侧的 WriteGuardrailError 接进来）。
+//   - 按 §可观测性与事件投递 guardrail.* webhook 事件（绝不阻塞数据面）。
 //
 // Engine 为 nil 时本文件的所有步骤都被跳过，未启用护栏的部署行为完全不变。
 
@@ -33,6 +33,7 @@ import (
 	"strings"
 	"time"
 
+	"aigate/internal/event"
 	"aigate/internal/guardrail"
 	"aigate/internal/httpx"
 	"aigate/internal/model"
@@ -81,53 +82,19 @@ func (h *Handler) rebuildChatBody(reqBody map[string]any, key *model.APIKey, res
 	return h.rewriteBodyForTarget(reqBody, key, resolved)
 }
 
-// guardrailErrorDetail 是护栏错误体的补充字段。
-//
-// 设计 §5.6 把这些字段放在 httpx.ErrorDetail 上，但那属于 Task 13 的改动面
-// （internal/httpx/respond.go）。本 Task 先用本地结构写出同样的 JSON，等 Task 13
-// 落地 httpx.WriteGuardrailError 后换成它，不改这里的调用点语义。
-type guardrailErrorDetail struct {
-	// Type 是护栏专用类型：httpx.WriteError 会强制写成 "error"，此处必须保留原值。
-	Type          string
-	Message       string
-	GuardrailName string
-	GuardrailKind string
-	Stage         string
-	Categories    []string
-}
+// guardrailErrorDetail 是护栏错误体的补充字段，直接复用 httpx.ErrorDetail（设计 §5.6）。
+// 用别名保留 guardrail_sink.go 的调用点写法不变。
+type guardrailErrorDetail = httpx.ErrorDetail
 
-// guardrailErrorBody 是护栏错误响应体：与 httpx.ErrorBody 形状一致，并带补充字段。
-type guardrailErrorBody struct {
-	Error guardrailErrorResponseDetail `json:"error"`
-}
+// guardrailErrorBody 是 httpx.ErrorBody 的别名（同包白盒测试用它解析错误体）。
+type guardrailErrorBody = httpx.ErrorBody
 
-// guardrailErrorResponseDetail 是错误体里的 error 对象。
-type guardrailErrorResponseDetail struct {
-	Message       string   `json:"message"`
-	Type          string   `json:"type"`
-	Code          int      `json:"code"`
-	GuardrailName string   `json:"guardrail_name,omitempty"`
-	GuardrailKind string   `json:"guardrail_kind,omitempty"`
-	Stage         string   `json:"stage,omitempty"`
-	Categories    []string `json:"categories,omitempty"`
-}
-
-// writeGuardrailError 写出护栏错误响应：保留调用方传入的 Type（不强制成 "error"）。
+// writeGuardrailError 写出护栏错误响应：唯一写出口是 httpx.WriteGuardrailError，
+// 它保留调用方传入的 Type（不强制成 "error"）。
 func writeGuardrailError(w http.ResponseWriter, status int, d guardrailErrorDetail) {
-	detail := guardrailErrorResponseDetail{
-		Message:       d.Message,
-		Type:          d.Type,
-		Code:          status,
-		GuardrailName: d.GuardrailName,
-		GuardrailKind: d.GuardrailKind,
-		Stage:         d.Stage,
-		Categories:    d.Categories,
-	}
-	if detail.Type == "" {
-		detail.Type = "error"
-	}
-	// 复用 httpx.WriteJSON 的头设置与编码口径，保证与既有错误体只有一个写出口。
-	httpx.WriteJSON(w, status, guardrailErrorBody{Error: detail})
+	httpx.WriteGuardrailError(w, status, d)
+	// post_call 的错误写回也经过这里（guardrailSink 不在本文件），补发对应事件。
+	emitGuardrailResponseEvents(w, d)
 }
 
 // guardrailErrorResponse 把引擎返回的错误折成 §5.6 的状态码与错误体文案。
@@ -217,6 +184,136 @@ func setGuardrailNamesHeader(h http.Header, dec *guardrail.Decision) {
 		return
 	}
 	h.Set(guardrailNamesHeader, strings.Join(names, ","))
+}
+
+// setGuardrailOutcomeHeader 写 X-AIGate-Guardrail-Outcome；取值与内部 Action 逐字一致（§5.6）。
+func setGuardrailOutcomeHeader(h http.Header, action guardrail.Action) {
+	h.Set(guardrailOutcomeHeader, string(action))
+}
+
+// 护栏 webhook 事件的 error_type 取值（§可观测性与事件：guardrail.error 载荷补一个字段）。
+const (
+	errorTypeUnknownGuardrail = "unknown_guardrail"
+	errorTypeUnavailable      = "guardrail_unavailable"
+	errorTypeInvalidConfig    = "invalid_config"
+	errorTypeRewriteFailed    = "rewrite_failed"
+	errorTypeInternal         = "internal_error"
+)
+
+// guardrailErrorType 把引擎错误折成事件里的 error_type。
+func guardrailErrorType(err error) string {
+	switch {
+	case errors.Is(err, guardrail.ErrUnknownGuardrail):
+		return errorTypeUnknownGuardrail
+	case errors.Is(err, guardrail.ErrGuardrailUnavailable):
+		return errorTypeUnavailable
+	case errors.Is(err, guardrail.ErrInvalidConfig):
+		return errorTypeInvalidConfig
+	default:
+		return errorTypeInternal
+	}
+}
+
+// guardrailEventFields 是 webhook 事件 data 的字段集合（§可观测性与事件）。
+// 全部为元数据，绝不含原文或被扫描的响应文本。
+type guardrailEventFields struct {
+	requestID     string
+	guardrailName string
+	kind          string
+	stage         string
+	model         string
+	categories    []string
+	errorType     string
+}
+
+// emitGuardrailEvent 组装并异步投递护栏事件：event.Emit 队列满即丢，绝不阻塞数据面。
+func emitGuardrailEvent(typ string, f guardrailEventFields) {
+	categories := append([]string(nil), f.categories...)
+	if categories == nil {
+		categories = []string{}
+	}
+	data := map[string]any{
+		"request_id": f.requestID,
+		"guardrail":  f.guardrailName,
+		"kind":       f.kind,
+		"stage":      f.stage,
+		"model":      f.model,
+		"categories": categories,
+	}
+	if typ == event.TypeGuardrailError {
+		data["error_type"] = f.errorType
+	}
+	event.Emit(typ, data)
+}
+
+// emitGuardrailDecisionEvents 在裁决处发 block / flag / error 三类事件：
+// 每条命中或失败的结果各发一次，载荷取 Meta 与 Result 的元数据。
+func emitGuardrailDecisionEvents(meta guardrail.Meta, dec *guardrail.Decision) {
+	if dec == nil {
+		return
+	}
+	for _, r := range dec.Results {
+		var typ, errorType string
+		switch r.Action {
+		case guardrail.ActionBlock:
+			typ = event.TypeGuardrailBlocked
+		case guardrail.ActionFlag:
+			typ = event.TypeGuardrailFlagged
+		case guardrail.ActionError:
+			typ, errorType = event.TypeGuardrailError, errorTypeUnavailable
+		default:
+			continue
+		}
+		stage := string(r.Event)
+		if stage == "" {
+			stage = string(meta.Event)
+		}
+		emitGuardrailEvent(typ, guardrailEventFields{
+			requestID: meta.RequestID, guardrailName: r.GuardrailName, kind: r.Kind,
+			stage: stage, model: meta.Model, categories: r.Categories, errorType: errorType,
+		})
+	}
+}
+
+// emitGuardrailEngineError 发引擎直接返回错误（没有 Decision）时的 error 事件。
+func emitGuardrailEngineError(meta guardrail.Meta, err error) {
+	emitGuardrailEvent(event.TypeGuardrailError, guardrailEventFields{
+		requestID: meta.RequestID, stage: string(meta.Event), model: meta.Model,
+		errorType: guardrailErrorType(err),
+	})
+}
+
+// emitGuardrailResponseEvents 补发响应侧错误写回的事件：guardrailSink 的 block/fail
+// 都经 writeGuardrailError 写错误体，那里拿不到 Meta，只能从响应头与错误体取字段。
+// pre_call 已在裁决处发过（Stage=pre_call），此处跳过以免重复。
+func emitGuardrailResponseEvents(w http.ResponseWriter, d guardrailErrorDetail) {
+	if d.Stage == string(guardrail.EventPreCall) {
+		return
+	}
+	var typ, errorType string
+	switch d.Type {
+	case guardrailViolationType:
+		typ = event.TypeGuardrailBlocked
+	case guardrailUnavailableType:
+		typ, errorType = event.TypeGuardrailError, errorTypeUnavailable
+	case "error":
+		typ, errorType = event.TypeGuardrailError, errorTypeInternal
+	default:
+		// unknown_guardrail 是调用方点名错误，不是护栏失败。
+		return
+	}
+	stage := d.Stage
+	if stage == "" {
+		stage = string(guardrail.EventPostCall)
+	}
+	emitGuardrailEvent(typ, guardrailEventFields{
+		requestID:     w.Header().Get(requestlog.RequestIDHeader),
+		guardrailName: d.GuardrailName,
+		kind:          d.GuardrailKind,
+		stage:         stage,
+		categories:    d.Categories,
+		errorType:     errorType,
+	})
 }
 
 // newGuardrailRequestID 生成 32 位十六进制请求 ID（请求日志未启用时由护栏生成，§5.6）。
@@ -350,11 +447,18 @@ func (h *Handler) runChatPreCall(
 
 	meta := guardrailMetaForChat(w, key, resolved, isStreaming, named)
 	surface := guardrail.NewChatRequestSurface(reqBody)
+	// 结论确定时（非流式，或流式 buffer 模式）才写 Outcome：当前流式一律 observe
+	// （Task 20 接 stream_mode 时把判据换成「入口是否 buffer」，不是 Observe 的 Decision）。
+	writeOutcome := !isStreaming
 	dec, err := h.guardrails.Before(ctx, surface, meta)
 	if err != nil {
 		status, typ, message := guardrailErrorResponse(err)
 		slog.Warn("guardrail pre_call failed",
 			"error", err, "request_id", meta.RequestID, "route", meta.Route, "status", status)
+		emitGuardrailEngineError(meta, err)
+		if writeOutcome {
+			setGuardrailOutcomeHeader(w.Header(), guardrail.ActionError)
+		}
 		writeGuardrailError(w, status, guardrailErrorDetail{
 			Type: typ, Message: message, Stage: string(guardrail.EventPreCall),
 		})
@@ -364,6 +468,10 @@ func (h *Handler) runChatPreCall(
 
 	// 4.4 X-AIGate-Guardrails：pre_call 执行过的护栏名（按 ID 升序）。
 	setGuardrailNamesHeader(w.Header(), dec)
+	emitGuardrailDecisionEvents(meta, dec)
+	if writeOutcome && dec != nil {
+		setGuardrailOutcomeHeader(w.Header(), dec.Action)
+	}
 
 	if dec != nil && dec.Action == guardrail.ActionBlock {
 		writeGuardrailError(w, http.StatusBadRequest, guardrailErrorDetail{
@@ -381,6 +489,13 @@ func (h *Handler) runChatPreCall(
 		if err := guardrail.ApplyDecision(surface, dec); err != nil {
 			slog.Error("guardrail pre_call rewrite rejected",
 				"error", err, "request_id", meta.RequestID)
+			emitGuardrailEvent(event.TypeGuardrailError, guardrailEventFields{
+				requestID: meta.RequestID, stage: string(guardrail.EventPreCall),
+				model: meta.Model, errorType: errorTypeRewriteFailed,
+			})
+			if writeOutcome {
+				setGuardrailOutcomeHeader(w.Header(), guardrail.ActionError)
+			}
 			writeGuardrailError(w, http.StatusInternalServerError, guardrailErrorDetail{
 				Type: "error", Message: msgGuardrailRewriteError, Stage: string(guardrail.EventPreCall),
 			})
@@ -389,6 +504,13 @@ func (h *Handler) runChatPreCall(
 		body := h.rebuildChatBody(reqBody, key, resolved)
 		if body == nil {
 			// 同上：绝不能把 nil 当 body 转发（provider 会发出空 body，得到一个无声的 400）。
+			emitGuardrailEvent(event.TypeGuardrailError, guardrailEventFields{
+				requestID: meta.RequestID, stage: string(guardrail.EventPreCall),
+				model: meta.Model, errorType: errorTypeRewriteFailed,
+			})
+			if writeOutcome {
+				setGuardrailOutcomeHeader(w.Header(), guardrail.ActionError)
+			}
 			writeGuardrailError(w, http.StatusInternalServerError, guardrailErrorDetail{
 				Type: "error", Message: msgGuardrailRewriteError, Stage: string(guardrail.EventPreCall),
 			})

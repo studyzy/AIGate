@@ -40,6 +40,12 @@ const (
 	TypeKeyDisabled = "key.disabled"
 	// TypeKeyExpired 密钥首次因过期被数据面拒绝（同一有效期内只发一次）。
 	TypeKeyExpired = "key.expired"
+	// TypeGuardrailBlocked pre_call 或 post_call 因护栏拒绝请求。
+	TypeGuardrailBlocked = "guardrail.blocked"
+	// TypeGuardrailFlagged 护栏命中但只记录。
+	TypeGuardrailFlagged = "guardrail.flagged"
+	// TypeGuardrailError 护栏自身失败（载荷另带 error_type）。
+	TypeGuardrailError = "guardrail.error"
 )
 
 // Event 是投递信封：JSON 序列化结果即投递 body（id 为投递 ID）。

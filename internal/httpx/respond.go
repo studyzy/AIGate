@@ -43,6 +43,13 @@ type ErrorDetail struct {
 	// Unit 是 used / limit 的计量单位（"token" | "cost"），Currency 是金额口径的结算币种。
 	Unit     string `json:"unit,omitempty"`
 	Currency string `json:"currency,omitempty"`
+	// 以下为护栏错误体的可选补充字段（设计 §5.6）；omitempty 保证既有错误体 JSON 不变。
+	// Stage 是护栏生命周期阶段（pre_call / post_call），Categories 是命中的分类，
+	// 两者都不含原文。
+	GuardrailName string   `json:"guardrail_name,omitempty"`
+	GuardrailKind string   `json:"guardrail_kind,omitempty"`
+	Stage         string   `json:"stage,omitempty"`
+	Categories    []string `json:"categories,omitempty"`
 }
 
 // WriteJSON 写出 JSON 响应。
@@ -61,6 +68,17 @@ func WriteError(w http.ResponseWriter, status int, message string) {
 // 入参的 Message / Type / Code 会被写入值覆盖，保证统一错误体的三个必填键始终齐全。
 func WriteErrorDetail(w http.ResponseWriter, status int, d ErrorDetail) {
 	d.Type = "error"
+	d.Code = status
+	WriteJSON(w, status, ErrorBody{Error: d})
+}
+
+// WriteGuardrailError 写出护栏错误响应：与 WriteErrorDetail 相同，但保留调用方传入的
+// Type（guardrail_violation / guardrail_unavailable / unknown_guardrail）；
+// Type 为空时退化为 "error"，Code 仍由 status 覆盖。
+func WriteGuardrailError(w http.ResponseWriter, status int, d ErrorDetail) {
+	if d.Type == "" {
+		d.Type = "error"
+	}
 	d.Code = status
 	WriteJSON(w, status, ErrorBody{Error: d})
 }

@@ -19,22 +19,29 @@ package proxy_test
 //
 // 夹具复用 testing_test.go 的 store / 上游 / 密钥构造与 anthropic_ingress_test.go 的
 // 用量等待辅助；额外装配点只有「带引擎的 Handler」，因此这里自带一个 env 构造
-// （newGuardrailEnv），而不改动共享的 newEnv。
+// （newGuardrailEnv）。newEnv / newGuardrailEnv 都支持可选 middleware 做请求 ID 关联断言。
 //
 // 护栏行必须显式写 FailureMode=fail_closed（引擎把空串判为无效配置，命中即 503），
 // 该约束由 guardrail_sink_internal_test.go 的 proxy.CreateKeywordGuardrailForTest 统一兜住。
 
 import (
+	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"aigate/internal/billing"
+	"aigate/internal/event"
 	"aigate/internal/guardrail"
 	"aigate/internal/model"
 	"aigate/internal/proxy"
+	"aigate/internal/requestlog"
 )
 
 // okChatBodyHello 是 content 为 "hello" 的成功响应（post_call 用例要扫这段文本）。
@@ -46,9 +53,11 @@ const okChatBodyHello = `{"id":"chatcmpl-h","object":"chat.completion","model":"
 //
 // 与 newEnv 的唯一差异是多装了引擎；其余组件（隔离 store、mock 上游、用量写入器、
 // auto 价目来源）与生产装配一致，用量写入器在用例结束排空。
+// middleware 可选：与 newEnv 同口径，用于装配 requestlog.Middleware 做请求 ID 关联断言。
 func newGuardrailEnv(
 	t *testing.T,
 	respond func(w http.ResponseWriter, r *http.Request),
+	middleware ...func(http.Handler) http.Handler,
 ) (*env, *guardrail.Engine) {
 	t.Helper()
 	allowPrivateUpstreams(t)
@@ -66,7 +75,11 @@ func newGuardrailEnv(
 	handler.SetAutoPriceSource(billing.NewStoreSource(store))
 	handler.SetGuardrailEngine(eng)
 	handler.Register(mux)
-	server := httptest.NewServer(mux)
+	var gateway http.Handler = mux
+	for i := len(middleware) - 1; i >= 0; i-- {
+		gateway = middleware[i](gateway)
+	}
+	server := httptest.NewServer(gateway)
 	t.Cleanup(server.Close)
 
 	e := &env{
@@ -403,5 +416,312 @@ func TestChatOptOutKeysIgnored(t *testing.T) {
 	detail := decodeGuardrailError(t, resp)
 	if detail.Error.Type != "guardrail_violation" {
 		t.Fatalf("error.type = %q, want guardrail_violation", detail.Error.Type)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 9. 响应头（设计 §5.6）
+// ---------------------------------------------------------------------------
+
+// respondSSEHello 是最小 SSE mock 上游。
+func respondSSEHello(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	for _, chunk := range []string{`data: {"choices":[{"delta":{"content":"he"}}]}` + "\n\n", "data: [DONE]\n\n"} {
+		_, _ = io.WriteString(w, chunk)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+	}
+}
+
+// assertOutcome 断言 X-AIGate-Guardrail-Outcome 取值只能是 Action 的五个字面值。
+func assertOutcome(t *testing.T, resp *http.Response, want string) {
+	t.Helper()
+	got := resp.Header.Get("X-AIGate-Guardrail-Outcome")
+	if got != want {
+		t.Fatalf("X-AIGate-Guardrail-Outcome = %q, want %q", got, want)
+	}
+	if want == "" {
+		return
+	}
+	for _, allowed := range []string{"allow", "flag", "mask", "block", "error"} {
+		if got == allowed {
+			return
+		}
+	}
+	t.Fatalf("X-AIGate-Guardrail-Outcome = %q, 不在 Action 的五个字面值内", got)
+}
+
+// TestGuardrailHeaders：护栏名按 ID 升序、逗号分隔；非流式写 Outcome；
+// 流式 observe 只写 Guardrails、不写 Outcome（Task 20 硬约束）。
+func TestGuardrailHeaders(t *testing.T) {
+	e, eng := newGuardrailEnv(t, respondConstantJSON(http.StatusOK, okChatBodyHello))
+	// 故意让名字的字典序与 ID 升序相反，钉住「按 ID 排序」而非按名字或执行顺序。
+	firstID := proxy.CreateKeywordGuardrailForTest(t, e.store, proxy.KeywordGuardrailSpec{
+		Name: "z-first", Hooks: `["pre_call"]`,
+		Config: `{"words":[{"value":"hi","action":"log"}]}`, BindSite: true,
+	})
+	secondID := proxy.CreateKeywordGuardrailForTest(t, e.store, proxy.KeywordGuardrailSpec{
+		Name: "a-second", Hooks: `["pre_call"]`,
+		Config: `{"words":[{"value":"hi","action":"log"}]}`, BindSite: true,
+	})
+	if firstID >= secondID {
+		t.Fatalf("夹具应保证 ID 升序: first=%d second=%d", firstID, secondID)
+	}
+	// post_call 命中响应文本，最终裁决为 flag：验证 Outcome 由结论确定时写出。
+	proxy.CreateKeywordGuardrailForTest(t, e.store, proxy.KeywordGuardrailSpec{
+		Name: "post-flag", Hooks: `["post_call"]`,
+		Config: `{"words":[{"value":"hello","action":"log"}]}`, BindSite: true,
+	})
+	proxy.ReloadGuardrailEngineForTest(t, eng)
+	_, _, token := bindMockModel(t, e, "mock-a")
+
+	// 非流式：结论确定，两个头都写。
+	resp := e.postChat(t, token, reqWithModel("mock-a"), nil)
+	defer resp.Body.Close()
+	assertStatus(t, resp, http.StatusOK)
+	if got := resp.Header.Get("X-AIGate-Guardrails"); got != "z-first,a-second" {
+		t.Fatalf("X-AIGate-Guardrails = %q, want z-first,a-second（ID 升序）", got)
+	}
+	assertOutcome(t, resp, "flag")
+}
+
+// TestGuardrailStreamingOmitsOutcome：流式 observe 下结论未定，只写 Guardrails 不写 Outcome
+// （判据是 stream_mode/入口是否为 buffer，不是 Observe 返回的 Decision；Task 20 硬约束）。
+func TestGuardrailStreamingOmitsOutcome(t *testing.T) {
+	e, eng := newGuardrailEnv(t, respondSSEHello)
+	proxy.CreateKeywordGuardrailForTest(t, e.store, proxy.KeywordGuardrailSpec{
+		Name: "stream-flag", Hooks: `["pre_call"]`,
+		Config: `{"words":[{"value":"hi","action":"log"}]}`, BindSite: true,
+	})
+	proxy.ReloadGuardrailEngineForTest(t, eng)
+	_, _, token := bindMockModel(t, e, "mock-a")
+
+	resp := e.postChat(t, token,
+		`{"model":"mock-a","stream":true,"messages":[{"role":"user","content":"hi"}]}`, nil)
+	defer resp.Body.Close()
+	assertStatus(t, resp, http.StatusOK)
+	if got := resp.Header.Get("X-AIGate-Guardrails"); got != "stream-flag" {
+		t.Fatalf("流式 X-AIGate-Guardrails = %q, want stream-flag", got)
+	}
+	assertOutcome(t, resp, "")
+	if body := readBody(t, resp); !strings.Contains(body, "data: [DONE]") {
+		t.Fatalf("流式响应体 = %q, want SSE 内容", body)
+	}
+}
+
+// requestIDCollector 记录请求日志中间件投递的日志行 ID。
+type requestIDCollector struct {
+	mu sync.Mutex
+	id string
+}
+
+func (c *requestIDCollector) Submit(e requestlog.Entry) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.id = e.ID
+}
+
+func (c *requestIDCollector) ID() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.id
+}
+
+var hex32 = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// TestRequestIDNotOverwritten：装配请求日志中间件时，护栏复用而不覆盖日志行的 ID；
+// 未装配中间件时由护栏自己生成 32 位 hex。
+func TestRequestIDNotOverwritten(t *testing.T) {
+	collector := &requestIDCollector{}
+	mw := func(next http.Handler) http.Handler { return requestlog.Middleware(next, collector) }
+
+	e, eng := newGuardrailEnv(t, respondConstantJSON(http.StatusOK, okChatBodyHello), mw)
+	proxy.CreateKeywordGuardrailForTest(t, e.store, proxy.KeywordGuardrailSpec{
+		Name: "allow-all", Hooks: `["pre_call"]`,
+		Config: `{"words":[{"value":"never-matches","action":"log"}]}`, BindSite: true,
+	})
+	proxy.ReloadGuardrailEngineForTest(t, eng)
+	_, _, token := bindMockModel(t, e, "mock-a")
+
+	resp := e.postChat(t, token, reqWithModel("mock-a"), nil)
+	defer resp.Body.Close()
+	assertStatus(t, resp, http.StatusOK)
+	got := resp.Header.Get("X-AIGate-Request-Id")
+	if !hex32.MatchString(got) {
+		t.Fatalf("X-AIGate-Request-Id = %q, want 32 位 hex", got)
+	}
+	if logID := collector.ID(); logID != got {
+		t.Fatalf("响应头 ID = %q，日志行 id = %q，护栏不得覆盖中间件的值", got, logID)
+	}
+
+	// 未装配中间件：护栏自己生成，不依赖请求日志。
+	e2, eng2 := newGuardrailEnv(t, respondConstantJSON(http.StatusOK, okChatBodyHello))
+	proxy.CreateKeywordGuardrailForTest(t, e2.store, proxy.KeywordGuardrailSpec{
+		Name: "allow-all", Hooks: `["pre_call"]`,
+		Config: `{"words":[{"value":"never-matches","action":"log"}]}`, BindSite: true,
+	})
+	proxy.ReloadGuardrailEngineForTest(t, eng2)
+	_, _, token2 := bindMockModel(t, e2, "mock-a")
+	resp2 := e2.postChat(t, token2, reqWithModel("mock-a"), nil)
+	defer resp2.Body.Close()
+	assertStatus(t, resp2, http.StatusOK)
+	if got2 := resp2.Header.Get("X-AIGate-Request-Id"); !hex32.MatchString(got2) {
+		t.Fatalf("无中间件时 X-AIGate-Request-Id = %q, want 32 位 hex", got2)
+	}
+
+	// newEnv 的可选 middleware 同样生效（无引擎时头仍来自中间件）。
+	e3 := newEnv(t, respondConstantJSON(http.StatusOK, okChatBodyHello), mw)
+	_, _, token3 := bindMockModel(t, e3, "mock-a")
+	resp3 := e3.postChat(t, token3, reqWithModel("mock-a"), nil)
+	defer resp3.Body.Close()
+	assertStatus(t, resp3, http.StatusOK)
+	if got3 := resp3.Header.Get("X-AIGate-Request-Id"); got3 != collector.ID() {
+		t.Fatalf("newEnv 中间件 ID = %q, want %q", got3, collector.ID())
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 10. webhook 事件（设计 §可观测性与事件）
+// ---------------------------------------------------------------------------
+
+// capturedGuardrailEvent 是接收端收到的一次投递信封。
+type capturedGuardrailEvent struct {
+	Type string         `json:"type"`
+	Data map[string]any `json:"data"`
+}
+
+// guardrailEventCapture 收集投递到 mock 接收端的事件。
+type guardrailEventCapture struct {
+	mu     sync.Mutex
+	events []capturedGuardrailEvent
+}
+
+func (c *guardrailEventCapture) snapshot() []capturedGuardrailEvent {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]capturedGuardrailEvent(nil), c.events...)
+}
+
+// waitEvent 轮询等待指定类型的事件投递，返回其 data。
+func (c *guardrailEventCapture) waitEvent(t *testing.T, typ string) map[string]any {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, evt := range c.snapshot() {
+			if evt.Type == typ {
+				return evt.Data
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("未收到 %s 事件，收到: %+v", typ, c.snapshot())
+	return nil
+}
+
+// installGuardrailEventCapture 装配进程内默认投递器与订阅三个护栏事件的 mock 接收端。
+func installGuardrailEventCapture(t *testing.T, e *env) *guardrailEventCapture {
+	t.Helper()
+	capture := &guardrailEventCapture{}
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var evt capturedGuardrailEvent
+		if err := json.Unmarshal(body, &evt); err == nil {
+			capture.mu.Lock()
+			capture.events = append(capture.events, evt)
+			capture.mu.Unlock()
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(receiver.Close)
+	if err := e.store.CreateWebhook(ctx(), &model.Webhook{
+		Name: "guardrail-hook", URL: receiver.URL, Secret: "s", Enabled: true,
+		EventTypes: `["guardrail.blocked","guardrail.flagged","guardrail.error"]`,
+	}); err != nil {
+		t.Fatalf("create webhook: %v", err)
+	}
+	d := event.NewDispatcher(e.store, 16)
+	d.Start()
+	event.SetDefault(d)
+	t.Cleanup(func() {
+		event.SetDefault(nil)
+		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		d.Stop(stopCtx)
+	})
+	return capture
+}
+
+// assertGuardrailEventFields 断言事件 data 的字段集合（设计 §可观测性与事件：无原文）。
+func assertGuardrailEventFields(t *testing.T, data map[string]any, wantRequestID string) {
+	t.Helper()
+	for _, key := range []string{"request_id", "guardrail", "kind", "stage", "model", "categories"} {
+		if _, exists := data[key]; !exists {
+			t.Fatalf("事件 data 缺少 %q: %v", key, data)
+		}
+	}
+	if data["request_id"] != wantRequestID {
+		t.Fatalf("data.request_id = %v, want %q（与响应头同一个值）", data["request_id"], wantRequestID)
+	}
+	if data["model"] != "mock-a" {
+		t.Fatalf("data.model = %v, want mock-a", data["model"])
+	}
+	if _, ok := data["categories"].([]any); !ok {
+		t.Fatalf("data.categories = %#v, want 数组", data["categories"])
+	}
+}
+
+// TestGuardrailWebhookEvents：flag / block / error 三类事件都投递，载荷按设计。
+func TestGuardrailWebhookEvents(t *testing.T) {
+	e, eng := newGuardrailEnv(t, respondConstantJSON(http.StatusOK, okChatBodyHello))
+	capture := installGuardrailEventCapture(t, e)
+	proxy.CreateKeywordGuardrailForTest(t, e.store, proxy.KeywordGuardrailSpec{
+		Name: "flag-g", Hooks: `["pre_call"]`,
+		Config: `{"words":[{"value":"hi","action":"log"}]}`, BindSite: true,
+	})
+	proxy.ReloadGuardrailEngineForTest(t, eng)
+	_, _, token := bindMockModel(t, e, "mock-a")
+
+	// guardrail.flagged：命中但只记录。
+	resp := e.postChat(t, token, reqWithModel("mock-a"), nil)
+	defer resp.Body.Close()
+	assertStatus(t, resp, http.StatusOK)
+	id := resp.Header.Get("X-AIGate-Request-Id")
+	data := capture.waitEvent(t, "guardrail.flagged")
+	assertGuardrailEventFields(t, data, id)
+	if data["guardrail"] != "flag-g" || data["kind"] != "keyword" || data["stage"] != "pre_call" {
+		t.Fatalf("guardrail.flagged data = %v", data)
+	}
+
+	// guardrail.blocked：pre_call 拒绝。
+	proxy.CreateKeywordGuardrailForTest(t, e.store, proxy.KeywordGuardrailSpec{
+		Name: "block-g", Hooks: `["pre_call"]`,
+		Config: `{"words":[{"value":"forbidden","action":"block"}]}`, BindSite: true,
+	})
+	proxy.ReloadGuardrailEngineForTest(t, eng)
+	blocked := e.postChat(t, token,
+		`{"model":"mock-a","messages":[{"role":"user","content":"forbidden"}]}`, nil)
+	defer blocked.Body.Close()
+	if blocked.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400 (body=%s)", blocked.StatusCode, readBody(t, blocked))
+	}
+	blockData := capture.waitEvent(t, "guardrail.blocked")
+	assertGuardrailEventFields(t, blockData, blocked.Header.Get("X-AIGate-Request-Id"))
+	if blockData["guardrail"] != "block-g" || blockData["stage"] != "pre_call" {
+		t.Fatalf("guardrail.blocked data = %v", blockData)
+	}
+
+	// guardrail.error：护栏失败（点名未知护栏），带 error_type。
+	failed := e.postChat(t, token,
+		`{"model":"mock-a","messages":[{"role":"user","content":"hi"}],`+
+			`"metadata":{"guardrails":["nope"]}}`, nil)
+	defer failed.Body.Close()
+	if failed.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400 (body=%s)", failed.StatusCode, readBody(t, failed))
+	}
+	errData := capture.waitEvent(t, "guardrail.error")
+	assertGuardrailEventFields(t, errData, failed.Header.Get("X-AIGate-Request-Id"))
+	if errData["error_type"] != "unknown_guardrail" {
+		t.Fatalf("guardrail.error data.error_type = %v, want unknown_guardrail", errData["error_type"])
 	}
 }
