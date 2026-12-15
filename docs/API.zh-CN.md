@@ -1641,57 +1641,91 @@ curl -X POST http://127.0.0.1:8080/admin/webhooks \
 
 ### 3.9 导入
 
-一次性导入存量数据（分组、用户、模型、密钥）。
+一次性导入存量数据（分组、用户、凭据、上游模型、下游模型、路由边与密钥）。没有导出接口，
+也没有按实体拆分的替代写入面——这是唯一的批量写入入口。
 
-**处理顺序**固定为 `user_groups → users → models → keys`：后者可引用同一请求中先前创建的实体。
-`dry_run=true` 只做校验与计划，不写库。
+**处理顺序**固定为
+`user_groups → users → credentials → provider_models → service_models → targets → keys`：
+后者可引用同一请求中先前创建的实体（上游模型按名字引用凭据、路由边引用下游名与上游模型、
+密钥引用下游名）。`dry_run=true` 只做校验与计划，不写库。
 
-**幂等键** —— 已存在的实体记为 `skipped`：
+**幂等键** —— 已存在的实体记为 `skipped`，因此重跑同一份 payload 不会产生重复数据：
 
 | 种类 | 幂等键 |
 |------|--------|
-| `groups` | `name` |
+| `user_groups` | `name` |
 | `users` | `name` |
-| `models` | `(provider, model_id)` |
+| `credentials` | `name` |
+| `provider_models` | `(provider, model_id)` |
+| `service_models` | `name_key`（由 `name` 归一化生成） |
+| `targets` | `(下游名 name_key, provider_model_id, scope, scope_id)` |
 | `keys` | `token`（哈希后比较） |
+
+**同一份 payload 内**重复出现的条目按同一口径处理（第二条记为 `skipped`），因此 payload 里
+出现重复是合法的。
 
 **请求体**
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
 | `dry_run` | bool | 只做计划，不写库。 |
-| `groups[].name` | string | 必填。 |
+| `user_groups[].name` | string | 必填。 |
 | `user_groups[].token_quota_rules` | string | 可选；校验同 `/admin/user-groups`。 |
-| `users[].name` | string | 必填。 |
+| `users[].username` | string | 必填。 |
 | `users[].role` | string | `admin` 或 `user`；默认 `user`。 |
 | `users[].group` | string | 分组**名**；空 = 不指定。必须能解析到库中/本次计划的分组。 |
-| `models[].provider` / `model_id` | string | `model_id` 必填；`(provider, model_id)` 为幂等键。 |
-| `models[].url` | string | 必填。 |
-| `models[].api_key` | string | 可选。 |
-| `models[].model_type` | string | `openai-completions`、`anthropic-messages`、`openai-responses` 或 `gemini-generate-content`。 |
-| `models[].quota_day` / `enabled` | integer / bool | 可选。 |
+| `credentials[].name` | string | 必填。 |
+| `credentials[].description` | string | 可选。 |
+| `credentials[].enabled` | bool | 可选；默认 `true`。 |
+| `credentials[].secrets` | array | 与 `POST /admin/credentials` 同一形态与校验：`[{key, value, location}]`；`key` 必填，`location` 只支持 `header`（省略即 `header`）。value 加密落库、绝不回显。 |
+| `provider_models[].provider` / `model_id` | string | `model_id` 必填；`(provider, model_id)` 为幂等键。 |
+| `provider_models[].url` | string | 必填。 |
+| `provider_models[].credential` | string | 凭据**名**；空 = 不引用凭据。必须能解析到库中/本次计划的凭据。 |
+| `provider_models[].model_type` | string | `openai-completions`、`anthropic-messages`、`openai-responses`、`openai-decisions`、`systemone` 或 `gemini-generate-content`。 |
+| `provider_models[].model_name` | string | 可选展示名。 |
+| `provider_models[].quota_day` / `enabled` | integer / bool | 可选；默认 `-1` / `true`。 |
+| `provider_models[].compat_options` | object | 可选；校验同 `POST /admin/provider-models`。 |
+| `service_models[].name` | string | 必填。对外下游名；`name_key` 由它派生。 |
+| `service_models[].display_name` / `description` | string | 可选。 |
+| `service_models[].enabled` | bool | 可选；默认 `true`。 |
+| `service_models[].routing_strategy` | string | 必填；必须是已注册策略（见 `GET /admin/service-models/strategies`）。 |
+| `service_models[].routing_strategy_args` | string | 策略私有配置 JSON；校验与规范化同 `POST /admin/service-models`。 |
+| `service_models[].context_window` / `max_output_tokens` / `supports_image` / `effort_levels` | integer / integer / bool / array | 可选能力声明；仅供 `/v1/models` 展示，不参与网关强制。 |
+| `targets[].service_model` | string | 下游**名**；必填且必须能解析。 |
+| `targets[].provider` / `model_id` | string | 上游模型引用；必填且必须解析到库中/本次计划的 `provider_models` 行。 |
+| `targets[].scope` / `scope_id` | string / integer | 可选；默认 `global` / `0`。非 global 作用域必须给 `scope_id`。 |
+| `targets[].priority` | integer | 可选；默认 `0`。同一作用域档内越小越先尝试。 |
+| `targets[].enabled` | bool | 可选；默认 `true`。 |
 | `keys[].token` | string | **明文**，必填。导入时哈希，明文不落库、不回显。 |
 | `keys[].user` | string | 属主**名**，必填且必须可解析。 |
 | `keys[].group` | string | 分组名；空 = 不指定。 |
 | `keys[].name` / `max_tokens` | string / integer | 可选。 |
-| `keys[].bindings[]` | array | `{model, role, api_key?}`，其中 `model` 是**模型 model_id**。非空时必须恰好一个 `primary` 且无重复；可选 `api_key` 为绑定级（自备 Key）密钥，加密落库。 |
+| `keys[].service_models` | array | 该密钥可调用的下游**名**；空 = 该密钥不能调用任何模型。同一条目内重复会被拒绝。 |
+
+上游密钥**不**在模型行里：写进 `credentials[].secrets`，再由 `provider_models[].credential`
+按名引用。
 
 **响应**
 
 ```json
 {
   "dry_run": false,
-  "summary": {"created": 4, "skipped": 1, "errors": 1},
+  "summary": {"created": 7, "skipped": 1, "errors": 1},
   "details": [
     {"kind": "group", "ref": "team-a", "action": "created"},
-    {"kind": "key", "ref": "sk-abcd1234…wxyz", "action": "error", "message": "user not found: bob"}
+    {"kind": "provider_model", "ref": "zhipu/glm-5.1", "action": "created"},
+    {"kind": "target", "ref": "glm-5.1→zhipu/glm-5.1", "action": "created"},
+    {"kind": "key", "ref": "[REDACTED]…wxyz", "action": "error", "message": "user not found: bob"}
   ]
 }
 ```
 
-- `details[].kind` 取值 `group` / `user` / `model` / `key`。
+- `details[].kind` 取值 `group` / `user` / `credential` / `provider_model` / `service_model` /
+  `target` / `key`。
 - `details[].action` 取值 `created` / `skipped` / `error`；错误时给出 `message`。
-- `details[].ref` 只承载非敏感标识（名字、`provider/model_id`、token 展示前缀），绝不含 token 明文。
+- `details[].ref` 只承载非敏感标识——名字、`provider/model_id`、
+  `下游名→provider/model_id`（非 global 边追加 `@scope:scope_id` 后缀）、或 token 展示前缀，
+  绝不含 token 明文，也绝不含密钥值。
 
 单条失败会被记录且不中断其余条目；请求本身返回 `200`。导入的用户**不返回**访问 token
 （内部生成随机 token 并丢弃明文）；需要时用 `POST /admin/users/{id}/rotate` 换发。
@@ -1704,10 +1738,14 @@ curl -X POST http://127.0.0.1:8080/admin/import \
     "dry_run": true,
     "user_groups": [{"name": "team-a", "token_quota_rules": "[{\"mode\":\"day\",\"limit\":1000000}]"}],
     "users": [{"username": "bob", "role": "user", "group": "team-a"}],
-    "models": [{"provider": "zhipu", "model_id": "glm-5.1", "url": "https://open.bigmodel.cn/api/paas/v4",
-                "api_key": "<上游密钥>", "model_type": "openai-completions"}],
+    "credentials": [{"name": "zhipu", "secrets": [{"key": "Authorization", "value": "Bearer <上游密钥>"}]}],
+    "provider_models": [{"provider": "zhipu", "model_id": "glm-5.1", "url": "https://open.bigmodel.cn/api/paas/v4",
+                         "credential": "zhipu", "model_type": "openai-completions"}],
+    "service_models": [{"name": "glm-5.1", "routing_strategy": "decision",
+                        "routing_strategy_args": "{\"decision_model_id\": 1}"}],
+    "targets": [{"service_model": "glm-5.1", "provider": "zhipu", "model_id": "glm-5.1"}],
     "keys": [{"name": "bob-default", "user": "bob", "group": "team-a", "token": "sk-legacy-…",
-              "bindings": [{"model": "glm-5.1", "role": "primary"}]}]
+              "service_models": ["glm-5.1"]}]
   }'
 ```
 

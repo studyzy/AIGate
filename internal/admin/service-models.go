@@ -588,37 +588,42 @@ func handleDeleteServiceModelTarget(store *model.Store) http.HandlerFunc {
 
 // validateServiceModelFields 做结构性校验并调用策略的语义校验；失败时已写出 400。
 func validateServiceModelFields(w http.ResponseWriter, r *http.Request, m *model.ServiceModel) bool {
-	if strings.TrimSpace(m.Name) == "" {
-		httpx.WriteError(w, http.StatusBadRequest, "name is required")
+	if msg := applyServiceModelValidation(r.Context(), m); msg != "" {
+		httpx.WriteError(w, http.StatusBadRequest, msg)
 		return false
+	}
+	return true
+}
+
+// applyServiceModelValidation 校验下游模型字段并就地规范化策略配置（不写 HTTP 响应），
+// 返回英文错误文案，空串表示通过。管理面端点与导入（POST /admin/import）共用本函数，
+// 避免两条写路径的校验口径漂移。
+func applyServiceModelValidation(ctx context.Context, m *model.ServiceModel) string {
+	if strings.TrimSpace(m.Name) == "" {
+		return "name is required"
 	}
 	if m.RoutingStrategy == "" {
-		httpx.WriteError(w, http.StatusBadRequest, "routing_strategy is required")
-		return false
+		return "routing_strategy is required"
 	}
 	if m.ContextWindow < 0 {
-		httpx.WriteError(w, http.StatusBadRequest, "context_window must not be negative")
-		return false
+		return "context_window must not be negative"
 	}
 	if m.MaxOutputTokens < 0 {
-		httpx.WriteError(w, http.StatusBadRequest, "max_output_tokens must not be negative")
-		return false
+		return "max_output_tokens must not be negative"
 	}
 	if routerStrategies == nil {
 		// 未装配策略能力（仅测试环境可能）：只校验 JSON 合法。
 		if m.RoutingStrategyArgs != "" && !json.Valid([]byte(m.RoutingStrategyArgs)) {
-			httpx.WriteError(w, http.StatusBadRequest, "routing_strategy_args must be valid json")
-			return false
+			return "routing_strategy_args must be valid json"
 		}
-		return true
+		return ""
 	}
-	normalized, err := routerStrategies.ValidateConfig(r.Context(), m.RoutingStrategy, m.RoutingStrategyArgs)
+	normalized, err := routerStrategies.ValidateConfig(ctx, m.RoutingStrategy, m.RoutingStrategyArgs)
 	if err != nil {
-		httpx.WriteError(w, http.StatusBadRequest, err.Error())
-		return false
+		return err.Error()
 	}
 	m.RoutingStrategyArgs = string(normalized)
-	return true
+	return ""
 }
 
 // writeServiceModelError 把 model 层错误映射成 HTTP 响应。

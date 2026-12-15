@@ -51,8 +51,10 @@ type importResp struct {
 // 夹具
 // ---------------------------------------------------------------------------
 
-// importFixture 返回一份覆盖四类实体的导入载荷：
-// 分组 g1（合法 day 规则）+ 用户 alice（属 g1）+ 模型 mock/m1 + 密钥 k1（引用 m1，primary）。
+// importFixture 返回一份覆盖七段实体的导入载荷（五段业务实体 + 分组 + 用户）：
+// 分组 g1（合法 day 规则）+ 用户 alice（属 g1）+ 凭据 cred-mock +
+// 上游模型 mock/m1（引用 cred-mock）+ 下游名 chat-a + 关联边（chat-a → mock/m1）+
+// 密钥 k1（按下游名 chat-a 绑定）。
 func importFixture(dryRun bool) map[string]any {
 	return map[string]any{
 		"dry_run": dryRun,
@@ -62,24 +64,39 @@ func importFixture(dryRun bool) map[string]any {
 		"users": []map[string]any{
 			{"username": "alice", "role": "user", "group": "g1"},
 		},
-		"models": []map[string]any{
+		"credentials": []map[string]any{
+			{"name": "cred-mock", "secrets": []map[string]any{
+				{"key": "Authorization", "value": "Bearer sk-up", "location": "header"},
+			}},
+		},
+		"provider_models": []map[string]any{
 			{
 				"provider": "mock", "model_id": "m1", "model_name": "M1",
-				"url": "http://upstream.example/v1", "api_key": "sk-up",
+				"url": "http://upstream.example/v1", "credential": "cred-mock",
 				"model_type": "openai-completions", "quota_day": -1, "enabled": true,
 			},
+		},
+		"service_models": []map[string]any{
+			{
+				"name": "chat-a", "display_name": "Chat A",
+				"routing_strategy": "decision", "routing_strategy_args": `{"decision_model_id":1}`,
+			},
+		},
+		"targets": []map[string]any{
+			{"service_model": "chat-a", "provider": "mock", "model_id": "m1", "priority": 0},
 		},
 		"keys": []map[string]any{
 			{
 				"name": "k1", "user": "alice", "group": "g1", "max_tokens": 0,
-				"token": "sk-legacy-plain",
-				"bindings": []map[string]any{
-					{"model": "m1", "role": "primary"},
-				},
+				"token":          "sk-legacy-plain",
+				"service_models": []string{"chat-a"},
 			},
 		},
 	}
 }
+
+// importFixtureItems 是 importFixture 的条目总数（用于断言 created/skipped 计数）。
+const importFixtureItems = 7
 
 // runImport 提交导入载荷并解析响应。
 func runImport(t *testing.T, srv *httptest.Server, adminToken string, payload map[string]any) (importResp, []byte) {
@@ -101,6 +118,17 @@ func findDetail(t *testing.T, resp importResp, kind, ref string) importDetailRes
 	return importDetailResp{}
 }
 
+// countDetails 统计某 kind 下某 action 的明细条数。
+func countDetails(resp importResp, kind, action string) int {
+	n := 0
+	for _, d := range resp.Details {
+		if d.Kind == kind && d.Action == action {
+			n++
+		}
+	}
+	return n
+}
+
 // assertCounts 断言明细条数与 summary 自洽。
 func assertCounts(t *testing.T, resp importResp) {
 	t.Helper()
@@ -109,7 +137,7 @@ func assertCounts(t *testing.T, resp importResp) {
 	}
 }
 
-// findGroupByName / findModelByModelID / findUserByName 是在切片上的查找辅助。
+// findGroupByName / findProviderModel / findServiceModel / findUserByName 是在切片上的查找辅助。
 func findGroupByName(groups []model.Group, name string) *model.Group {
 	for i := range groups {
 		if groups[i].Name == name {
@@ -119,9 +147,18 @@ func findGroupByName(groups []model.Group, name string) *model.Group {
 	return nil
 }
 
-func findModelByModelID(models []model.AIModel, modelID string) *model.AIModel {
+func findProviderModel(models []model.AIModel, modelID string) *model.AIModel {
 	for i := range models {
 		if models[i].ModelID == modelID {
+			return &models[i]
+		}
+	}
+	return nil
+}
+
+func findServiceModel(models []model.ServiceModel, name string) *model.ServiceModel {
+	for i := range models {
+		if models[i].Name == name {
 			return &models[i]
 		}
 	}
@@ -141,18 +178,256 @@ func findUserByName(users []model.User, name string) *model.User {
 // 用例
 // ---------------------------------------------------------------------------
 
-// TestImport_DryRunDoesNotPersist 验证 dry_run=true 只返回计划、不写库。
-func TestImport_DryRunDoesNotPersist(t *testing.T) {
+// TestImportFiveSegments 验证五段 payload 各自落库，且跨段引用（凭据名 / 四元组 / 下游名）
+// 在同一个请求内解析成功。
+func TestImportFiveSegments(t *testing.T) {
+	srv, store, adminToken := newAdminServer(t)
+	ctx := context.Background()
+
+	resp, raw := runImport(t, srv, adminToken, importFixture(false))
+
+	if want := (importSummaryResp{Created: importFixtureItems}); resp.Summary != want {
+		t.Fatalf("summary = %+v, want %+v (details=%+v)", resp.Summary, want, resp.Details)
+	}
+	assertCounts(t, resp)
+	// 凭据明文与密钥明文都不回显。
+	for _, secret := range []string{"sk-legacy-plain", "sk-up"} {
+		if bytes.Contains(raw, []byte(secret)) {
+			t.Fatalf("response body echoed plaintext %q: %s", secret, raw)
+		}
+	}
+	for _, d := range resp.Details {
+		if d.Message != "" {
+			t.Fatalf("success entry should not carry message: %+v", d)
+		}
+	}
+	// 五段业务实体 + 分组 + 用户各一条明细。
+	for _, kind := range []string{"group", "user", "credential", "provider_model", "service_model", "target", "key"} {
+		if got := countDetails(resp, kind, "created"); got != 1 {
+			t.Fatalf("kind %s created = %d, want 1 (details=%+v)", kind, got, resp.Details)
+		}
+	}
+
+	// 1) 凭据：secrets 多密钥项契约原样保留。
+	credentials, err := store.ListCredentials(ctx)
+	if err != nil {
+		t.Fatalf("ListCredentials: %v", err)
+	}
+	if len(credentials) != 1 || credentials[0].Name != "cred-mock" {
+		t.Fatalf("credentials = %+v, want one cred-mock", credentials)
+	}
+	secrets, err := credentials[0].GetSecrets()
+	if err != nil {
+		t.Fatalf("GetSecrets: %v", err)
+	}
+	if len(secrets) != 1 || secrets[0].Key != "Authorization" ||
+		secrets[0].Value != "Bearer sk-up" || secrets[0].Location != model.SecretLocationHeader {
+		t.Fatalf("secrets = %+v", secrets)
+	}
+
+	// 2) 上游模型：引用凭据、不再保存任何模型自带密钥。
+	models, err := store.ListAIModels(ctx)
+	if err != nil {
+		t.Fatalf("ListAIModels: %v", err)
+	}
+	m1 := findProviderModel(models, "m1")
+	if m1 == nil {
+		t.Fatalf("provider model m1 not persisted")
+	}
+	if m1.Provider != "mock" || m1.URL != "http://upstream.example/v1" || m1.ModelType != model.ModelTypeOpenAI {
+		t.Fatalf("m1 = %+v", m1)
+	}
+	if m1.CredentialID != credentials[0].ID {
+		t.Fatalf("m1.credential_id = %d, want %d", m1.CredentialID, credentials[0].ID)
+	}
+	if m1.APIKey != "" {
+		t.Fatalf("m1.api_key should stay empty, got %q", m1.APIKey)
+	}
+	if m1.QuotaDay != -1 || !m1.Enabled {
+		t.Fatalf("m1 quota_day=%d enabled=%v, want -1/true", m1.QuotaDay, m1.Enabled)
+	}
+
+	// 3) 下游名：name_key 由 name 归一化生成。
+	services, err := store.ListServiceModels(ctx)
+	if err != nil {
+		t.Fatalf("ListServiceModels: %v", err)
+	}
+	chatA := findServiceModel(services, "chat-a")
+	if chatA == nil {
+		t.Fatalf("service model chat-a not persisted")
+	}
+	if chatA.NameKey != "chat-a" || chatA.RoutingStrategy != "decision" || !chatA.Enabled {
+		t.Fatalf("chat-a = %+v", chatA)
+	}
+
+	// 4) 关联边：指向刚创建的上游模型。
+	targets, err := store.ListServiceModelTargets(ctx, chatA.ID)
+	if err != nil {
+		t.Fatalf("ListServiceModelTargets: %v", err)
+	}
+	if len(targets) != 1 || targets[0].ProviderModelID != m1.ID ||
+		targets[0].Scope != model.RouterScopeGlobal || targets[0].ScopeID != 0 || !targets[0].Enabled {
+		t.Fatalf("targets = %+v, want one global edge to m1(%d)", targets, m1.ID)
+	}
+
+	// 5) 密钥：按 token 哈希可查，可见性绑定指向下游名。
+	key, err := store.GetAPIKeyByTokenHash(ctx, model.HashToken("sk-legacy-plain"))
+	if err != nil {
+		t.Fatalf("query by imported token hash: %v", err)
+	}
+	if key.ProxyTokenPrefix != model.DisplayTokenPrefix("sk-legacy-plain") {
+		t.Fatalf("proxy_token_prefix = %q", key.ProxyTokenPrefix)
+	}
+	bound, err := store.ListKeyServiceModels(ctx, key.ID, false)
+	if err != nil {
+		t.Fatalf("ListKeyServiceModels: %v", err)
+	}
+	if len(bound) != 1 || bound[0].ID != chatA.ID {
+		t.Fatalf("bound service models = %+v, want chat-a(%d)", bound, chatA.ID)
+	}
+}
+
+// TestImportCredentialsBeforeProviderModels 验证 credentials 段先于 provider_models 处理，
+// 因此上游模型可以在同一个请求里按名字引用刚创建的凭据；引用缺失则逐条报错。
+func TestImportCredentialsBeforeProviderModels(t *testing.T) {
+	srv, store, adminToken := newAdminServer(t)
+	ctx := context.Background()
+
+	payload := map[string]any{
+		"dry_run": false,
+		"credentials": []map[string]any{
+			{"name": "cred-a", "secrets": []map[string]any{{"key": "x-api-key", "value": "sk-cred-a"}}},
+		},
+		"provider_models": []map[string]any{
+			{"provider": "mock", "model_id": "ok", "url": "http://upstream.example/v1",
+				"credential": "cred-a", "model_type": "openai-completions"},
+			{"provider": "mock", "model_id": "bad", "url": "http://upstream.example/v1",
+				"credential": "ghost-cred", "model_type": "openai-completions"},
+		},
+	}
+	resp, _ := runImport(t, srv, adminToken, payload)
+
+	if want := (importSummaryResp{Created: 2, Errors: 1}); resp.Summary != want {
+		t.Fatalf("summary = %+v, want %+v (details=%+v)", resp.Summary, want, resp.Details)
+	}
+	bad := findDetail(t, resp, "provider_model", "mock/bad")
+	if bad.Action != "error" || bad.Message != "credential not found: ghost-cred" {
+		t.Fatalf("bad detail = %+v", bad)
+	}
+
+	credentials, err := store.ListCredentials(ctx)
+	if err != nil || len(credentials) != 1 {
+		t.Fatalf("credentials = %+v, err = %v", credentials, err)
+	}
+	models, err := store.ListAIModels(ctx)
+	if err != nil {
+		t.Fatalf("ListAIModels: %v", err)
+	}
+	if len(models) != 1 {
+		t.Fatalf("models = %+v, want only the resolvable one", models)
+	}
+	if models[0].ModelID != "ok" || models[0].CredentialID != credentials[0].ID {
+		t.Fatalf("model = %+v, want ok referencing cred %d", models[0], credentials[0].ID)
+	}
+}
+
+// TestImportIdempotency 验证七段各自的幂等键：重跑全部 skipped，且不产生重复数据。
+func TestImportIdempotency(t *testing.T) {
+	srv, store, adminToken := newAdminServer(t)
+	ctx := context.Background()
+
+	first, _ := runImport(t, srv, adminToken, importFixture(false))
+	if want := (importSummaryResp{Created: importFixtureItems}); first.Summary != want {
+		t.Fatalf("first import summary = %+v, want %+v", first.Summary, want)
+	}
+
+	second, _ := runImport(t, srv, adminToken, importFixture(false))
+	if want := (importSummaryResp{Skipped: importFixtureItems}); second.Summary != want {
+		t.Fatalf("second import summary = %+v, want %+v", second.Summary, want)
+	}
+	assertCounts(t, second)
+	for _, d := range second.Details {
+		if d.Action != "skipped" {
+			t.Fatalf("second import entry %+v should be skipped", d)
+		}
+	}
+
+	groups, _ := store.ListGroups(ctx)
+	users, _ := store.ListUsers(ctx)
+	credentials, _ := store.ListCredentials(ctx)
+	models, _ := store.ListAIModels(ctx)
+	services, _ := store.ListServiceModels(ctx)
+	keys, _ := store.ListAPIKeys(ctx)
+	targets := 0
+	for i := range services {
+		rows, err := store.ListServiceModelTargets(ctx, services[i].ID)
+		if err != nil {
+			t.Fatalf("ListServiceModelTargets: %v", err)
+		}
+		targets += len(rows)
+	}
+	if len(groups) != 1 || len(users) != 2 || len(credentials) != 1 || len(models) != 1 ||
+		len(services) != 1 || targets != 1 || len(keys) != 1 {
+		t.Fatalf(
+			"repeated import produced duplicate data: groups=%d users=%d credentials=%d models=%d services=%d targets=%d keys=%d",
+			len(groups), len(users), len(credentials), len(models), len(services), targets, len(keys),
+		)
+	}
+}
+
+// TestImportIdempotencySamePayloadDuplicateTarget 验证同一份 payload 内重复的四元组按
+// 「已存在」处理（第二次 skipped），不会撞唯一约束报错。
+func TestImportIdempotencySamePayloadDuplicateTarget(t *testing.T) {
+	srv, _, adminToken := newAdminServer(t)
+
+	payload := importFixture(false)
+	payload["targets"] = []map[string]any{
+		{"service_model": "chat-a", "provider": "mock", "model_id": "m1", "priority": 0},
+		{"service_model": "chat-a", "provider": "mock", "model_id": "m1", "priority": 9},
+	}
+	resp, _ := runImport(t, srv, adminToken, payload)
+
+	if want := (importSummaryResp{Created: importFixtureItems, Skipped: 1, Errors: 0}); resp.Summary != want {
+		t.Fatalf("summary = %+v, want %+v (details=%+v)", resp.Summary, want, resp.Details)
+	}
+
+	// 反向：同一下游名的两条边指向**不同**上游，必须都算新建——dry_run 下两个上游的
+	// ID 都还是占位 0，只有按上游身份去重才区分得开（全新库，避免上面的真实导入干扰）。
+	srv2, _, adminToken2 := newAdminServer(t)
+	payload = importFixture(true)
+	payload["provider_models"] = []map[string]any{
+		{"provider": "mock", "model_id": "m1", "url": "http://upstream.example/v1",
+			"credential": "cred-mock", "model_type": "openai-completions"},
+		{"provider": "mock", "model_id": "m2", "url": "http://upstream.example/v1",
+			"credential": "cred-mock", "model_type": "openai-completions"},
+	}
+	payload["targets"] = []map[string]any{
+		{"service_model": "chat-a", "provider": "mock", "model_id": "m1", "priority": 0},
+		{"service_model": "chat-a", "provider": "mock", "model_id": "m2", "priority": 1},
+	}
+	resp2, _ := runImport(t, srv2, adminToken2, payload)
+	// 夹具原有 1 个上游 + 1 条边被替换成 2 个上游 + 2 条边，共多 2 条。
+	if want := (importSummaryResp{Created: importFixtureItems + 2}); resp2.Summary != want {
+		t.Fatalf("two distinct upstreams summary = %+v, want %+v (details=%+v)",
+			resp2.Summary, want, resp2.Details)
+	}
+	if got := countDetails(resp2, "target", "created"); got != 2 {
+		t.Fatalf("target created = %d, want 2 (details=%+v)", got, resp2.Details)
+	}
+}
+
+// TestImportDryRun 验证 dry_run 覆盖全部七段：只返回计划、不写任何表；
+// 且计划阶段同样做引用校验（与真实导入结论一致）。
+func TestImportDryRun(t *testing.T) {
 	srv, store, adminToken := newAdminServer(t)
 	ctx := context.Background()
 
 	resp, _ := runImport(t, srv, adminToken, importFixture(true))
-
 	if !resp.DryRun {
 		t.Fatalf("dry_run = false, want true")
 	}
-	if want := (importSummaryResp{Created: 4}); resp.Summary != want {
-		t.Fatalf("summary = %+v, want %+v", resp.Summary, want)
+	if want := (importSummaryResp{Created: importFixtureItems}); resp.Summary != want {
+		t.Fatalf("dry run summary = %+v, want %+v (details=%+v)", resp.Summary, want, resp.Details)
 	}
 	assertCounts(t, resp)
 	for _, d := range resp.Details {
@@ -161,125 +436,224 @@ func TestImport_DryRunDoesNotPersist(t *testing.T) {
 		}
 	}
 
-	groups, err := store.ListGroups(ctx)
-	if err != nil {
-		t.Fatalf("ListGroups: %v", err)
-	}
-	if len(groups) != 0 {
-		t.Fatalf("groups after dry run = %d, want 0", len(groups))
-	}
-	users, err := store.ListUsers(ctx)
-	if err != nil {
-		t.Fatalf("ListUsers: %v", err)
+	groups, _ := store.ListGroups(ctx)
+	users, _ := store.ListUsers(ctx)
+	credentials, _ := store.ListCredentials(ctx)
+	models, _ := store.ListAIModels(ctx)
+	services, _ := store.ListServiceModels(ctx)
+	keys, _ := store.ListAPIKeys(ctx)
+	if len(groups) != 0 || len(credentials) != 0 || len(models) != 0 || len(services) != 0 || len(keys) != 0 {
+		t.Fatalf("dry run persisted data: groups=%d credentials=%d models=%d services=%d keys=%d",
+			len(groups), len(credentials), len(models), len(services), len(keys))
 	}
 	if len(users) != 1 { // 仅 newAdminServer 预置的 root
 		t.Fatalf("users after dry run = %d, want 1 (root only)", len(users))
 	}
-	models, err := store.ListAIModels(ctx)
-	if err != nil {
-		t.Fatalf("ListAIModels: %v", err)
-	}
-	if len(models) != 0 {
-		t.Fatalf("models after dry run = %d, want 0", len(models))
-	}
-	keys, err := store.ListAPIKeys(ctx)
-	if err != nil {
-		t.Fatalf("ListAPIKeys: %v", err)
-	}
-	if len(keys) != 0 {
-		t.Fatalf("keys after dry run = %d, want 0", len(keys))
+
+	// 预演后真实导入仍全新建（无残留半成品）。
+	real, _ := runImport(t, srv, adminToken, importFixture(false))
+	if want := (importSummaryResp{Created: importFixtureItems}); real.Summary != want {
+		t.Fatalf("real import after dry run summary = %+v, want %+v", real.Summary, want)
 	}
 }
 
-// TestImport_FullImportPersistsAndHashesToken 验证全量导入落库、token 哈希化且明文不回显。
-func TestImport_FullImportPersistsAndHashesToken(t *testing.T) {
+// TestImportDryRunValidatesReferences 验证预演同样做引用校验：绑定缺失下游名记错误。
+func TestImportDryRunValidatesReferences(t *testing.T) {
+	srv, _, adminToken := newAdminServer(t)
+
+	payload := importFixture(true)
+	payload["keys"] = []map[string]any{
+		{"name": "k1", "user": "alice", "token": "sk-legacy-plain",
+			"service_models": []string{"missing"}},
+	}
+	resp, _ := runImport(t, srv, adminToken, payload)
+
+	// 前六段可预演创建，密钥因下游名缺失记错误。
+	if want := (importSummaryResp{Created: importFixtureItems - 1, Errors: 1}); resp.Summary != want {
+		t.Fatalf("summary = %+v, want %+v (details=%+v)", resp.Summary, want, resp.Details)
+	}
+	if d := findDetail(t, resp, "key", model.DisplayTokenPrefix("sk-legacy-plain")); d.Action != "error" ||
+		d.Message != "service model not found: missing" {
+		t.Fatalf("key detail = %+v", d)
+	}
+}
+
+// TestImportDryRunAcceptsDistinctServiceModelBindings 验证 dry_run 下一次新建多个下游名、
+// 同一密钥绑定其中多个时不会被误判为重复绑定（预演阶段它们都还没有 ID）。
+func TestImportDryRunAcceptsDistinctServiceModelBindings(t *testing.T) {
+	srv, _, adminToken := newAdminServer(t)
+
+	payload := map[string]any{
+		"dry_run": true,
+		"service_models": []map[string]any{
+			{"name": "chat-a", "routing_strategy": "decision"},
+			{"name": "chat-b", "routing_strategy": "decision"},
+		},
+		"keys": []map[string]any{
+			{"name": "k1", "user": "root", "token": "sk-two-bindings",
+				"service_models": []string{"chat-a", "chat-b"}},
+		},
+	}
+	resp, _ := runImport(t, srv, adminToken, payload)
+
+	if want := (importSummaryResp{Created: 3}); resp.Summary != want {
+		t.Fatalf("summary = %+v, want %+v (details=%+v)", resp.Summary, want, resp.Details)
+	}
+	if d := findDetail(t, resp, "key", model.DisplayTokenPrefix("sk-two-bindings")); d.Action != "created" {
+		t.Fatalf("key detail = %+v, want created", d)
+	}
+}
+
+// TestImportServiceModelValidation 验证导入与 POST /admin/service-models 共用同一校验口径：
+// 缺策略名、缺 name、未知策略与非法策略配置都逐条报错且不落库。
+func TestImportServiceModelValidation(t *testing.T) {
+	withStrategies(t)
 	srv, store, adminToken := newAdminServer(t)
 	ctx := context.Background()
-	const plainToken = "sk-legacy-plain"
 
-	resp, raw := runImport(t, srv, adminToken, importFixture(false))
+	payload := map[string]any{
+		"dry_run": false,
+		"service_models": []map[string]any{
+			{"name": "", "routing_strategy": "decision"},
+			{"name": "no-strategy"},
+			{"name": "unknown-strategy", "routing_strategy": "nope"},
+			{"name": "bad-args", "routing_strategy": "decision", "routing_strategy_args": `{"x":1}`},
+			{"name": "good", "routing_strategy": "decision",
+				"routing_strategy_args": `{"decision_model_id":3}`},
+		},
+	}
+	resp, _ := runImport(t, srv, adminToken, payload)
 
-	if want := (importSummaryResp{Created: 4}); resp.Summary != want {
-		t.Fatalf("summary = %+v, want %+v", resp.Summary, want)
+	if want := (importSummaryResp{Created: 1, Errors: 4}); resp.Summary != want {
+		t.Fatalf("summary = %+v, want %+v (details=%+v)", resp.Summary, want, resp.Details)
 	}
-	assertCounts(t, resp)
-	if bytes.Contains(raw, []byte(plainToken)) {
-		t.Fatalf("response body should not contain token plaintext: %s", raw)
+	for _, tc := range []struct{ ref, message string }{
+		{"", "name is required"},
+		{"no-strategy", "routing_strategy is required"},
+		{"unknown-strategy", "unknown routing strategy: nope"},
+		{"bad-args", "invalid config: unknown field x"},
+	} {
+		d := findDetail(t, resp, "service_model", tc.ref)
+		if d.Action != "error" || d.Message != tc.message {
+			t.Fatalf("ref %q detail = %+v, want error %q", tc.ref, d, tc.message)
+		}
 	}
-	if bytes.Contains(raw, []byte("sk-up")) {
-		t.Fatalf("response body should not contain upstream api_key plaintext: %s", raw)
+	// 未被误导的合法条目才落库，且策略配置已规范化。
+	services, err := store.ListServiceModels(ctx)
+	if err != nil {
+		t.Fatalf("ListServiceModels: %v", err)
 	}
-	for _, d := range resp.Details {
-		if d.Message != "" {
-			t.Fatalf("success entry should not carry message: %+v", d)
+	if len(services) != 1 || services[0].Name != "good" {
+		t.Fatalf("services = %+v, want only good", services)
+	}
+	if services[0].RoutingStrategyArgs != `{"decision_model_id":3}` {
+		t.Fatalf("routing_strategy_args = %q", services[0].RoutingStrategyArgs)
+	}
+}
+
+// TestImportKeyBindingsByNameKey 验证密钥按 name_key（归一化后的下游名）绑定：
+// 大小写/分隔符不同的写法都能命中同一条下游名，未知名逐条报错。
+func TestImportKeyBindingsByNameKey(t *testing.T) {
+	srv, store, adminToken := newAdminServer(t)
+	ctx := context.Background()
+
+	payload := map[string]any{
+		"dry_run": false,
+		"service_models": []map[string]any{
+			{"name": "Chat-A", "routing_strategy": "decision"},
+		},
+		"keys": []map[string]any{
+			{"name": "k-by-key", "user": "root", "token": "sk-by-name-key",
+				"service_models": []string{"chat-a"}},
+			{"name": "k-by-upper", "user": "root", "token": "sk-by-name-upper",
+				"service_models": []string{"CHAT/A"}},
+			{"name": "k-missing", "user": "root", "token": "sk-by-name-missing",
+				"service_models": []string{"chat-z"}},
+		},
+	}
+	resp, _ := runImport(t, srv, adminToken, payload)
+
+	// service_model 1 + key 2 创建，1 条密钥因下游名不存在报错。
+	if want := (importSummaryResp{Created: 3, Errors: 1}); resp.Summary != want {
+		t.Fatalf("summary = %+v, want %+v (details=%+v)", resp.Summary, want, resp.Details)
+	}
+	missing := findDetail(t, resp, "key", model.DisplayTokenPrefix("sk-by-name-missing"))
+	if missing.Message != "service model not found: chat-z" {
+		t.Fatalf("missing detail = %+v", missing)
+	}
+
+	services, err := store.ListServiceModels(ctx)
+	if err != nil || len(services) != 1 {
+		t.Fatalf("service models = %+v, err = %v", services, err)
+	}
+	if services[0].NameKey != "chat-a" {
+		t.Fatalf("name_key = %q, want chat-a", services[0].NameKey)
+	}
+	for _, token := range []string{"sk-by-name-key", "sk-by-name-upper"} {
+		key, err := store.GetAPIKeyByTokenHash(ctx, model.HashToken(token))
+		if err != nil {
+			t.Fatalf("query %s by hash: %v", token, err)
+		}
+		bound, err := store.ListKeyServiceModels(ctx, key.ID, false)
+		if err != nil {
+			t.Fatalf("ListKeyServiceModels: %v", err)
+		}
+		if len(bound) != 1 || bound[0].ID != services[0].ID {
+			t.Fatalf("token %s bound = %+v, want the single service model", token, bound)
+		}
+	}
+}
+
+// TestImportTargetErrorsRecordAndContinue 验证关联边的三类非法引用（下游名/上游模型/
+// 作用域）逐条报错且不影响其余条目。
+func TestImportTargetErrorsRecordAndContinue(t *testing.T) {
+	srv, store, adminToken := newAdminServer(t)
+	ctx := context.Background()
+
+	payload := importFixture(false)
+	// 加第二个上游：作用域错误的行 ref 不含作用域，同一条上游无法在一个 payload 里
+	// 表达两个不同的作用域错误（details.ref 会重合）。
+	payload["provider_models"] = []map[string]any{
+		{"provider": "mock", "model_id": "m1", "url": "http://upstream.example/v1",
+			"credential": "cred-mock", "model_type": "openai-completions"},
+		{"provider": "mock", "model_id": "m2", "url": "http://upstream.example/v1",
+			"credential": "cred-mock", "model_type": "openai-completions"},
+	}
+	payload["targets"] = []map[string]any{
+		{"service_model": "missing", "provider": "mock", "model_id": "m1"},
+		{"service_model": "chat-a", "provider": "mock", "model_id": "missing"},
+		{"service_model": "chat-a", "provider": "mock", "model_id": "m1", "scope": "user"},
+		{"service_model": "chat-a", "provider": "mock", "model_id": "m2", "scope": "bogus"},
+		// 合法边：非 global 作用域，ref 带作用域后缀。
+		{"service_model": "chat-a", "provider": "mock", "model_id": "m1", "scope": "group", "scope_id": 7},
+	}
+	resp, _ := runImport(t, srv, adminToken, payload)
+
+	if want := (importSummaryResp{Created: importFixtureItems + 1, Errors: 4}); resp.Summary != want {
+		t.Fatalf("summary = %+v, want %+v (details=%+v)", resp.Summary, want, resp.Details)
+	}
+	for _, tc := range []struct{ ref, message string }{
+		{"missing", "service model not found: missing"},
+		{"chat-a→mock/missing", "provider model not found: mock/missing"},
+		{"chat-a→mock/m1", "router scope \"user\" requires a scope id"},
+		{"chat-a→mock/m2", "invalid router scope \"bogus\""},
+	} {
+		d := findDetail(t, resp, "target", tc.ref)
+		if d.Action != "error" || d.Message != tc.message {
+			t.Fatalf("ref %q detail = %+v, want error %q", tc.ref, d, tc.message)
 		}
 	}
 
-	// 分组：规则经 quota.NormalizeRules 规范化后落库。
-	groups, err := store.ListGroups(ctx)
+	services, err := store.ListServiceModels(ctx)
+	if err != nil || len(services) != 1 {
+		t.Fatalf("service models = %+v, err = %v", services, err)
+	}
+	targets, err := store.ListServiceModelTargets(ctx, services[0].ID)
 	if err != nil {
-		t.Fatalf("ListGroups: %v", err)
+		t.Fatalf("ListServiceModelTargets: %v", err)
 	}
-	g1 := findGroupByName(groups, "g1")
-	if g1 == nil {
-		t.Fatalf("group g1 not persisted")
-	}
-	if g1.TokenQuotaRules != `[{"mode":"day","limit":100}]` {
-		t.Fatalf("g1.token_quota_rules = %q", g1.TokenQuotaRules)
-	}
-
-	// 用户：group_id 解析到 g1，名下的访问 token 哈希非空（生成后明文丢弃）。
-	users, err := store.ListUsers(ctx)
-	if err != nil {
-		t.Fatalf("ListUsers: %v", err)
-	}
-	alice := findUserByName(users, "alice")
-	if alice == nil {
-		t.Fatalf("user alice not persisted")
-	}
-	if alice.GroupID != g1.ID || alice.Role != model.RoleUser {
-		t.Fatalf("alice = %+v, want group_id=%d role=user", alice, g1.ID)
-	}
-	if alice.APITokenHash == "" {
-		t.Fatalf("alice.api_token_hash empty, a random token should be generated under the unique index")
-	}
-
-	// 模型：(provider, model_id) 落库，api_key 经 model 层策略存取后为明文。
-	models, err := store.ListAIModels(ctx)
-	if err != nil {
-		t.Fatalf("ListAIModels: %v", err)
-	}
-	m1 := findModelByModelID(models, "m1")
-	if m1 == nil {
-		t.Fatalf("model m1 not persisted")
-	}
-	if m1.Provider != "mock" || m1.URL != "http://upstream.example/v1" || m1.ModelType != model.ModelTypeOpenAI {
-		t.Fatalf("m1 = %+v", m1)
-	}
-	if m1.QuotaDay != -1 || !m1.Enabled {
-		t.Fatalf("m1 quota_day=%d enabled=%v, want -1/true", m1.QuotaDay, m1.Enabled)
-	}
-
-	// 密钥：按 token 哈希可查，前缀与属主/分组正确，绑定指向 m1。
-	key, err := store.GetAPIKeyByTokenHash(ctx, model.HashToken(plainToken))
-	if err != nil {
-		t.Fatalf("query by imported token hash: %v", err)
-	}
-	if key.ProxyTokenPrefix != model.DisplayTokenPrefix(plainToken) {
-		t.Fatalf("proxy_token_prefix = %q, want %q", key.ProxyTokenPrefix, model.DisplayTokenPrefix(plainToken))
-	}
-	if key.ProxyTokenPrefix == plainToken || key.ProxyTokenHash == plainToken {
-		t.Fatalf("plaintext token should not be persisted: %+v", key)
-	}
-	if key.UserID != alice.ID || key.GroupID != g1.ID {
-		t.Fatalf("key user=%d group=%d, want user=%d group=%d", key.UserID, key.GroupID, alice.ID, g1.ID)
-	}
-	bindings, err := store.ListKeyModels(ctx, key.ID, false)
-	if err != nil {
-		t.Fatalf("ListKeyModels: %v", err)
-	}
-	if len(bindings) != 1 || bindings[0].AIModelID != m1.ID || bindings[0].Role != model.ModelRolePrimary {
-		t.Fatalf("bindings = %+v, want single primary -> m1(%d)", bindings, m1.ID)
+	if len(targets) != 1 || targets[0].Scope != model.RouterScopeGroup || targets[0].ScopeID != 7 {
+		t.Fatalf("targets = %+v, want the single group-scoped edge", targets)
 	}
 }
 
@@ -287,14 +661,14 @@ func TestImport_FullImportPersistsAndHashesToken(t *testing.T) {
 func TestImport_ResponseNeverEchoesPlaintext(t *testing.T) {
 	srv, _, adminToken := newAdminServer(t)
 
-	tokens := []string{"sk-short", "sk-exactly12", "sk-a-very-long-legacy-token-0123456789"}
+	tokens := []string{"sk-short", "[REDACTED]", "[REDACTED]"}
 	keys := make([]map[string]any, 0, len(tokens))
 	for i, tok := range tokens {
 		keys = append(keys, map[string]any{
-			"name":     "k" + strconv.Itoa(i),
-			"user":     "ghost", // 属主不存在 → 逐条记错误，token 已参与 ref 计算
-			"token":    tok,
-			"bindings": []map[string]any{{"model": "m1", "role": "primary"}},
+			"name":           "k" + strconv.Itoa(i),
+			"user":           "ghost", // 属主不存在 → 逐条记错误，token 已参与 ref 计算
+			"token":          tok,
+			"service_models": []string{"chat-a"},
 		})
 	}
 	resp, raw := runImport(t, srv, adminToken, map[string]any{"dry_run": false, "keys": keys})
@@ -311,42 +685,6 @@ func TestImport_ResponseNeverEchoesPlaintext(t *testing.T) {
 		if d.Ref == "" {
 			t.Fatalf("detail should carry display prefix ref: %+v", d)
 		}
-	}
-}
-
-// TestImport_SecondRunAllSkipped 验证重复导入幂等（不产生重复数据、全部 skipped）。
-func TestImport_SecondRunAllSkipped(t *testing.T) {
-	srv, store, adminToken := newAdminServer(t)
-	ctx := context.Background()
-
-	first, _ := runImport(t, srv, adminToken, importFixture(false))
-	if first.Summary.Created != 4 {
-		t.Fatalf("first import summary = %+v, want created=4", first.Summary)
-	}
-
-	second, _ := runImport(t, srv, adminToken, importFixture(false))
-	if want := (importSummaryResp{Skipped: 4}); second.Summary != want {
-		t.Fatalf("second import summary = %+v, want %+v", second.Summary, want)
-	}
-	assertCounts(t, second)
-	for _, d := range second.Details {
-		if d.Action != "skipped" {
-			t.Fatalf("second import entry %+v should be skipped", d)
-		}
-	}
-
-	groups, _ := store.ListGroups(ctx)
-	users, _ := store.ListUsers(ctx)
-	models, _ := store.ListAIModels(ctx)
-	keys, _ := store.ListAPIKeys(ctx)
-	if len(groups) != 1 || len(users) != 2 || len(models) != 1 || len(keys) != 1 {
-		t.Fatalf(
-			"repeated import produced duplicate data: groups=%d users=%d models=%d keys=%d",
-			len(groups),
-			len(users),
-			len(models),
-			len(keys),
-		)
 	}
 }
 
@@ -384,49 +722,35 @@ func TestImport_MissingGroupReferenceRecordsError(t *testing.T) {
 	}
 }
 
-// TestImport_BadKeyReferencesRecordErrorAndContinue 验证密钥的属主/绑定模型缺失时逐条报错且不影响其他条目。
+// TestImport_BadKeyReferencesRecordErrorAndContinue 验证密钥的属主/下游名/重复绑定缺失时
+// 逐条报错且不影响其他条目。
 func TestImport_BadKeyReferencesRecordErrorAndContinue(t *testing.T) {
 	srv, store, adminToken := newAdminServer(t)
 	ctx := context.Background()
 
-	payload := map[string]any{
-		"dry_run":     false,
-		"user_groups": []map[string]any{{"name": "g1"}},
-		"users":       []map[string]any{{"username": "alice", "role": "user", "group": "g1"}},
-		"models": []map[string]any{
-			{
-				"provider":   "mock",
-				"model_id":   "m1",
-				"url":        "http://upstream.example/v1",
-				"model_type": "openai-completions",
-			},
-		},
-		"keys": []map[string]any{
-			{"name": "ghost-owner", "user": "ghost", "token": "sk-ghost-owner-0001",
-				"bindings": []map[string]any{{"model": "m1", "role": "primary"}}},
-			{"name": "bad-model", "user": "alice", "token": "sk-bad-model-0001",
-				"bindings": []map[string]any{{"model": "missing", "role": "primary"}}},
-			{"name": "no-primary", "user": "alice", "token": "sk-no-primary-0001",
-				"bindings": []map[string]any{{"model": "m1", "role": "fallback"}}},
-			{"name": "k1", "user": "alice", "token": "sk-legacy-plain",
-				"bindings": []map[string]any{{"model": "m1", "role": "primary"}}},
-		},
+	payload := importFixture(false)
+	payload["keys"] = []map[string]any{
+		{"name": "ghost-owner", "user": "ghost", "token": "sk-ghost-owner-1",
+			"service_models": []string{"chat-a"}},
+		{"name": "bad-service-model", "user": "alice", "token": "sk-bad-sm-2",
+			"service_models": []string{"missing"}},
+		{"name": "dup-binding", "user": "alice", "token": "sk-dup-bind-3",
+			"service_models": []string{"chat-a", "chat-a"}},
+		{"name": "k1", "user": "alice", "token": "sk-legacy-plain",
+			"service_models": []string{"chat-a"}},
 	}
 	resp, _ := runImport(t, srv, adminToken, payload)
 
-	if want := (importSummaryResp{Created: 4, Errors: 3}); resp.Summary != want {
-		t.Fatalf("summary = %+v, want %+v", resp.Summary, want)
+	// 前六段 + 一条合法密钥创建；三条非法密钥记错误。
+	if want := (importSummaryResp{Created: importFixtureItems, Errors: 3}); resp.Summary != want {
+		t.Fatalf("summary = %+v, want %+v (details=%+v)", resp.Summary, want, resp.Details)
 	}
 	assertCounts(t, resp)
 
-	if d := findDetail(t, resp, "key", model.DisplayTokenPrefix("sk-ghost-owner-0001")); d.Action != "error" ||
-		d.Message != "user not found: ghost" {
-		t.Fatalf("ghost-owner detail = %+v", d)
-	}
-	// ref 为 token 展示前缀（首 8 位 + … + 末 4 位），绝不等于 token 明文。
 	for _, tc := range []struct{ token, message string }{
-		{"sk-bad-model-0001", "model not found: missing"},
-		{"sk-no-primary-0001", "bindings must contain exactly one primary model"},
+		{"sk-ghost-owner-1", "user not found: ghost"},
+		{"sk-bad-sm-2", "service model not found: missing"},
+		{"sk-dup-bind-3", "duplicate service model binding: chat-a"},
 	} {
 		d := findDetail(t, resp, "key", model.DisplayTokenPrefix(tc.token))
 		if d.Action != "error" || d.Message != tc.message {
@@ -436,6 +760,7 @@ func TestImport_BadKeyReferencesRecordErrorAndContinue(t *testing.T) {
 			t.Fatalf("details.ref echoed token plaintext: %q", d.Ref)
 		}
 	}
+	// ref 为 token 展示前缀（首 8 位 + … + 末 4 位），绝不等于 token 明文。
 	if d := findDetail(t, resp, "key", model.DisplayTokenPrefix("sk-legacy-plain")); d.Action != "created" {
 		t.Fatalf("k1 detail = %+v, want created", d)
 	}
@@ -488,10 +813,10 @@ func TestImport_AcceptsOpenAIResponsesModelType(t *testing.T) {
 
 	payload := map[string]any{
 		"dry_run": false,
-		"models": []map[string]any{
+		"provider_models": []map[string]any{
 			{
 				"provider": "openai", "model_id": "gpt-5-responses", "model_name": "GPT-5",
-				"url": "https://upstream.example/v1", "api_key": "sk-up",
+				"url":        "https://upstream.example/v1",
 				"model_type": "openai-responses", "quota_day": -1, "enabled": true,
 			},
 		},
@@ -507,26 +832,6 @@ func TestImport_AcceptsOpenAIResponsesModelType(t *testing.T) {
 	}
 	if models[0].ModelType != model.ModelTypeResponses {
 		t.Fatalf("model_type = %q, want %q", models[0].ModelType, model.ModelTypeResponses)
-	}
-}
-
-// TestImport_DryRunValidatesReferences 验证预演同样做引用与绑定校验（与真实导入结论一致）。
-func TestImport_DryRunValidatesReferences(t *testing.T) {
-	srv, _, adminToken := newAdminServer(t)
-
-	payload := importFixture(true)
-	payload["keys"] = []map[string]any{
-		{"name": "k1", "user": "alice", "token": "sk-legacy-plain",
-			"bindings": []map[string]any{{"model": "missing", "role": "primary"}}},
-	}
-	resp, _ := runImport(t, srv, adminToken, payload)
-
-	// 分组/用户/模型可预演创建，密钥因绑定模型缺失记错误。
-	if want := (importSummaryResp{Created: 3, Errors: 1}); resp.Summary != want {
-		t.Fatalf("summary = %+v, want %+v", resp.Summary, want)
-	}
-	if d := findDetail(t, resp, "key", model.DisplayTokenPrefix("sk-legacy-plain")); d.Action != "error" {
-		t.Fatalf("key detail = %+v, want error", d)
 	}
 }
 

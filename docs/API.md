@@ -1622,58 +1622,98 @@ Paginated delivery records for the subscription, newest first (`page` default 1,
 
 ### 3.9 Import
 
-Import existing data (groups, users, models, keys) in one call.
+Import existing data (groups, users, credentials, upstream models, downstream models, routing
+edges and keys) in one call. There is no export endpoint and no per-entity alternative — this
+is the only bulk write surface.
 
-**Processing order** is fixed as `user_groups → users → models → keys`: a later entry may reference an entity created earlier in the same request. `dry_run=true` validates and plans without writing.
+**Processing order** is fixed as
+`user_groups → users → credentials → provider_models → service_models → targets → keys`:
+a later entry may reference an entity created earlier in the same request (a provider model
+references a credential by name, a routing edge references a downstream name and an upstream
+model, a key references downstream names). `dry_run=true` validates and plans without writing.
 
-**Idempotency keys** — an entity that already exists is reported as `skipped`:
+**Idempotency keys** — an entity that already exists is reported as `skipped`, so re-running
+the same payload never duplicates data:
 
 | Kind | Idempotency key |
 |------|-----------------|
-| `groups` | `name` |
+| `user_groups` | `name` |
 | `users` | `name` |
-| `models` | `(provider, model_id)` |
+| `credentials` | `name` |
+| `provider_models` | `(provider, model_id)` |
+| `service_models` | `name_key` (the normalized form of `name`) |
+| `targets` | `(service_model name_key, provider_model_id, scope, scope_id)` |
 | `keys` | `token` (compared after hashing) |
+
+A repeated entry **inside the same payload** is treated the same way (the second one is
+`skipped`), so a payload may legally contain duplicates.
 
 **Request body**
 
 | Field | Type | Notes |
 |-------|------|-------|
 | `dry_run` | bool | Plan only, no writes. |
-| `groups[].name` | string | Required. |
+| `user_groups[].name` | string | Required. |
 | `user_groups[].token_quota_rules` | string | Optional; validated like `/admin/user-groups`. |
-| `users[].name` | string | Required. |
+| `users[].username` | string | Required. |
 | `users[].role` | string | `admin` or `user`; default `user`. |
 | `users[].group` | string | Group **name**; empty = no group. Must resolve to an existing/planned group. |
-| `models[].provider` / `model_id` | string | `model_id` required; `(provider, model_id)` is the key. |
-| `models[].url` | string | Required. |
-| `models[].api_key` | string | Optional. |
-| `models[].model_type` | string | `openai-completions`, `anthropic-messages`, `openai-responses`, `openai-decisions`, `systemone` or `gemini-generate-content`. |
-| `models[].quota_day` / `enabled` | integer / bool | Optional. |
+| `credentials[].name` | string | Required. |
+| `credentials[].description` | string | Optional. |
+| `credentials[].enabled` | bool | Optional; default `true`. |
+| `credentials[].secrets` | array | Same shape and validation as `POST /admin/credentials`: `[{key, value, location}]`; `key` required, `location` only `header` (omitted → `header`). Values are encrypted at rest and never echoed. |
+| `provider_models[].provider` / `model_id` | string | `model_id` required; `(provider, model_id)` is the key. |
+| `provider_models[].url` | string | Required. |
+| `provider_models[].credential` | string | Credential **name**; empty = no credential. Must resolve to an existing/planned credential. |
+| `provider_models[].model_type` | string | `openai-completions`, `anthropic-messages`, `openai-responses`, `openai-decisions`, `systemone` or `gemini-generate-content`. |
+| `provider_models[].model_name` | string | Optional display name. |
+| `provider_models[].quota_day` / `enabled` | integer / bool | Optional; defaults `-1` / `true`. |
+| `provider_models[].compat_options` | object | Optional; same validation as `POST /admin/provider-models`. |
+| `service_models[].name` | string | Required. The public downstream name; `name_key` is derived from it. |
+| `service_models[].display_name` / `description` | string | Optional. |
+| `service_models[].enabled` | bool | Optional; default `true`. |
+| `service_models[].routing_strategy` | string | Required; must be a registered strategy (see `GET /admin/service-models/strategies`). |
+| `service_models[].routing_strategy_args` | string | Strategy-private config JSON; validated and normalized like `POST /admin/service-models`. |
+| `service_models[].context_window` / `max_output_tokens` / `supports_image` / `effort_levels` | integer / integer / bool / array | Optional capability declarations; only surfaced by `/v1/models`, never enforced. |
+| `targets[].service_model` | string | Downstream **name**; required and must resolve. |
+| `targets[].provider` / `model_id` | string | Upstream model reference; required and must resolve to an existing/planned `provider_models` row. |
+| `targets[].scope` / `scope_id` | string / integer | Optional; default `global` / `0`. A non-global scope requires a `scope_id`. |
+| `targets[].priority` | integer | Optional; default `0`. Lower is tried first within the scope tier. |
+| `targets[].enabled` | bool | Optional; default `true`. |
 | `keys[].token` | string | **Plaintext**; required. Hashed on import and never stored or echoed. |
 | `keys[].user` | string | Owner **name**; required and must resolve. |
 | `keys[].group` | string | Group name; empty = none. |
 | `keys[].name` / `max_tokens` | string / integer | Optional. |
-| `keys[].bindings[]` | array | `{model, role, api_key?}`, where `model` is a **model_id**. Must have exactly one `primary` and no duplicates when non-empty. An optional `api_key` carries the per-binding (BYOK) key; it is encrypted at rest. |
+| `keys[].service_models` | array | Downstream **names** this key may call; empty = the key can call nothing. Duplicates within one entry are rejected. |
+
+Upstream keys are **not** part of the model rows: put them in `credentials[].secrets` and
+reference that credential from `provider_models[].credential`.
 
 **Response**
 
 ```json
 {
   "dry_run": false,
-  "summary": {"created": 4, "skipped": 1, "errors": 1},
+  "summary": {"created": 7, "skipped": 1, "errors": 1},
   "details": [
     {"kind": "group", "ref": "team-a", "action": "created"},
-    {"kind": "key", "ref": "sk-abcd1234…wxyz", "action": "error", "message": "user not found: bob"}
+    {"kind": "provider_model", "ref": "zhipu/glm-5.1", "action": "created"},
+    {"kind": "target", "ref": "glm-5.1→zhipu/glm-5.1", "action": "created"},
+    {"kind": "key", "ref": "[REDACTED]…wxyz", "action": "error", "message": "user not found: bob"}
   ]
 }
 ```
 
-- `details[].kind` is `group` / `user` / `model` / `key`.
+- `details[].kind` is `group` / `user` / `credential` / `provider_model` / `service_model` /
+  `target` / `key`.
 - `details[].action` is `created` / `skipped` / `error`; `message` is present for errors.
-- `details[].ref` carries only non-sensitive identifiers (a name, `provider/model_id`, or a token display prefix) — never the token plaintext.
+- `details[].ref` carries only non-sensitive identifiers — a name, `provider/model_id`,
+  `service_model→provider/model_id` (with an `@scope:scope_id` suffix for non-global edges), or
+  a token display prefix — never a token plaintext and never a secret value.
 
-A single failing entry is recorded and the rest continue; the request itself returns `200`. Imported users do **not** return an access token (one is generated and its plaintext discarded); issue one later with `POST /admin/users/{id}/rotate`.
+A single failing entry is recorded and the rest continue; the request itself returns `200`.
+Imported users do **not** return an access token (one is generated and its plaintext
+discarded); issue one later with `POST /admin/users/{id}/rotate`.
 
 ```bash
 curl -X POST http://127.0.0.1:8080/admin/import \
@@ -1683,10 +1723,14 @@ curl -X POST http://127.0.0.1:8080/admin/import \
     "dry_run": true,
     "user_groups": [{"name": "team-a", "token_quota_rules": "[{\"mode\":\"day\",\"limit\":1000000}]"}],
     "users": [{"username": "bob", "role": "user", "group": "team-a"}],
-    "models": [{"provider": "zhipu", "model_id": "glm-5.1", "url": "https://open.bigmodel.cn/api/paas/v4",
-                "api_key": "<UPSTREAM_KEY>", "model_type": "openai-completions"}],
+    "credentials": [{"name": "zhipu", "secrets": [{"key": "Authorization", "value": "Bearer <UPSTREAM_KEY>"}]}],
+    "provider_models": [{"provider": "zhipu", "model_id": "glm-5.1", "url": "https://open.bigmodel.cn/api/paas/v4",
+                         "credential": "zhipu", "model_type": "openai-completions"}],
+    "service_models": [{"name": "glm-5.1", "routing_strategy": "decision",
+                        "routing_strategy_args": "{\"decision_model_id\": 1}"}],
+    "targets": [{"service_model": "glm-5.1", "provider": "zhipu", "model_id": "glm-5.1"}],
     "keys": [{"name": "bob-default", "user": "bob", "group": "team-a", "token": "sk-legacy-…",
-              "bindings": [{"model": "glm-5.1", "role": "primary"}]}]
+              "service_models": ["glm-5.1"]}]
   }'
 ```
 

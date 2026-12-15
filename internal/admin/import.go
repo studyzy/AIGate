@@ -26,26 +26,33 @@ import (
 
 // 导入条目的种类与动作（响应 details[].kind / details[].action 的取值）。
 const (
-	importKindGroup = "group"
-	importKindUser  = "user"
-	importKindModel = "model"
-	importKindKey   = "key"
+	importKindGroup         = "group"
+	importKindUser          = "user"
+	importKindCredential    = "credential"
+	importKindProviderModel = "provider_model"
+	importKindServiceModel  = "service_model"
+	importKindTarget        = "target"
+	importKindKey           = "key"
 
 	importActionCreated = "created"
 	importActionSkipped = "skipped"
 	importActionError   = "error"
 )
 
-// importRequest 是 `POST /admin/import` 的请求体。
+// importRequest 是 `POST /admin/import` 的请求体（五段业务实体 + 分组 + 用户）。
 //
-// 处理顺序固定为 groups → users → models → keys：后者的引用可以指向本次刚创建的实体。
-// dry_run=true 时只做校验与计划，不写入任何数据。
+// 处理顺序固定为 groups → users → credentials → provider_models → service_models →
+// targets → keys：后者的引用可以指向本次刚创建的实体。dry_run=true 时只做校验与计划，
+// 不写入任何数据。
 type importRequest struct {
-	DryRun     bool          `json:"dry_run"`
-	UserGroups []importGroup `json:"user_groups"`
-	Users      []importUser  `json:"users"`
-	Models     []importModel `json:"models"`
-	Keys       []importKey   `json:"keys"`
+	DryRun         bool                  `json:"dry_run"`
+	UserGroups     []importGroup         `json:"user_groups"`
+	Users          []importUser          `json:"users"`
+	Credentials    []importCredential    `json:"credentials"`
+	ProviderModels []importProviderModel `json:"provider_models"`
+	ServiceModels  []importServiceModel  `json:"service_models"`
+	Targets        []importTarget        `json:"targets"`
+	Keys           []importKey           `json:"keys"`
 }
 
 // importGroup 是待导入的分组；name 为幂等键。
@@ -62,36 +69,66 @@ type importUser struct {
 	Group    string `json:"group"`
 }
 
-// importModel 是待导入的模型；(provider, model_id) 为幂等键。
-type importModel struct {
-	Provider  string `json:"provider"`
-	ModelID   string `json:"model_id"`
-	ModelName string `json:"model_name"`
-	URL       string `json:"url"`
-	APIKey    string `json:"api_key"`
-	ModelType string `json:"model_type"`
-	QuotaDay  *int   `json:"quota_day"`
-	Enabled   *bool  `json:"enabled"`
+// importCredential 是待导入的上游凭据；name 为幂等键。
+// secrets 沿用 `/admin/credentials` 的多密钥项契约（key/value/location），不做简化。
+type importCredential struct {
+	Name        string             `json:"name"`
+	Description string             `json:"description"`
+	Secrets     []model.SecretItem `json:"secrets"`
+	Enabled     *bool              `json:"enabled"`
+}
+
+// importProviderModel 是待导入的上游模型（供应商 + 单密钥 + 单上游模型）；
+// (provider, model_id) 为幂等键，credential 按凭据**名**引用（可指向库中已有凭据）。
+// 上游密钥只经凭据引用，模型行本身不再保存任何密钥。
+type importProviderModel struct {
+	Provider   string `json:"provider"`
+	ModelID    string `json:"model_id"`
+	ModelName  string `json:"model_name"`
+	URL        string `json:"url"`
+	Credential string `json:"credential"`
+	ModelType  string `json:"model_type"`
+	QuotaDay   *int   `json:"quota_day"`
+	Enabled    *bool  `json:"enabled"`
 	// CompatOptions 模型级兼容选项（与 POST /admin/provider-models 同一校验口径）；省略表示不配置。
 	CompatOptions *json.RawMessage `json:"compat_options"`
 }
 
-// importKey 是待导入的数据面密钥；token 为明文（哈希后比对幂等键），user/group 按名字引用。
-type importKey struct {
-	Name      string          `json:"name"`
-	User      string          `json:"user"`
-	Group     string          `json:"group"`
-	MaxTokens int             `json:"max_tokens"`
-	Token     string          `json:"token"`
-	Bindings  []importBinding `json:"bindings"`
+// importServiceModel 是待导入的下游对外模型；name_key（name 归一化）为幂等键。
+type importServiceModel struct {
+	Name                string    `json:"name"`
+	DisplayName         string    `json:"display_name"`
+	Description         string    `json:"description"`
+	Enabled             *bool     `json:"enabled"`
+	RoutingStrategy     string    `json:"routing_strategy"`
+	RoutingStrategyArgs string    `json:"routing_strategy_args"`
+	ContextWindow       *int      `json:"context_window"`
+	MaxOutputTokens     *int      `json:"max_output_tokens"`
+	SupportsImage       *bool     `json:"supports_image"`
+	EffortLevels        *[]string `json:"effort_levels"`
 }
 
-// importBinding 是密钥到模型的绑定；model 按 model_id 引用。
-// APIKey 为可选绑定级上游密钥（自备 Key 模型迁移用；加密落库）。
-type importBinding struct {
-	Model  string `json:"model"`
-	Role   string `json:"role"`
-	APIKey string `json:"api_key"`
+// importTarget 是待导入的关联边；四元组 (service_model, provider, model_id, scope, scope_id)
+// 为幂等键（service_model 按下游名引用、上游按 (provider, model_id) 引用）。
+type importTarget struct {
+	ServiceModel string `json:"service_model"`
+	Provider     string `json:"provider"`
+	ModelID      string `json:"model_id"`
+	Scope        string `json:"scope"`
+	ScopeID      uint   `json:"scope_id"`
+	Priority     int    `json:"priority"`
+	Enabled      *bool  `json:"enabled"`
+}
+
+// importKey 是待导入的数据面密钥；token 为明文（哈希后比对幂等键），user/group 按名字引用，
+// service_models 按下游名引用（只表达可见性，路由由下游名的关联边决定）。
+type importKey struct {
+	Name          string   `json:"name"`
+	User          string   `json:"user"`
+	Group         string   `json:"group"`
+	MaxTokens     int      `json:"max_tokens"`
+	Token         string   `json:"token"`
+	ServiceModels []string `json:"service_models"`
 }
 
 // importSummary 是导入结果的计数汇总。
@@ -102,7 +139,7 @@ type importSummary struct {
 }
 
 // importDetail 是单条导入条目的结果明细。
-// ref 只承载非敏感标识（名字 / 模型 provider+model_id / token 展示前缀），绝不回显 token 明文。
+// ref 只承载非敏感标识（名字 / provider+model_id / token 展示前缀），绝不回显 token 明文。
 type importDetail struct {
 	Kind    string `json:"kind"`
 	Ref     string `json:"ref"`
@@ -127,20 +164,23 @@ type importRun struct {
 	summary importSummary
 	details []importDetail
 
-	groupIDs  map[string]uint     // 分组名 → ID
-	userIDs   map[string]uint     // 用户名 → ID
-	modelIDs  map[string]uint     // provider/model_id → ID（模型幂等键）
-	modelRefs map[string]uint     // model_id → ID（keys[].bindings[].model 的解析表）
-	keyHashes map[string]struct{} // 密钥 token 哈希
+	groupIDs          map[string]uint     // 分组名 → ID
+	userIDs           map[string]uint     // 用户名 → ID
+	credentialIDs     map[string]uint     // 凭据名 → ID
+	providerModelIDs  map[string]uint     // provider/model_id → ID（上游模型幂等键）
+	providerModelKeys map[uint]string     // ID → provider/model_id（关联边幂等键的反查表）
+	serviceModelIDs   map[string]uint     // name_key → ID（下游名幂等键与引用解析表）
+	targetKeys        map[string]struct{} // 关联边四元组
+	keyHashes         map[string]struct{} // 密钥 token 哈希
 }
 
-// handleImport 实现 `POST /admin/import`：一次性导入存量（用户/分组/模型/密钥）。
+// handleImport 实现 `POST /admin/import`：一次性导入存量（分组/用户/凭据/上下游模型与边/密钥）。
 //
 // 语义要点：
 //   - dry_run=true 只返回计划，不写库；
-//   - 单条失败（引用缺失 / 非法字段 / 非法配额规则）记入 details 并继续处理其余条目；
+//   - 单条失败（引用缺失 / 非法字段 / 非法配额规则 / 非法策略配置）记入 details 并继续处理其余条目；
 //   - 请求本身成功即返回 200，逐条结果在 body 的 summary/details 中；
-//   - token 明文只用于计算哈希与展示前缀，不落库、不回显、不写日志。
+//   - token 明文只用于计算哈希与展示前缀，不落库、不回显、不写日志；凭据明文同理。
 func handleImport(store *model.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req importRequest
@@ -155,7 +195,10 @@ func handleImport(store *model.Store) http.HandlerFunc {
 		}
 		run.importGroups(req.UserGroups)
 		run.importUsers(req.Users)
-		run.importModels(req.Models)
+		run.importCredentials(req.Credentials)
+		run.importProviderModels(req.ProviderModels)
+		run.importServiceModels(req.ServiceModels)
+		run.importTargets(req.Targets)
 		run.importKeys(req.Keys)
 
 		details := run.details
@@ -170,17 +213,21 @@ func handleImport(store *model.Store) http.HandlerFunc {
 	}
 }
 
-// newImportRun 预载既有实体的幂等键（分组名 / 用户名 / provider+model_id / token 哈希）。
+// newImportRun 预载既有实体的幂等键（分组名 / 用户名 / 凭据名 / provider+model_id /
+// name_key / 关联边四元组 / token 哈希）。
 func newImportRun(ctx context.Context, store *model.Store, dryRun bool) (*importRun, error) {
 	run := &importRun{
-		ctx:       ctx,
-		store:     store,
-		dryRun:    dryRun,
-		groupIDs:  map[string]uint{},
-		userIDs:   map[string]uint{},
-		modelIDs:  map[string]uint{},
-		modelRefs: map[string]uint{},
-		keyHashes: map[string]struct{}{},
+		ctx:               ctx,
+		store:             store,
+		dryRun:            dryRun,
+		groupIDs:          map[string]uint{},
+		userIDs:           map[string]uint{},
+		credentialIDs:     map[string]uint{},
+		providerModelIDs:  map[string]uint{},
+		providerModelKeys: map[uint]string{},
+		serviceModelIDs:   map[string]uint{},
+		targetKeys:        map[string]struct{}{},
+		keyHashes:         map[string]struct{}{},
 	}
 
 	groups, err := store.ListGroups(ctx)
@@ -199,15 +246,43 @@ func newImportRun(ctx context.Context, store *model.Store, dryRun bool) (*import
 		run.userIDs[users[i].Username] = users[i].ID
 	}
 
+	credentials, err := store.ListCredentials(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range credentials {
+		run.credentialIDs[credentials[i].Name] = credentials[i].ID
+	}
+
 	models, err := store.ListAIModels(ctx)
 	if err != nil {
 		return nil, err
 	}
 	for i := range models {
-		run.modelIDs[importModelKey(models[i].Provider, models[i].ModelID)] = models[i].ID
-		// 绑定按 model_id 引用：同 model_id 出现在多个 provider 时以先出现者为准（幂等重跑稳定）。
-		if _, ok := run.modelRefs[models[i].ModelID]; !ok {
-			run.modelRefs[models[i].ModelID] = models[i].ID
+		key := importProviderModelKey(models[i].Provider, models[i].ModelID)
+		run.providerModelIDs[key] = models[i].ID
+		run.providerModelKeys[models[i].ID] = key
+	}
+
+	serviceModels, err := store.ListServiceModels(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range serviceModels {
+		run.serviceModelIDs[serviceModels[i].NameKey] = serviceModels[i].ID
+		edges, err := store.ListServiceModelTargets(ctx, serviceModels[i].ID)
+		if err != nil {
+			return nil, err
+		}
+		for j := range edges {
+			providerKey, ok := run.providerModelKeys[edges[j].ProviderModelID]
+			if !ok {
+				// 上游行已不存在（历史脏边）：用 ID 兜底，至少保持本次导入内部自洽。
+				providerKey = fmt.Sprintf("id:%d", edges[j].ProviderModelID)
+			}
+			run.targetKeys[importTargetKey(
+				serviceModels[i].NameKey, providerKey, edges[j].Scope, edges[j].ScopeID,
+			)] = struct{}{}
 		}
 	}
 
@@ -319,26 +394,76 @@ func (r *importRun) importUsers(items []importUser) {
 	}
 }
 
-func (r *importRun) importModels(items []importModel) {
+// importCredentials 导入上游凭据：name 为幂等键，secrets 沿用多密钥项契约（原样校验与加密落库）。
+func (r *importRun) importCredentials(items []importCredential) {
+	for _, item := range items {
+		name := strings.TrimSpace(item.Name)
+		if name == "" {
+			r.record(importKindCredential, "", importActionError, "name is required")
+			continue
+		}
+		if _, exists := r.credentialIDs[name]; exists {
+			r.record(importKindCredential, name, importActionSkipped, "credential already exists")
+			continue
+		}
+		secrets, err := normalizeSecrets(item.Secrets)
+		if err != nil {
+			r.record(importKindCredential, name, importActionError, err.Error())
+			continue
+		}
+		if r.dryRun {
+			r.credentialIDs[name] = 0
+			r.record(importKindCredential, name, importActionCreated, "")
+			continue
+		}
+		c := &model.Credential{
+			Name:        name,
+			Description: strings.TrimSpace(item.Description),
+			Enabled:     true,
+		}
+		if err := c.SetSecrets(secrets); err != nil {
+			r.record(importKindCredential, name, importActionError, err.Error())
+			continue
+		}
+		if err := r.store.CreateCredential(r.ctx, c); err != nil {
+			r.record(importKindCredential, name, importActionError, err.Error())
+			continue
+		}
+		// enabled 带 default 标签，显式 false 在 INSERT 时会被 GORM 跳过，创建后补一次定向更新。
+		if item.Enabled != nil && !*item.Enabled {
+			updated, err := r.store.UpdateCredential(r.ctx, c.ID, map[string]any{"enabled": false})
+			if err != nil {
+				r.record(importKindCredential, name, importActionError, err.Error())
+				continue
+			}
+			c = updated
+		}
+		r.credentialIDs[name] = c.ID
+		r.record(importKindCredential, name, importActionCreated, "")
+	}
+}
+
+func (r *importRun) importProviderModels(items []importProviderModel) {
 	for _, item := range items {
 		modelID := strings.TrimSpace(item.ModelID)
 		provider := strings.TrimSpace(item.Provider)
 		ref := importModelRef(provider, modelID)
 		if modelID == "" {
-			r.record(importKindModel, ref, importActionError, "model_id is required")
+			r.record(importKindProviderModel, ref, importActionError, "model_id is required")
 			continue
 		}
-		if _, exists := r.modelIDs[importModelKey(provider, modelID)]; exists {
-			r.record(importKindModel, ref, importActionSkipped, "model already exists")
+		key := importProviderModelKey(provider, modelID)
+		if _, exists := r.providerModelIDs[key]; exists {
+			r.record(importKindProviderModel, ref, importActionSkipped, "model already exists")
 			continue
 		}
 		if strings.TrimSpace(item.URL) == "" {
-			r.record(importKindModel, ref, importActionError, "url is required")
+			r.record(importKindProviderModel, ref, importActionError, "url is required")
 			continue
 		}
 		if !validModelType(item.ModelType) {
 			r.record(
-				importKindModel,
+				importKindProviderModel,
 				ref,
 				importActionError,
 				"model_type must be one of: "+modelTypeList(),
@@ -347,7 +472,13 @@ func (r *importRun) importModels(items []importModel) {
 		}
 		compat, _, err := resolveCompatOptions(item.CompatOptions)
 		if err != nil {
-			r.record(importKindModel, ref, importActionError, err.Error())
+			r.record(importKindProviderModel, ref, importActionError, err.Error())
+			continue
+		}
+		credentialID, ok := r.resolveCredential(item.Credential)
+		if !ok {
+			r.record(importKindProviderModel, ref, importActionError,
+				"credential not found: "+strings.TrimSpace(item.Credential))
 			continue
 		}
 		m := &model.AIModel{
@@ -355,7 +486,7 @@ func (r *importRun) importModels(items []importModel) {
 			ModelID:       modelID,
 			ModelName:     item.ModelName,
 			URL:           item.URL,
-			APIKey:        item.APIKey,
+			CredentialID:  credentialID,
 			ModelType:     item.ModelType,
 			CompatOptions: compat,
 			QuotaDay:      -1,
@@ -368,34 +499,140 @@ func (r *importRun) importModels(items []importModel) {
 			m.Enabled = *item.Enabled
 		}
 		if r.dryRun {
-			r.modelIDs[importModelKey(provider, modelID)] = 0
-			r.registerModelRef(modelID, 0)
-			r.record(importKindModel, ref, importActionCreated, "")
+			r.providerModelIDs[key] = 0
+			r.record(importKindProviderModel, ref, importActionCreated, "")
 			continue
 		}
 		if err := r.store.CreateAIModel(r.ctx, m); err != nil {
-			r.record(importKindModel, ref, importActionError, err.Error())
+			r.record(importKindProviderModel, ref, importActionError, err.Error())
 			continue
 		}
 		// 带 default 标签的零值字段在 INSERT 时会被 GORM 跳过，显式零值需补一次定向更新。
 		if patch := importModelZeroPatch(item); len(patch) > 0 {
 			updated, err := r.store.UpdateAIModel(r.ctx, m.ID, patch)
 			if err != nil {
-				r.record(importKindModel, ref, importActionError, err.Error())
+				r.record(importKindProviderModel, ref, importActionError, err.Error())
 				continue
 			}
 			m = updated
 		}
-		r.modelIDs[importModelKey(provider, modelID)] = m.ID
-		r.registerModelRef(modelID, m.ID)
-		r.record(importKindModel, ref, importActionCreated, "")
+		r.providerModelIDs[key] = m.ID
+		r.record(importKindProviderModel, ref, importActionCreated, "")
 	}
 }
 
-// registerModelRef 登记 model_id → ID 的绑定解析项；同 model_id 已存在时不覆盖。
-func (r *importRun) registerModelRef(modelID string, id uint) {
-	if _, ok := r.modelRefs[modelID]; !ok {
-		r.modelRefs[modelID] = id
+func (r *importRun) importServiceModels(items []importServiceModel) {
+	for _, item := range items {
+		name := strings.TrimSpace(item.Name)
+		nameKey := model.NormalizeServiceModelName(name)
+		if nameKey == "" {
+			r.record(importKindServiceModel, "", importActionError, "name is required")
+			continue
+		}
+		if _, exists := r.serviceModelIDs[nameKey]; exists {
+			r.record(importKindServiceModel, name, importActionSkipped, "service model already exists")
+			continue
+		}
+		m := &model.ServiceModel{
+			Name:                name,
+			DisplayName:         strings.TrimSpace(item.DisplayName),
+			Description:         strings.TrimSpace(item.Description),
+			Enabled:             true,
+			RoutingStrategy:     strings.TrimSpace(item.RoutingStrategy),
+			RoutingStrategyArgs: item.RoutingStrategyArgs,
+		}
+		if item.Enabled != nil {
+			m.Enabled = *item.Enabled
+		}
+		if item.ContextWindow != nil {
+			m.ContextWindow = *item.ContextWindow
+		}
+		if item.MaxOutputTokens != nil {
+			m.MaxOutputTokens = *item.MaxOutputTokens
+		}
+		if item.SupportsImage != nil {
+			m.SupportsImage = *item.SupportsImage
+		}
+		if item.EffortLevels != nil {
+			if msg := model.ValidateEffortLevels(*item.EffortLevels); msg != "" {
+				r.record(importKindServiceModel, name, importActionError, msg)
+				continue
+			}
+			m.EffortLevels = model.JoinEffortLevels(*item.EffortLevels)
+		}
+		// 与 POST /admin/service-models 同一校验口径（含策略语义校验与配置规范化）。
+		if msg := applyServiceModelValidation(r.ctx, m); msg != "" {
+			r.record(importKindServiceModel, name, importActionError, msg)
+			continue
+		}
+		if r.dryRun {
+			r.serviceModelIDs[nameKey] = 0
+			r.record(importKindServiceModel, name, importActionCreated, "")
+			continue
+		}
+		if err := r.store.CreateServiceModel(r.ctx, m); err != nil {
+			r.record(importKindServiceModel, name, importActionError, err.Error())
+			continue
+		}
+		r.serviceModelIDs[nameKey] = m.ID
+		r.record(importKindServiceModel, name, importActionCreated, "")
+	}
+}
+
+func (r *importRun) importTargets(items []importTarget) {
+	for _, item := range items {
+		serviceName := strings.TrimSpace(item.ServiceModel)
+		nameKey := model.NormalizeServiceModelName(serviceName)
+		serviceModelID, ok := r.serviceModelIDs[nameKey]
+		if !ok {
+			r.record(importKindTarget, serviceName, importActionError,
+				"service model not found: "+serviceName)
+			continue
+		}
+		provider := strings.TrimSpace(item.Provider)
+		modelID := strings.TrimSpace(item.ModelID)
+		providerRef := importModelRef(provider, modelID)
+		providerKey := importProviderModelKey(provider, modelID)
+		providerModelID, ok := r.providerModelIDs[providerKey]
+		if !ok {
+			r.record(importKindTarget, serviceName+"→"+providerRef, importActionError,
+				"provider model not found: "+providerRef)
+			continue
+		}
+		scope, scopeID, err := model.NormalizeRouterScope(item.Scope, item.ScopeID)
+		if err != nil {
+			r.record(importKindTarget, serviceName+"→"+providerRef, importActionError, err.Error())
+			continue
+		}
+		ref := importTargetRef(serviceName, providerRef, scope, scopeID)
+		key := importTargetKey(nameKey, providerKey, scope, scopeID)
+		if _, exists := r.targetKeys[key]; exists {
+			r.record(importKindTarget, ref, importActionSkipped, "target already exists")
+			continue
+		}
+		r.targetKeys[key] = struct{}{}
+		if r.dryRun {
+			r.record(importKindTarget, ref, importActionCreated, "")
+			continue
+		}
+		edge := &model.ServiceModelTarget{
+			ServiceModelID:  serviceModelID,
+			ProviderModelID: providerModelID,
+			Scope:           scope,
+			ScopeID:         scopeID,
+			Priority:        item.Priority,
+			Enabled:         true,
+		}
+		if item.Enabled != nil {
+			edge.Enabled = *item.Enabled
+		}
+		if err := r.store.CreateServiceModelTarget(r.ctx, edge); err != nil {
+			// 回滚预登记：落库失败的行不应让后续同四元组被误判为已存在。
+			delete(r.targetKeys, key)
+			r.record(importKindTarget, ref, importActionError, err.Error())
+			continue
+		}
+		r.record(importKindTarget, ref, importActionCreated, "")
 	}
 }
 
@@ -428,11 +665,7 @@ func (r *importRun) importKeys(items []importKey) {
 			r.record(importKindKey, ref, importActionError, "group not found: "+strings.TrimSpace(item.Group))
 			continue
 		}
-		if err := validateImportBindings(item.Bindings); err != nil {
-			r.record(importKindKey, ref, importActionError, err.Error())
-			continue
-		}
-		bindings, err := r.resolveBindings(item.Bindings)
+		serviceModelIDs, err := r.resolveKeyServiceModels(item.ServiceModels)
 		if err != nil {
 			r.record(importKindKey, ref, importActionError, err.Error())
 			continue
@@ -451,7 +684,7 @@ func (r *importRun) importKeys(items []importKey) {
 			MaxTokens:        item.MaxTokens,
 			Enabled:          true,
 		}
-		if err := r.store.CreateAPIKey(r.ctx, key, bindings); err != nil {
+		if err := r.store.CreateAPIKeyWithServiceModels(r.ctx, key, serviceModelIDs); err != nil {
 			r.record(importKindKey, ref, importActionError, err.Error())
 			continue
 		}
@@ -471,52 +704,38 @@ func (r *importRun) resolveGroup(name string) (uint, bool) {
 	return id, ok
 }
 
-// resolveBindings 把 model_id 引用解析为存储层绑定（SortOrder 按出现顺序）。
-// 任一引用缺失即返回错误，由调用方记为该条目的错误。
-func (r *importRun) resolveBindings(items []importBinding) ([]model.APIKeyModel, error) {
-	out := make([]model.APIKeyModel, 0, len(items))
-	for i, b := range items {
-		ref := strings.TrimSpace(b.Model)
-		id, ok := r.modelRefs[ref]
-		if !ok {
-			return nil, fmt.Errorf("model not found: %s", ref)
-		}
-		out = append(out, model.APIKeyModel{AIModelID: id, Role: b.Role, SortOrder: i, APIKey: b.APIKey})
+// resolveCredential 按名字解析凭据：空名字视为「不引用凭据」（0, true）；
+// 名字非空时必须在库中（或本次导入已计划）存在，否则返回 (0, false)。
+func (r *importRun) resolveCredential(name string) (uint, bool) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return 0, true
 	}
-	return out, nil
+	id, ok := r.credentialIDs[name]
+	return id, ok
 }
 
-// validateImportBindings 校验绑定集合结构（角色合法、恰好一个 primary、无重复模型）。
-//
-// 复用 model.CreateAPIKey 的既有口径；预演（dry_run）不写库，故此处独立校验，
-// 保证预演与真实导入对同一份 payload 给出相同结论。
-func validateImportBindings(items []importBinding) error {
-	if len(items) == 0 {
-		return nil
-	}
-	primaries := 0
-	seen := make(map[string]struct{}, len(items))
-	for _, b := range items {
-		switch b.Role {
-		case model.ModelRolePrimary:
-			primaries++
-		case model.ModelRoleFallback:
-		default:
-			return fmt.Errorf("invalid binding role %q", b.Role)
+// resolveKeyServiceModels 把下游名引用解析为 ID 列表（保序）；任一引用缺失或重复即报错，
+// 由调用方记为该密钥条目的错误——与 Store 侧绑定校验同口径，只是提前成更可读的文案。
+func (r *importRun) resolveKeyServiceModels(names []string) ([]uint, error) {
+	out := make([]uint, 0, len(names))
+	// 去重按 name_key 而非 ID：dry_run 下本次新建的下游名还没有 ID（占位 0），
+	// 按 ID 去重会把两个不同的下游名误判为重复绑定。
+	seen := make(map[string]struct{}, len(names))
+	for _, raw := range names {
+		name := strings.TrimSpace(raw)
+		nameKey := model.NormalizeServiceModelName(name)
+		id, ok := r.serviceModelIDs[nameKey]
+		if !ok {
+			return nil, fmt.Errorf("service model not found: %s", name)
 		}
-		ref := strings.TrimSpace(b.Model)
-		if ref == "" {
-			return fmt.Errorf("binding model must not be empty")
+		if _, dup := seen[nameKey]; dup {
+			return nil, fmt.Errorf("duplicate service model binding: %s", name)
 		}
-		if _, dup := seen[ref]; dup {
-			return fmt.Errorf("duplicate model binding: %s", ref)
-		}
-		seen[ref] = struct{}{}
+		seen[nameKey] = struct{}{}
+		out = append(out, id)
 	}
-	if primaries != 1 {
-		return fmt.Errorf("bindings must contain exactly one primary model")
-	}
-	return nil
+	return out, nil
 }
 
 // importTokenRef 生成密钥条目的展示标识（details.ref）：
@@ -526,12 +745,28 @@ func importTokenRef(token string) string {
 	return model.DisplayTokenPrefix(token)
 }
 
-// importModelKey 是模型的幂等键（provider + model_id）。
-func importModelKey(provider, modelID string) string {
+// importProviderModelKey 是上游模型的幂等键（provider + model_id）。
+func importProviderModelKey(provider, modelID string) string {
 	return provider + "\x00" + modelID
 }
 
-// importModelRef 是人类可读的模型标识（用于 details.ref）。
+// importTargetKey 是关联边四元组的幂等键（下游 name_key + 上游 (provider, model_id) + 作用域）。
+//
+// 刻意用上游的**身份**而不是数值 ID：dry_run 下本次新建的上游行还没有 ID（占位 0），
+// 用 ID 会把「同一下游名指向两个不同上游」的两条边误判为同一条。
+func importTargetKey(nameKey, providerKey, scope string, scopeID uint) string {
+	return fmt.Sprintf("%s\x00%s\x00%s\x00%d", nameKey, providerKey, scope, scopeID)
+}
+
+// importTargetRef 是人类可读的关联边标识（用于 details.ref）。
+func importTargetRef(serviceName, providerRef, scope string, scopeID uint) string {
+	if scope == model.RouterScopeGlobal {
+		return serviceName + "→" + providerRef
+	}
+	return fmt.Sprintf("%s→%s@%s:%d", serviceName, providerRef, scope, scopeID)
+}
+
+// importModelRef 是人类可读的上游模型标识（用于 details.ref）。
 func importModelRef(provider, modelID string) string {
 	switch {
 	case provider == "":
@@ -543,8 +778,8 @@ func importModelRef(provider, modelID string) string {
 	}
 }
 
-// importModelZeroPatch 返回创建后需要补写的零值字段（见 importModels 中说明）。
-func importModelZeroPatch(item importModel) map[string]any {
+// importModelZeroPatch 返回创建后需要补写的零值字段（见 importProviderModels 中说明）。
+func importModelZeroPatch(item importProviderModel) map[string]any {
 	patch := make(map[string]any)
 	if item.Enabled != nil && !*item.Enabled {
 		patch["enabled"] = false
