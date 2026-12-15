@@ -31,6 +31,8 @@ import (
 	"aigate/internal/config"
 	"aigate/internal/crypto"
 	"aigate/internal/event"
+	"aigate/internal/guardrail"
+	_ "aigate/internal/guardrail/keyword" // 空导入：init() 注册 keyword kind，Start 加载快照前必须完成
 	"aigate/internal/httpx"
 	"aigate/internal/model"
 	"aigate/internal/provider"
@@ -128,6 +130,20 @@ func run() error {
 		return err
 	}
 
+	// 护栏引擎：全进程唯一实例。Start 首次加载快照失败必须拒绝启动——
+	// 否则引擎会带着空快照静默运行（既没有 TTL 刷新，也没有运行记录写入器）。
+	eng := guardrail.NewEngine(store)
+	if err := eng.Start(context.Background()); err != nil {
+		return fmt.Errorf("start guardrail engine: %w", err)
+	}
+	// 运行记录保留期（0 = 不清理）；保留期 > 0 时启动即清一次，此后每小时一次。
+	// stop 由 defer 调用，保证任何返回路径都不留下操作已关闭 store 的 goroutine。
+	stopGuardrailRunRetention := startGuardrailRunRetention(
+		store,
+		time.Duration(cfg.GuardrailRunRetentionDays)*24*time.Hour,
+	)
+	defer stopGuardrailRunRetention()
+
 	// 计价数据源：数据面与计费写操作共用同一个实例，管理面写入后经它失效进程内缓存。
 	billingSource := billing.NewStoreSource(store)
 	// 计价只在异步消费侧进行（队列满即丢，绝不阻塞数据面）。
@@ -169,6 +185,7 @@ func run() error {
 
 	// Responses 有状态能力：站点级存储开关 + 保留期清理循环（保留期 0 = 永不清理）。
 	proxyHandler := proxy.NewHandler(store, usage, cfg.QuotaExceededStatus)
+	proxyHandler.SetGuardrailEngine(eng)
 	// auto 伪模型路由取价目：与记账共用同一个 billingSource，复用其缓存与失效机制。
 	proxyHandler.SetAutoPriceSource(billingSource)
 	proxyHandler.SetMaxRequestBodyBytes(int64(cfg.MaxRequestBodyMB) << 20)
@@ -189,7 +206,7 @@ func run() error {
 	if cfg.RequestLog != "none" {
 		reader = plugin
 	}
-	admin.Register(mux, store, billingSource, reader, nil)
+	admin.Register(mux, store, billingSource, reader, eng)
 	userapi.Register(mux, store)
 
 	// 管控 WebUI：静态资源挂在 /ui/，根路径跳转过去；其余未匹配路径保持 404。
@@ -235,6 +252,8 @@ func run() error {
 			cfg.ResponseRetentionDays,
 			"response_background_timeout",
 			cfg.ResponseBackgroundTimeout.String(),
+			"guardrail_run_retention_days",
+			cfg.GuardrailRunRetentionDays,
 			"request_log",
 			cfg.RequestLog,
 		)
@@ -249,7 +268,8 @@ func run() error {
 	case <-ctx.Done():
 	}
 
-	// 优雅停机：停新请求 → 排空请求日志 → 卸载事件投递器 → 排空用量与事件队列（各自受停机预算约束）→ 退出。
+	// 优雅停机：停新请求 → 排空请求日志 → 卸载事件投递器 → 排空护栏运行记录、
+	// 用量与事件队列（各自受停机预算约束）→ 退出。
 	slog.Info("shutting down")
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -260,6 +280,11 @@ func run() error {
 	// 排空请求日志：与其余 Stop 共用同一 10s 停机预算；plugin.Close() 由 writer.Stop 负责。
 	writer.Stop(shutdownCtx)
 	event.SetDefault(nil)
+	// eng.Stop 会 close(ch)，之后在途请求的 Submit 只增 Dropped 计数、尾部审计静默丢失；
+	// 因此必须排在 srv.Shutdown 排空被护栏保护的数据面 handler 之后（共用同一 10s 预算）。
+	if err := eng.Stop(shutdownCtx); err != nil {
+		slog.Warn("guardrail engine stop incomplete", "error", err)
+	}
 	usage.Stop(shutdownCtx)
 	dispatcher.Stop(shutdownCtx)
 	slog.Info("stopped",
@@ -268,6 +293,52 @@ func run() error {
 		"request_log_dropped", writer.Dropped(),
 	)
 	return nil
+}
+
+// guardrailRunPruneInterval 是护栏运行记录的清理周期（与 webhook 投递记录清理一致，每小时一次）。
+const guardrailRunPruneInterval = time.Hour
+
+// startGuardrailRunRetention 在 retention > 0 时启动过期运行记录清理循环。
+// 返回停用函数（cancel + 等待 goroutine 退出），由调用方 defer；≤ 0 时不启动任何 goroutine。
+func startGuardrailRunRetention(store *model.Store, retention time.Duration) func() {
+	if retention <= 0 {
+		return func() {}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	// 启动即清一次（覆盖停机期间累积的旧记录），不依赖 goroutine 的调度时序；
+	// 形态照 event/dispatcher.go 的 pruneLoop（周期清理 + 失败只 slog.Warn）。
+	pruneGuardrailRuns(store, retention)
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(guardrailRunPruneInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				pruneGuardrailRuns(store, retention)
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
+// pruneGuardrailRuns 删除创建时间早于「现在 − 保留期」的运行记录；失败只记 Warn（不中断循环）。
+func pruneGuardrailRuns(store *model.Store, retention time.Duration) {
+	before := time.Now().UTC().Add(-retention)
+	n, err := store.DeleteGuardrailRunsBefore(context.Background(), before)
+	if err != nil {
+		slog.Warn("prune guardrail runs failed", "error", err)
+		return
+	}
+	if n > 0 {
+		slog.Info("pruned guardrail runs", "rows", n, "retention", retention.String())
+	}
 }
 
 // bootstrapAdmin 确保存在初始管理员：

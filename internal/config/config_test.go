@@ -317,3 +317,56 @@ func TestLoad_RequestLogConfigFilePath(t *testing.T) {
 		t.Fatalf("路径未生效：%q", cfg.RequestLogConfigFile)
 	}
 }
+
+// 护栏运行记录保留期：与另两个按天计的保留期共用 >= 0 与 <= 36500 校验；
+// 默认 0 = 不清理，flag 优先于 env。
+func TestGuardrailRetentionValidation(t *testing.T) {
+	cfg, err := config.Load(nil)
+	if err != nil {
+		t.Fatalf("Load(nil) err = %v", err)
+	}
+	if cfg.GuardrailRunRetentionDays != 0 {
+		t.Fatalf("default GuardrailRunRetentionDays = %d, want 0 (不清理)", cfg.GuardrailRunRetentionDays)
+	}
+
+	cases := []struct {
+		name    string
+		args    []string
+		wantSub string
+	}{
+		{
+			"negative retention",
+			[]string{"-guardrail-run-retention-days", "-1"},
+			"guardrail-run-retention-days must be >= 0",
+		},
+		{
+			"retention just above the bound",
+			[]string{"-guardrail-run-retention-days", "36501"},
+			"guardrail-run-retention-days must be <= 36500",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := config.Load(tc.args)
+			if err == nil || !strings.Contains(err.Error(), tc.wantSub) {
+				t.Fatalf("Load(%v) err = %v, want substring %q", tc.args, err, tc.wantSub)
+			}
+		})
+	}
+	t.Run("zero passes", func(t *testing.T) {
+		cfg, err := config.Load([]string{"-guardrail-run-retention-days", "0"})
+		if err != nil || cfg.GuardrailRunRetentionDays != 0 {
+			t.Fatalf("0 应通过且不清理：retention=%v err=%v", cfg, err)
+		}
+	})
+
+	t.Setenv("AIGATE_GUARDRAIL_RUN_RETENTION_DAYS", "30")
+	cfg, err = config.Load(nil)
+	if err != nil || cfg.GuardrailRunRetentionDays != 30 {
+		t.Fatalf("env 未生效：retention=%v err=%v", cfg, err)
+	}
+	cfg, err = config.Load([]string{"-guardrail-run-retention-days", "7"})
+	if err != nil || cfg.GuardrailRunRetentionDays != 7 {
+		t.Fatalf("flag 应覆盖 env：retention=%v err=%v", cfg, err)
+	}
+}
