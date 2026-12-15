@@ -83,6 +83,7 @@ test("manual entry wins over a fetched duplicate", async ({ page }) => {
   await expect(page.getByRole("checkbox", { name: "mock-model-e2e" })).toBeChecked();
   // 上游返回的另一个模型取消勾选：本用例只验证「手动优先」，不该把无关模型写进共享库。
   await page.getByRole("checkbox", { name: "mock-model-fallback" }).uncheck();
+  await page.getByRole("checkbox", { name: "mock-model-rich" }).uncheck();
 
   // 手动再登记同名模型：拉取那一行变成不可选，最终只建一条且带手动填的窗口。
   // 显示名取唯一值，避免与其他 spec 的模型名撞车（密钥页的模型下拉按名字显示）。

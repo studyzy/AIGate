@@ -14,6 +14,15 @@ const server = http.createServer((req, res) => {
           data: [
             { id: "mock-model-e2e", object: "model" },
             { id: "mock-model-fallback", object: "model" },
+            {
+              id: "mock-model-rich",
+              object: "model",
+              name: "Rich Mock",
+              context_window: 200000,
+              max_output_tokens: 64000,
+              input_modalities: ["text", "image"],
+              effort: { supported_levels: ["low", "high"] },
+            },
           ],
         }),
       );

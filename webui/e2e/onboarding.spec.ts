@@ -17,6 +17,7 @@ test("guides an empty install to a working key", async ({ page }) => {
   await page.getByRole("button", { name: "Fetch models" }).click();
   await expect(page.getByRole("checkbox", { name: "mock-model-e2e" })).toBeChecked();
   await expect(page.getByRole("checkbox", { name: "mock-model-fallback" })).toBeChecked();
+  await page.getByRole("checkbox", { name: "mock-model-rich" }).uncheck();
   await page.getByRole("button", { name: "Save" }).click();
 
   const providerRow = page.getByText("openai", { exact: true }).first();
