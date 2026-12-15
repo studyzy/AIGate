@@ -87,17 +87,22 @@ type BindingInfo struct {
 	EffortLevels    string `json:"effort_levels"`
 }
 
-// Candidate 是 auto 路由的候选模型：该密钥绑定、且当前可解析的模型。
+// Candidate 是路由候选：auto 路由沿用密钥绑定池，新解析链由关联边 JOIN 上游构造。
 // 与 BindingInfo 分开定义，是因为候选池需要 ModelType（排除决策协议）与 Currency（比价），
 // 而 BindingInfo 是对外展示视图，不应因路由需求而膨胀。
+// AIModelID 与 SortOrder 是过渡字段，旧解析链删除时一并清理。
 type Candidate struct {
-	AIModelID uint
-	ModelID   string
-	ModelName string
-	Provider  string
-	ModelType string
-	Currency  string
-	SortOrder int
+	AIModelID       uint
+	ProviderModelID uint
+	ModelID         string
+	ModelName       string
+	Provider        string
+	ModelType       string
+	Currency        string
+	Priority        int
+	Scope           string
+	ContextWindow   int
+	SortOrder       int
 }
 
 // Resolved 是一次数据面请求解析出的目标模型。

@@ -52,3 +52,24 @@ func NormalizeRouterScope(scope string, scopeID uint) (string, uint, error) {
 	}
 	return scope, scopeID, nil
 }
+
+// targetScopesBySpecificity 返回关联边分档顺序：越具体越靠前。
+func targetScopesBySpecificity() []string {
+	return []string{RouterScopeKey, RouterScopeUser, RouterScopeGroup, RouterScopeGlobal}
+}
+
+// TargetsMatchScope 报告关联边的作用域是否命中此密钥。
+func TargetsMatchScope(t ServiceModelTarget, key *APIKey) bool {
+	switch t.Scope {
+	case RouterScopeKey:
+		return t.ScopeID == key.ID
+	case RouterScopeUser:
+		return t.ScopeID == key.UserID
+	case RouterScopeGroup:
+		// 未分组（GroupID = 0）的密钥不匹配任何 group 级边。
+		return key.GroupID != 0 && t.ScopeID == key.GroupID
+	case RouterScopeGlobal:
+		return true
+	}
+	return false
+}

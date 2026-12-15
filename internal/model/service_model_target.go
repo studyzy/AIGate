@@ -15,11 +15,15 @@ package model
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"gorm.io/gorm"
 )
+
+// ErrNoUsableTarget 表示最具体档已命中，但档内没有可用候选（不降档到更宽作用域）。
+var ErrNoUsableTarget = errors.New("no usable target in most specific scope")
 
 // ServiceModelTarget 下游模型到上游模型的关联边，承载作用域与顺序元数据。
 // 四元组 (service_model_id, provider_model_id, scope, scope_id) 唯一；
@@ -122,4 +126,49 @@ func (s *Store) ListServiceModelTargets(ctx context.Context, serviceModelID uint
 		return nil, fmt.Errorf("list service model targets: %w", err)
 	}
 	return rows, nil
+}
+
+// MatchTargets 分档取候选：按 key > user > group > global 找最具体档，只返回该档内
+// 全部可用候选（targets.enabled 与上游 enabled 都为真），按 (priority, provider_model_id) 排序。
+//
+// 「档命中」= 该 scope 存在命中此密钥的边（不论 enabled）；命中即定档，
+// 档内无可用候选返回 ErrNoUsableTarget，不再降档。刻意不复用 MatchModelRouter：
+// 后者会在某档无启用命中时降档且只返回一条规则。
+func (s *Store) MatchTargets(ctx context.Context, serviceModelID uint, key *APIKey) ([]Candidate, error) {
+	edges, err := s.ListServiceModelTargets(ctx, serviceModelID)
+	if err != nil {
+		return nil, err
+	}
+	for _, scope := range targetScopesBySpecificity() {
+		var ids []uint
+		for _, t := range edges {
+			if t.Scope == scope && TargetsMatchScope(t, key) {
+				ids = append(ids, t.ID)
+			}
+		}
+		if len(ids) == 0 {
+			continue
+		}
+		var out []Candidate
+		err := s.db.WithContext(ctx).Model(&ServiceModelTarget{}).
+			Joins("JOIN ai_models ON ai_models.id = service_model_targets.provider_model_id").
+			Where("service_model_targets.id IN ?", ids).
+			Where("service_model_targets.enabled = ? AND ai_models.enabled = ?", true, true).
+			Select("service_model_targets.provider_model_id AS provider_model_id," +
+				" service_model_targets.priority AS priority, service_model_targets.scope AS scope," +
+				" ai_models.id AS ai_model_id, ai_models.model_id AS model_id," +
+				" ai_models.model_name AS model_name, ai_models.provider AS provider," +
+				" ai_models.model_type AS model_type, ai_models.currency AS currency," +
+				" ai_models.context_window AS context_window").
+			Order("service_model_targets.priority ASC, service_model_targets.provider_model_id ASC").
+			Scan(&out).Error
+		if err != nil {
+			return nil, fmt.Errorf("match service model targets: %w", err)
+		}
+		if len(out) == 0 {
+			return nil, ErrNoUsableTarget
+		}
+		return out, nil
+	}
+	return nil, ErrNoUsableTarget
 }
