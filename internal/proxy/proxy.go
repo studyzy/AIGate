@@ -79,7 +79,7 @@ type Handler struct {
 	// 装配阶段由 SetAutoPriceSource 设置，运行期只读，故不需要加锁；为 nil 时策略无法比价。
 	autoPrices PriceSource
 
-	// routerBreakers 是按 router 隔离的进程内熔断器（自带锁，并发安全）。
+	// routerBreakers 是按 service model 隔离的进程内熔断器（自带锁，并发安全）。
 	routerBreakers breakerStates
 
 	// modelBreakers 是按上游模型隔离的进程内熔断器（自带锁，并发安全）。
@@ -560,7 +560,7 @@ func (h *Handler) resolveAndCheckQuota(
 	res.ServiceModelID = svc.ID
 	res.Candidates = candidates
 
-	slog.Info("service model routing decision",
+	slog.Debug("service model routing decision",
 		"key_id", key.ID, "service_model_id", svc.ID, "provider_model_id", res.ProviderModelID,
 		"cause", result.Cause, "model", res.ModelID)
 	// 响应头只回告实际选中的上游 model_id；X-AIGate-Router-Id 已随 model_routers 退役。

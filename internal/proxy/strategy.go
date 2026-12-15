@@ -212,6 +212,10 @@ func selectCandidate(
 		Request:      in.Request,
 		Now:          in.Now,
 	}, deps)
+	serviceModelID := uint(0)
+	if in.ServiceModel != nil {
+		serviceModelID = in.ServiceModel.ID
+	}
 	if err == nil {
 		for _, c := range candidates {
 			if c.ProviderModelID == result.ProviderModelID {
@@ -219,10 +223,10 @@ func selectCandidate(
 			}
 		}
 		slog.Warn("routing strategy returned a candidate outside the set",
-			"provider_model_id", result.ProviderModelID, "cause", result.Cause)
+			"service_model_id", serviceModelID, "provider_model_id", result.ProviderModelID, "cause", result.Cause)
 	} else {
 		slog.Warn("routing strategy could not decide, using first candidate",
-			"error", err, "cause", result.Cause)
+			"service_model_id", serviceModelID, "error", err)
 	}
 	first := candidates[0]
 	return first, RouteResult{

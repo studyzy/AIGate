@@ -45,6 +45,20 @@ func candidatesForKind(pool []model.Candidate, kind IngressKind) []model.Candida
 	return out
 }
 
+// candidatesKind 从候选集推断入口种类（预览契约里没有 kind 参数）：
+// 全为决策协议时按决策入口预览，其余按 chat 入口，与线上链的互补过滤口径一致。
+func candidatesKind(pool []model.Candidate) IngressKind {
+	if len(pool) == 0 {
+		return KindChat
+	}
+	for _, c := range pool {
+		if !provider.IsDecisionModelType(c.ModelType) {
+			return KindChat
+		}
+	}
+	return KindDecision
+}
+
 // estimateTokens 是请求规模的粗略估算：按 UTF-8 字符数除以 4。
 //
 // 仓库没有 tokenizer，也不引入依赖；这个比例只用于「要不要短路」的阈值判断，

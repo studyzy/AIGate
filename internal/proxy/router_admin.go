@@ -80,7 +80,8 @@ func (h *Handler) Preview(
 	if err != nil {
 		return dto.RouterPreviewResult{}, fmt.Errorf("match targets: %w", err)
 	}
-	candidates := candidatesForKind(pool, KindChat)
+	// 预览契约没有入口 kind：从候选集推断，避免决策型下游名被误判成配置错误。
+	candidates := candidatesForKind(pool, candidatesKind(pool))
 	if len(candidates) == 0 {
 		return dto.RouterPreviewResult{}, errors.New("this service model has no routable candidates")
 	}

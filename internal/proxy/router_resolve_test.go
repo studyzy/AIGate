@@ -340,3 +340,27 @@ func TestPreviewResultContract(t *testing.T) {
 		}
 	}
 }
+
+// 决策协议候选的下游名（/v1/decisions 的正常形态）也必须能预览：
+// 预览契约里没有入口 kind，不能因硬编码 chat 过滤而误报「没有可路由候选」。
+func TestPreviewDecisionOnlyServiceModel(t *testing.T) {
+	a := newAutoEnv(t, respondConstantJSON(http.StatusOK,
+		`{"model":"decider","answers":[],"usage":{"input_tokens":5,"output_tokens":0}}`))
+	first := a.mustCreateDecisionModel(t, "decider-one")
+	second := a.mustCreateDecisionModel(t, "decider-two")
+	svc := a.mustCreateService(t, "decision-svc", 999999)
+	a.addTarget(t, svc, first.ID, 0)
+	a.addTarget(t, svc, second.ID, 1)
+	key, _ := a.bindKey(t, svc.ID)
+
+	h := proxy.NewHandler(a.store, a.usage, 429)
+	out, err := h.Preview(ctx(), svc.ID, key.ID, map[string]any{
+		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("Preview on a decision-only service model must succeed: %v", err)
+	}
+	if out.ServiceModelID != svc.ID || out.ProviderModelID != first.ID || out.ModelID != "decider-one" {
+		t.Fatalf("Preview = %+v, want the first decision-protocol candidate", out)
+	}
+}

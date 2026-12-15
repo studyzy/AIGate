@@ -116,7 +116,7 @@ func (decisionStrategy) Describe() StrategyDescriptor {
 			{Key: "max_chars", Type: "int", Title: "Prompt budget (chars)",
 				Description: "Longest conversation text sent to the decision model.", Default: decisionDefaults.MaxChars, Min: &min1},
 			{Key: "timeout_ms", Type: "int", Title: "Decision timeout (ms)",
-				Description: "Hard deadline for one decision call; on expiry the request falls back to the key's primary model.",
+				Description: "Hard deadline for one decision call; on expiry the request falls back to the first candidate by (priority, provider_model_id).",
 				Default:     decisionDefaults.TimeoutMs, Min: &min1},
 			{Key: "cooldown_seconds", Type: "int", Title: "Circuit cooldown (s)",
 				Description: "After a failed decision call, routing falls back without calling it for this long.",
@@ -203,7 +203,7 @@ type pricedCandidate struct {
 // Select 实现 Strategy：短路 → 决策模型 → 结论。
 //
 // 返回 error 表示本策略无法给出结论（未配置决策模型、决策失败、未知选择等），
-// 调用方统一回退 primary。
+// 调用方按策略不变量兜底到候选集首个（见 strategy.go 的 selectCandidate）。
 func (decisionStrategy) Select(ctx context.Context, cfg json.RawMessage, in RouteInput, deps StrategyDeps) (RouteResult, error) {
 	c := parseDecisionConfig(cfg)
 

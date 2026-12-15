@@ -100,3 +100,32 @@ func TestCandidatesForKindComplement(t *testing.T) {
 		t.Fatalf("decision candidates = %+v, want only the decision model", decision)
 	}
 }
+
+// 预览没有入口 kind 参数：从候选集推断（全决策 → 决策入口，其余 → chat 入口）。
+func TestCandidatesKind(t *testing.T) {
+	cases := []struct {
+		name string
+		pool []model.Candidate
+		want IngressKind
+	}{
+		{"all decision candidates", []model.Candidate{
+			{ProviderModelID: 1, ModelType: model.ModelTypeDecisions},
+			{ProviderModelID: 2, ModelType: model.ModelTypeSystemOne},
+		}, KindDecision},
+		{"mixed candidates", []model.Candidate{
+			{ProviderModelID: 1, ModelType: model.ModelTypeDecisions},
+			{ProviderModelID: 2, ModelType: model.ModelTypeOpenAI},
+		}, KindChat},
+		{"chat only", []model.Candidate{
+			{ProviderModelID: 1, ModelType: model.ModelTypeOpenAI},
+		}, KindChat},
+		{"empty", nil, KindChat},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := candidatesKind(tc.pool); got != tc.want {
+				t.Fatalf("candidatesKind = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
