@@ -530,6 +530,15 @@ func (s *guardrailSink) Abort(err error) {
 	s.statusCode = 0
 }
 
+// abortGuardrailSink 是内层降级/重试循环调用 Abort 的唯一入口（设计 §5.4：
+// 「上游中途失败时由入口层调 sink.Abort(err) 丢弃缓冲内容」）。
+// 未启用护栏时 w 是普通 ResponseWriter，这里是空操作，行为逐字不变。
+func abortGuardrailSink(w http.ResponseWriter, err error) {
+	if s, ok := w.(*guardrailSink); ok {
+		s.Abort(err)
+	}
+}
+
 // release 把缓冲内容按原状态码下发给真实 writer；直通模式下等价于补写残留缓冲。
 func (s *guardrailSink) release() {
 	if !s.headerSent {

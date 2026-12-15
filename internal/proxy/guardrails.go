@@ -60,10 +60,12 @@ const (
 // init 装配响应侧日志副本的投递点（设计 §5.5 的「一次日志回调里扫描两侧」）。
 //
 // 调用时机约定（与 guardrailSink 的分工）：
-//   - 请求侧：runChatPreCall 在 pre_call 之后投递，含被 pre_call 拒绝的请求；
+//   - 请求侧：三个入口各自在 pre_call 之后投递，含被 pre_call 拒绝的请求；
 //   - 响应侧非流式：logUsageDeferred 在上游响应写出完成后投递，累积文本传 nil；
 //   - 响应侧流式：guardrailSink.commitStream 在流结束后经 responseLogCopyHook 投递，
 //     累积文本传 s.streamTexts()（对齐 complete_streaming_response 优先）。
+//   - 请求/响应两侧的文本副本按 Meta.Route 取各自协议形态，复用请求侧/响应侧
+//     Surface 的 Units() 与 Messages()，不重复实现形态解析。
 //
 // 用钩子装配而不是直接调函数，是为了让两个并行改动的文件互不产生编译期依赖。
 func init() { responseLogCopyHook = deliverGuardrailResponseLogCopy }
@@ -498,8 +500,31 @@ func chatRequestLogSnapshot(body map[string]any) guardrail.RequestSnapshot {
 	return snap
 }
 
+// guardrailRequestLogSnapshot 按入口形态从日志事件的请求数据里抽值类型副本
+// （§5.5 的 copy.deepcopy）。chat 走 chatRequestLogSnapshot，另外两个入口复用
+// 对应请求 Surface 的 Units()/Messages()：只取字符串，绝不把 body 的 map 交给异步任务。
+func guardrailRequestLogSnapshot(route string, body map[string]any) guardrail.RequestSnapshot {
+	var surface guardrail.Surface
+	switch route {
+	case guardrailAnthropicRoute:
+		surface = guardrail.NewAnthropicRequestSurface(body)
+	case responsesRoute:
+		surface = guardrail.NewResponsesRequestSurface(body)
+	default:
+		return chatRequestLogSnapshot(body)
+	}
+	var snap guardrail.RequestSnapshot
+	for _, u := range surface.Units() {
+		if u.Text != "" {
+			snap.Texts = append(snap.Texts, u.Text)
+		}
+	}
+	snap.Messages = surface.Messages()
+	return snap
+}
+
 // submitGuardrailRequestLogCopy 投递请求侧日志副本：Meta 只在此处改写为 logging_only，
-// 数据面原有的 pre_call Meta 不受影响。
+// 数据面原有的 pre_call Meta 不受影响。三个入口共用。
 func submitGuardrailRequestLogCopy(eng *guardrail.Engine, meta guardrail.Meta, reqBody map[string]any) {
 	if eng == nil {
 		return
@@ -508,7 +533,7 @@ func submitGuardrailRequestLogCopy(eng *guardrail.Engine, meta guardrail.Meta, r
 	m.Event = guardrail.EventLoggingOnly
 	m.InputType = "request"
 	if d := eng.LoggingDispatcher(); d != nil {
-		d.SubmitRequest(chatRequestLogSnapshot(reqBody), m)
+		d.SubmitRequest(guardrailRequestLogSnapshot(meta.Route, reqBody), m)
 	}
 }
 
@@ -680,6 +705,19 @@ func newChatResponseSurface(body []byte) (guardrail.Surface, error) {
 	return guardrail.NewChatResponseSurface(parsed), nil
 }
 
+// newResponsesResponseSurface 是 Responses 非流式响应侧 Surface 的构造器。
+// 返回 nil Surface 表示「不是 JSON 对象」：Commit 原样放行、不拦截。
+func newResponsesResponseSurface(body []byte) (guardrail.Surface, error) {
+	var parsed map[string]any
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, nil
+	}
+	if parsed == nil {
+		return nil, nil
+	}
+	return guardrail.NewResponsesResponseSurface(parsed), nil
+}
+
 // chatResponseLogTexts 从日志事件的非流式响应 body 里抽出文本副本（result）。
 // 流式响应只读这里会拿到空文本，因此取数顺序由 deliverGuardrailResponseLogCopy 裁决。
 func chatResponseLogTexts(body []byte) []string {
@@ -699,6 +737,32 @@ func chatResponseLogTexts(body []byte) []string {
 	return texts
 }
 
+// responseLogTexts 按入口形态从非流式响应 body 里抽 result 文本副本：
+// chat 用 choices[*].message.content；Anthropic / Responses 复用各自响应
+// Surface 的 Units()（content[*].text / output[*].content[*].text）。
+func responseLogTexts(route string, body []byte) []string {
+	var parsed map[string]any
+	if err := json.Unmarshal(body, &parsed); err != nil || parsed == nil {
+		return nil
+	}
+	var surface guardrail.Surface
+	switch route {
+	case guardrailAnthropicRoute:
+		surface = guardrail.NewAnthropicResponseSurface(parsed)
+	case responsesRoute:
+		surface = guardrail.NewResponsesResponseSurface(parsed)
+	default:
+		return chatResponseLogTexts(body)
+	}
+	var texts []string
+	for _, u := range surface.Units() {
+		if u.Text != "" {
+			texts = append(texts, u.Text)
+		}
+	}
+	return texts
+}
+
 // deliverGuardrailResponseLogCopy 在响应侧结束后投递 logging_only 响应副本。
 //
 // 响应文本的固定取数顺序：优先 complete_streaming_response /
@@ -709,7 +773,8 @@ func deliverGuardrailResponseLogCopy(s *guardrailSink, completeStreaming []strin
 	if s == nil || s.eng == nil {
 		return
 	}
-	texts := guardrail.ResponseTextsFromLogEvent(completeStreaming, chatResponseLogTexts(s.buf.Bytes()))
+	texts := guardrail.ResponseTextsFromLogEvent(completeStreaming,
+		responseLogTexts(s.meta.Route, s.buf.Bytes()))
 	if len(texts) == 0 {
 		return // 没有响应文本：pre_call 拒绝的请求只跑请求侧（§5.5）。
 	}
@@ -738,8 +803,8 @@ func (h *Handler) logUsageDeferred(
 	start time.Time,
 ) {
 	// 非流式：上游响应 body 已写进 sink 缓冲，此处投递响应侧日志副本（§5.5）。
-	// 流式由 commitStream 经 responseLogCopyHook 在流结束后投递，不在这里。
-	if s, ok := w.(*guardrailSink); ok {
+	// 流式由 commitStream 经 responseLogCopyHook 在流结束后投递，不在这里（避免双投）。
+	if s, ok := w.(*guardrailSink); ok && !s.meta.Stream {
 		deliverGuardrailResponseLogCopy(s, nil)
 	}
 	if sink, ok := w.(*guardrailSink); ok && sink.eng != nil {

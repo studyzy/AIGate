@@ -103,7 +103,9 @@ func TestResponsesMaskUpstreamSeesMasked(t *testing.T) {
 			strings.Replace(requestBody, "%s", "mock-responses", 1))
 		defer resp.Body.Close()
 		assertStatus(t, resp, http.StatusOK)
-		assertOutcome(t, resp, "mask")
+		// 响应侧 sink 接上后，Commit 的 post_call 结论（本例无响应侧护栏 → allow）
+		// 覆盖 pre_call 的 mask，与 chat 入口同口径：Outcome 是最终裁决。
+		assertOutcome(t, resp, "allow")
 		if got := resp.Header.Get("X-AIGate-Guardrails"); got != "resp-pre-mask" {
 			t.Fatalf("X-AIGate-Guardrails = %q, want resp-pre-mask（点名护栏已执行）", got)
 		}
@@ -213,7 +215,9 @@ func TestResponsesBackgroundRunsPreCallOnly(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// 4. 已知限 2：store:true 的 GET 回放原文（v1 明确不对落库内容做脱敏）
+// 4. 已知限 2：客户端已被 post_call 脱敏，但 store:true 的 GET 回放原文
+//    （v1 明确不对落库内容做脱敏）。升级后的断言能区分「post_call 跑了但没改写」
+//    与「post_call 根本没跑」——后者会让客户端也拿到原文，本用例必红。
 // ---------------------------------------------------------------------------
 
 func TestResponsesGetReplayNotMasked(t *testing.T) {
@@ -227,7 +231,13 @@ func TestResponsesGetReplayNotMasked(t *testing.T) {
 
 	resp := e.postResponses(t, token, `{"model":"mock-responses","input":"hi","store":true}`)
 	assertStatus(t, resp, http.StatusOK)
-	out := decodeResponsesBody(t, readBody(t, resp))
+	// 客户端侧：响应侧护栏必须真的执行过（sink 接在降级循环之外、Commit 跑 After）。
+	clientBody := readBody(t, resp)
+	if strings.Contains(clientBody, "native answer") || !strings.Contains(clientBody, "[MASKED]") {
+		t.Fatalf("客户端响应体 = %q, want post_call 已脱敏内容", clientBody)
+	}
+	assertOutcome(t, resp, "mask")
+	out := decodeResponsesBody(t, clientBody)
 	id, _ := out["id"].(string)
 	if !strings.HasPrefix(id, "resp_") {
 		t.Fatalf("response.id = %q, want 网关 resp_ id", id)

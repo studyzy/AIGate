@@ -228,6 +228,7 @@ func (h *Handler) forwardChatWithFallback(
 		target := h.nextFallbackTarget(chain, tried)
 		if target == nil {
 			// 链已用尽：按最后一次失败回写（调用方在循环内已处理，这里只是防御）。
+			abortGuardrailSink(w, nil)
 			httpx.WriteError(w, http.StatusBadGateway, msgUpstreamConnect)
 			return
 		}
@@ -262,7 +263,13 @@ func (h *Handler) forwardChatWithFallback(
 			}
 			h.observeAttempt(target, outcome)
 			if outcome.err != nil && !wrote {
+				abortGuardrailSink(w, outcome.err)
 				httpx.WriteError(w, http.StatusBadGateway, msgUpstreamConnect)
+			}
+			// 上游流中途失败且已写出字节：内层按 committed 语义收尾，缓冲内容
+			// 必须丢弃，Commit 不再跑 After（§5.4）。
+			if outcome.err != nil && wrote {
+				abortGuardrailSink(w, outcome.err)
 			}
 			return
 		}
@@ -284,12 +291,17 @@ func (h *Handler) forwardChatWithFallback(
 			if isUpstreamBodyReadError(outcome.err) {
 				h.logUsage(key, target, nil, http.StatusInternalServerError, start)
 			}
+			abortGuardrailSink(w, outcome.err)
 			httpx.WriteError(w, http.StatusBadGateway, msgUpstreamConnect)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(statusCode)
 		_, _ = w.Write(result.Body)
+		// 降级循环写出非 2xx 时以错误收尾：Abort 保留内层错误响应、令 Commit 直接放行。
+		if statusCode >= http.StatusBadRequest {
+			abortGuardrailSink(w, nil)
+		}
 		// 护栏启用时把记账推迟到 sink.Commit：post_call 可能把结论改成 block（400），
 		// 而 token 已经在上游消耗，用量行必须记最终状态码（设计 §5.1、§5.7）。
 		h.logUsageDeferred(w, key, target, result.Usage, statusCode, start)
@@ -333,7 +345,9 @@ func (h *Handler) chatStreamAttempt(
 		usage = result.Usage
 	}
 	if result != nil || statusCode != 0 {
-		h.logUsage(key, target, usage, statusCode, start)
+		// 护栏启用时 w 是 sink：推迟到 Commit 按最终状态码记账（§5.7），
+		// buffer block 的 400 才能进用量行；引擎为 nil 时逐字等价于原 logUsage。
+		h.logUsageDeferred(w, key, target, usage, statusCode, start)
 	}
 	return attemptOutcome{committed: sw.wrote}, sw.wrote
 }

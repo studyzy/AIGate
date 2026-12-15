@@ -333,6 +333,9 @@ func (h *Handler) runAnthropicPreCall(
 	// 不剥离就会把 metadata.guardrails 发给只接受 user_id 的 Anthropic 上游。
 	stripped := guardrail.StripGuardrailMetadata(reqBody)
 	surface := guardrail.NewAnthropicRequestSurface(reqBody)
+	// logging_only 的请求副本在 pre_call 之后投递（§5.5）：defer 覆盖 block/error
+	// 等全部提前返回，被拒绝的请求也只跑请求侧；副本只含字符串。
+	defer submitGuardrailRequestLogCopy(h.guardrails, meta, reqBody)
 	dec, err := h.guardrails.Before(r.Context(), surface, meta)
 	if err != nil {
 		status, _, message := guardrailErrorResponse(err)
@@ -577,6 +580,7 @@ func (h *Handler) forwardAnthropicWithFallback(
 	for attempt := 0; ; attempt++ {
 		target := h.nextFallbackTarget(chain, tried)
 		if target == nil {
+			abortGuardrailSink(w, nil)
 			writeAnthropicError(w, http.StatusBadGateway, kindAPIError, msgUpstreamConnect)
 			return
 		}
@@ -603,6 +607,7 @@ func (h *Handler) forwardAnthropicWithFallback(
 					// null body 传给 provider 会发出空请求体，得到无声的 400。
 					slog.Error("anthropic fallback body rewrite failed",
 						"error", "rewrite returned nil", "model", target.ModelID)
+					abortGuardrailSink(w, nil)
 					writeAnthropicError(w, http.StatusInternalServerError, kindAPIError, msgInternalError)
 					return
 				}
@@ -620,7 +625,12 @@ func (h *Handler) forwardAnthropicWithFallback(
 		if outcome.err != nil && !outcome.committed {
 			// 链已用尽（或该失败不可 fallback）且尚未写出任何字节：回写 502。
 			// 错误细节只进日志，不回显给调用方（避免泄漏内网地址/拓扑）。
+			abortGuardrailSink(w, outcome.err)
 			writeAnthropicError(w, http.StatusBadGateway, kindAPIError, msgUpstreamConnect)
+		}
+		// 上游流中途失败（已写出字节）：缓冲由 sink 丢弃，内层照常按 committed 收尾。
+		if outcome.err != nil && outcome.committed {
+			abortGuardrailSink(w, outcome.err)
 		}
 		return
 	}
@@ -767,6 +777,7 @@ func (h *Handler) openAIConversionAttempt(
 			if tw.Wrote() {
 				// 已写出部分事件后中断：不补发收尾事件，让客户端感知到流不完整。
 				slog.Error("upstream stream error after output", "error", err, "model", target.ModelID)
+				abortGuardrailSink(w, err)
 				h.logUsageDeferred(w, key, target, streamResultUsage(result), http.StatusBadGateway, start)
 				return attemptOutcome{committed: true}
 			}
