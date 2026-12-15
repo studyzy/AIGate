@@ -231,6 +231,16 @@ func (s *Store) CreateGuardrailRun(ctx context.Context, r *GuardrailRun) error {
 	return nil
 }
 
+// GetGuardrailRun 按自增 ID 查询单条运行记录（不存在时返回 gorm.ErrRecordNotFound，
+// 调用方用 IsNotFound 判定）；供管理面运行记录详情接口使用。
+func (s *Store) GetGuardrailRun(ctx context.Context, id uint) (*GuardrailRun, error) {
+	var r GuardrailRun
+	if err := s.db.WithContext(ctx).First(&r, id).Error; err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
 // CreateGuardrailRuns 批量落运行记录（异步 writer 的刷写路径）；空批次为 no-op。
 func (s *Store) CreateGuardrailRuns(ctx context.Context, runs []GuardrailRun) error {
 	if len(runs) == 0 {

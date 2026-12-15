@@ -412,6 +412,27 @@ func TestCreateGuardrailRun(t *testing.T) {
 	}
 }
 
+// TestGetGuardrailRun 覆盖详情接口按自增 ID 取单条运行记录，以及不存在的 ID。
+func TestGetGuardrailRun(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+	run := &model.GuardrailRun{RequestID: "req-detail", GuardrailID: 7, GuardrailName: "pii",
+		Kind: "keyword", Stage: "pre_call", Action: "block", Detail: `{"rule":"r1"}`}
+	if err := store.CreateGuardrailRun(ctx, run); err != nil {
+		t.Fatalf("create run: %v", err)
+	}
+	got, err := store.GetGuardrailRun(ctx, run.ID)
+	if err != nil {
+		t.Fatalf("get run: %v", err)
+	}
+	if got.ID != run.ID || got.RequestID != "req-detail" || got.Detail != run.Detail {
+		t.Errorf("GetGuardrailRun = %+v, want id %d / req-detail / detail 原样", got, run.ID)
+	}
+	if _, err := store.GetGuardrailRun(ctx, 99999); !model.IsNotFound(err) {
+		t.Errorf("不存在的 ID 应返回 IsNotFound，实得 %v", err)
+	}
+}
+
 // TestCreateGuardrailRuns 覆盖批量写入（异步 writer 的落库路径）与空批次。
 func TestCreateGuardrailRuns(t *testing.T) {
 	store := newTestStore(t)

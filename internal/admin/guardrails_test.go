@@ -1,0 +1,703 @@
+//
+//
+// Tencent is pleased to support the open source community by making Tencent Cloud AIGate available.
+//
+// Copyright (C) 2026 Tencent.
+// All rights reserved.
+//
+// If you have downloaded a copy of the Tencent Cloud AIGate source code from Tencent,
+// please note that Tencent Cloud AIGate source code is licensed under the Apache 2.0 License,
+// A copy of the Apache 2.0 License is included in this file.
+//
+//
+
+package admin_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"aigate/internal/admin"
+	"aigate/internal/billing"
+	"aigate/internal/guardrail"
+	_ "aigate/internal/guardrail/keyword" // 注册 keyword 类型（测试装配等价 main 的空导入）
+	"aigate/internal/httpx"
+	"aigate/internal/model"
+)
+
+// ---------------------------------------------------------------------------
+// 夹具与响应结构
+// ---------------------------------------------------------------------------
+
+// newGuardrailServer 装配带真实护栏引擎的管理面服务；引擎只做一次同步 Reload，
+// 不启动 TTL 刷新与运行记录写入器（测试不需要后台 goroutine）。
+func newGuardrailServer(t *testing.T) (*httptest.Server, *model.Store, string, *guardrail.Engine) {
+	t.Helper()
+	store := newTestStore(t)
+	eng := guardrail.NewEngine(store)
+	if err := eng.Reload(context.Background()); err != nil {
+		t.Fatalf("initial guardrail reload: %v", err)
+	}
+	mux := http.NewServeMux()
+	admin.Register(mux, store, billing.NewStoreSource(store), nil, eng)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	_, token := seedAdmin(t, store)
+	return srv, store, token, eng
+}
+
+type guardrailBindingItem struct {
+	ID          uint   `json:"id"`
+	GuardrailID uint   `json:"guardrail_id"`
+	Scope       string `json:"scope"`
+	TargetID    uint   `json:"target_id"`
+	Enabled     bool   `json:"enabled"`
+}
+
+type guardrailRuntimeItem struct {
+	Invalid             bool   `json:"invalid"`
+	LastError           string `json:"last_error"`
+	EffectiveStreamMode string `json:"effective_stream_mode"`
+	DowngradeReason     string `json:"downgrade_reason"`
+}
+
+type guardrailItem struct {
+	ID              uint                   `json:"id"`
+	Name            string                 `json:"name"`
+	Kind            string                 `json:"kind"`
+	Enabled         bool                   `json:"enabled"`
+	EventHooks      []string               `json:"event_hooks"`
+	Action          string                 `json:"action"`
+	ActionEffective bool                   `json:"action_effective"`
+	FailureMode     string                 `json:"failure_mode"`
+	StreamMode      string                 `json:"stream_mode"`
+	TimeoutMS       int                    `json:"timeout_ms"`
+	Config          map[string]any         `json:"config"`
+	Bindings        []guardrailBindingItem `json:"bindings"`
+	Runtime         guardrailRuntimeItem   `json:"runtime"`
+}
+
+type guardrailListResp struct {
+	Items []guardrailItem `json:"items"`
+}
+
+type guardrailBindingsResp struct {
+	Bindings []guardrailBindingItem `json:"bindings"`
+}
+
+type guardrailResultItem struct {
+	GuardrailName string   `json:"guardrail_name"`
+	Kind          string   `json:"kind"`
+	Action        string   `json:"action"`
+	Reason        string   `json:"reason"`
+	Categories    []string `json:"categories"`
+	LatencyMS     int      `json:"latency_ms"`
+}
+
+type guardrailTestResp struct {
+	Action  string                `json:"action"`
+	Results []guardrailResultItem `json:"results"`
+	Note    string                `json:"note"`
+}
+
+type guardrailRunItem struct {
+	ID            uint            `json:"id"`
+	RequestID     string          `json:"request_id"`
+	GuardrailID   uint            `json:"guardrail_id"`
+	GuardrailName string          `json:"guardrail_name"`
+	Action        string          `json:"action"`
+	Detail        json.RawMessage `json:"detail"`
+}
+
+type guardrailRunsResp struct {
+	Runs     []guardrailRunItem `json:"runs"`
+	Total    int64              `json:"total"`
+	Page     int                `json:"page"`
+	PageSize int                `json:"page_size"`
+}
+
+// keywordBody 返回一份合法的最小 keyword 创建请求（省略 enabled / failure_mode 等默认字段）。
+func keywordBody(name string) map[string]any {
+	return map[string]any{
+		"name":        name,
+		"kind":        "keyword",
+		"event_hooks": []string{"pre_call"},
+		"config": map[string]any{
+			"words": []map[string]any{{"value": "forbidden", "action": "block"}},
+		},
+	}
+}
+
+// createGuardrail 经管理面创建护栏并返回创建响应。
+func createGuardrail(t *testing.T, srv *httptest.Server, token string, body map[string]any) guardrailItem {
+	t.Helper()
+	status, raw := doRequest(t, srv, http.MethodPost, "/admin/guardrails", token, body)
+	assertStatus(t, status, http.StatusCreated, raw)
+	return mustDecode[guardrailItem](t, raw)
+}
+
+// ---------------------------------------------------------------------------
+// Step 1: 写入校验
+// ---------------------------------------------------------------------------
+
+func TestCreateGuardrailValidation(t *testing.T) {
+	srv, _, token, _ := newGuardrailServer(t)
+
+	cases := []struct {
+		name    string
+		mutate  func(map[string]any)
+		wantSub string
+	}{
+		{"empty name", func(b map[string]any) { b["name"] = "" }, "name"},
+		{"name too long", func(b map[string]any) { b["name"] = strings.Repeat("x", 129) }, "name"},
+		{"unknown kind", func(b map[string]any) { b["kind"] = "bogus" }, "unknown guardrail kind"},
+		{"during_call rejected", func(b map[string]any) { b["event_hooks"] = []string{"during_call"} }, "v1"},
+		{"empty event hooks", func(b map[string]any) { b["event_hooks"] = []string{} }, "event_hooks"},
+		{"keyword action mask", func(b map[string]any) { b["action"] = "mask" }, "mask"},
+		{"http action written", func(b map[string]any) {
+			b["kind"] = "http"
+			b["action"] = "block"
+		}, "does not accept"},
+		{"llm_judge failure_mode written", func(b map[string]any) {
+			b["kind"] = "llm_judge"
+			b["failure_mode"] = "fail_open"
+		}, "does not accept"},
+		{"keyword failure_mode fail_open", func(b map[string]any) { b["failure_mode"] = "fail_open" }, "fail_closed"},
+		{"timeout too small", func(b map[string]any) { b["timeout_ms"] = 99 }, "timeout_ms"},
+		{"timeout too large", func(b map[string]any) { b["timeout_ms"] = 60001 }, "timeout_ms"},
+		{"bad stream mode", func(b map[string]any) { b["stream_mode"] = "replay" }, "stream_mode"},
+		{"unknown config field", func(b map[string]any) {
+			b["config"] = map[string]any{
+				"words":   []map[string]any{{"value": "forbidden", "action": "block"}},
+				"unknown": true,
+			}
+		}, "unknown field"},
+		{"unknown top-level field", func(b map[string]any) { b["unknown"] = true }, "unknown field"},
+		{"http url points at data plane", func(b map[string]any) {
+			b["kind"] = "http"
+			b["config"] = map[string]any{"url": "http://127.0.0.1:8080/v1/chat/completions"}
+		}, "/v1/"},
+		{"http credential missing", func(b map[string]any) {
+			b["kind"] = "http"
+			b["config"] = map[string]any{"url": "https://upstream.example/check", "credential_id": 9999}
+		}, "credential"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := keywordBody("invalid-" + strings.ReplaceAll(tc.name, " ", "-"))
+			tc.mutate(body)
+			status, raw := doRequest(t, srv, http.MethodPost, "/admin/guardrails", token, body)
+			assertStatus(t, status, http.StatusBadRequest, raw)
+			msg := decodeError(t, raw).Error.Message
+			if !strings.Contains(msg, tc.wantSub) {
+				t.Fatalf("error message %q does not contain %q", msg, tc.wantSub)
+			}
+		})
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Step 2: enabled 显式落库 + 写后 Reload
+// ---------------------------------------------------------------------------
+
+func TestCreateGuardrailPersistsEnabledAndReloads(t *testing.T) {
+	srv, store, token, eng := newGuardrailServer(t)
+
+	// enabled 未传：列已无 GORM 默认值，必须由管理面显式解析并落库。
+	created := createGuardrail(t, srv, token, keywordBody("default-enabled"))
+	if !created.Enabled {
+		t.Fatal("enabled omitted want true")
+	}
+	if created.FailureMode != "fail_closed" {
+		t.Errorf("failure_mode = %q, want fail_closed", created.FailureMode)
+	}
+	if created.Action != "block" || created.ActionEffective {
+		t.Errorf("action = %q effective = %v, want block / false", created.Action, created.ActionEffective)
+	}
+	if created.TimeoutMS != 5000 || created.StreamMode != "observe" {
+		t.Errorf("timeout_ms = %d stream_mode = %q, want 5000 / observe", created.TimeoutMS, created.StreamMode)
+	}
+	row, err := store.GetGuardrailByName(context.Background(), "default-enabled")
+	if err != nil {
+		t.Fatalf("read stored guardrail: %v", err)
+	}
+	if !row.Enabled {
+		t.Error("stored enabled = false, want true")
+	}
+	if row.FailureMode != "fail_closed" {
+		t.Errorf("stored failure_mode = %q, want fail_closed (must not rely on column default)", row.FailureMode)
+	}
+	if st := eng.RuntimeState(created.ID); st.Invalid {
+		t.Errorf("runtime invalid after create: %s", st.LastError)
+	}
+
+	// 写成功后必须同步 Reload：/test 立刻能看到刚创建的护栏（否则要等 30s TTL）。
+	status, raw := doRequest(t, srv, http.MethodPost,
+		"/admin/guardrails/"+itoa(created.ID)+"/test", token,
+		map[string]any{"texts": []string{"forbidden"}})
+	assertStatus(t, status, http.StatusOK, raw)
+	if got := mustDecode[guardrailTestResp](t, raw).Action; got != "block" {
+		t.Errorf("test action = %q, want block (engine must reload after create)", got)
+	}
+
+	// 显式 false 也必须落库（无 default 标签，不能靠「零值补偿 UPDATE」）。
+	disabledBody := keywordBody("explicit-disabled")
+	disabledBody["enabled"] = false
+	disabled := createGuardrail(t, srv, token, disabledBody)
+	if disabled.Enabled {
+		t.Error("explicit enabled=false was not honored")
+	}
+	stored, err := store.GetGuardrailByName(context.Background(), "explicit-disabled")
+	if err != nil {
+		t.Fatalf("read disabled guardrail: %v", err)
+	}
+	if stored.Enabled {
+		t.Error("stored enabled=true, want false")
+	}
+	// 停用护栏仍可在测试面板试跑。
+	status, raw = doRequest(t, srv, http.MethodPost,
+		"/admin/guardrails/"+itoa(disabled.ID)+"/test", token,
+		map[string]any{"texts": []string{"forbidden"}})
+	assertStatus(t, status, http.StatusOK, raw)
+	if got := mustDecode[guardrailTestResp](t, raw).Action; got != "block" {
+		t.Errorf("disabled guardrail test action = %q, want block", got)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Step 3: CRUD 往返
+// ---------------------------------------------------------------------------
+
+func TestGuardrailCRUDRoundTrip(t *testing.T) {
+	srv, store, token, eng := newGuardrailServer(t)
+	created := createGuardrail(t, srv, token, keywordBody("round-trip"))
+
+	status, raw := doRequest(t, srv, http.MethodGet, "/admin/guardrails", token, nil)
+	assertStatus(t, status, http.StatusOK, raw)
+	list := mustDecode[guardrailListResp](t, raw)
+	if len(list.Items) != 1 || list.Items[0].ID != created.ID {
+		t.Fatalf("list items = %+v, want one with id %d", list.Items, created.ID)
+	}
+	if list.Items[0].Runtime.EffectiveStreamMode != "observe" {
+		t.Errorf("runtime.effective_stream_mode = %q, want observe", list.Items[0].Runtime.EffectiveStreamMode)
+	}
+
+	status, raw = doRequest(t, srv, http.MethodGet, "/admin/guardrails/"+itoa(created.ID), token, nil)
+	assertStatus(t, status, http.StatusOK, raw)
+	detail := mustDecode[guardrailItem](t, raw)
+	if detail.Config == nil || detail.Config["words"] == nil {
+		t.Errorf("detail config missing words: %v", detail.Config)
+	}
+
+	// 局部更新：只传 enabled=false、timeout_ms 与新配置，其余字段保持。
+	status, raw = doRequest(t, srv, http.MethodPut, "/admin/guardrails/"+itoa(created.ID), token,
+		map[string]any{
+			"enabled": false, "timeout_ms": 1200,
+			"config": map[string]any{
+				"words": []map[string]any{{"value": "changed", "action": "block"}},
+			},
+		})
+	assertStatus(t, status, http.StatusOK, raw)
+	updated := mustDecode[guardrailItem](t, raw)
+	if updated.Enabled || updated.TimeoutMS != 1200 {
+		t.Errorf("updated = %+v, want enabled=false timeout_ms=1200", updated)
+	}
+	if updated.Name != "round-trip" || updated.FailureMode != "fail_closed" {
+		t.Errorf("partial update changed other fields: %+v", updated)
+	}
+	stored, err := store.GetGuardrail(context.Background(), created.ID)
+	if err != nil {
+		t.Fatalf("read updated guardrail: %v", err)
+	}
+	if stored.Enabled || stored.TimeoutMS != 1200 {
+		t.Errorf("stored = %+v, want enabled=false timeout_ms=1200", stored)
+	}
+	if st := eng.RuntimeState(created.ID); st.Invalid {
+		t.Errorf("runtime invalid after update: %s", st.LastError)
+	}
+	// 更新后也必须 Reload：测试面板立刻看到新配置。
+	status, raw = doRequest(t, srv, http.MethodPost, "/admin/guardrails/"+itoa(created.ID)+"/test", token,
+		map[string]any{"texts": []string{"changed"}})
+	assertStatus(t, status, http.StatusOK, raw)
+	if got := mustDecode[guardrailTestResp](t, raw).Action; got != "block" {
+		t.Errorf("test action after update = %q, want block (engine must reload after update)", got)
+	}
+
+	status, raw = doRequest(t, srv, http.MethodDelete, "/admin/guardrails/"+itoa(created.ID), token, nil)
+	assertStatus(t, status, http.StatusOK, raw)
+	if _, err := store.GetGuardrail(context.Background(), created.ID); !model.IsNotFound(err) {
+		t.Errorf("guardrail still exists after delete: %v", err)
+	}
+	// 删除后也必须 Reload：旧快照里的护栏不应还能试跑。
+	status, raw = doRequest(t, srv, http.MethodPost, "/admin/guardrails/"+itoa(created.ID)+"/test", token,
+		map[string]any{"texts": []string{"changed"}})
+	assertStatus(t, status, http.StatusServiceUnavailable, raw)
+	status, raw = doRequest(t, srv, http.MethodGet, "/admin/guardrails/"+itoa(created.ID), token, nil)
+	assertStatus(t, status, http.StatusNotFound, raw)
+	status, raw = doRequest(t, srv, http.MethodGet, "/admin/guardrails/0", token, nil)
+	assertStatus(t, status, http.StatusBadRequest, raw)
+}
+
+func TestGuardrailBindingsReplaceAndCleanup(t *testing.T) {
+	srv, store, token, _ := newGuardrailServer(t)
+	created := createGuardrail(t, srv, token, keywordBody("bind-me"))
+	modelID := createModel(t, srv, token, "bound-model", "openai-completions")
+	ownerID := seedOwner(t, store)
+	key := createKey(t, srv, token, ownerID, nil)
+
+	path := "/admin/guardrails/" + itoa(created.ID) + "/bindings"
+	bindings := []map[string]any{
+		{"scope": "site", "target_id": 0, "enabled": true},
+		{"scope": "model", "target_id": modelID},
+		{"scope": "key", "target_id": key.ID, "enabled": false},
+	}
+	status, raw := doRequest(t, srv, http.MethodPut, path, token, map[string]any{"bindings": bindings})
+	assertStatus(t, status, http.StatusOK, raw)
+	got := mustDecode[guardrailBindingsResp](t, raw)
+	if len(got.Bindings) != 3 {
+		t.Fatalf("bindings = %+v, want 3", got.Bindings)
+	}
+	if got.Bindings[0].Scope != "site" || !got.Bindings[0].Enabled {
+		t.Errorf("site binding = %+v, want enabled", got.Bindings[0])
+	}
+	if got.Bindings[2].Enabled {
+		t.Error("key binding enabled=false was not honored")
+	}
+	status, raw = doRequest(t, srv, http.MethodGet, path, token, nil)
+	assertStatus(t, status, http.StatusOK, raw)
+	if rows := mustDecode[guardrailBindingsResp](t, raw).Bindings; len(rows) != 3 {
+		t.Errorf("GET bindings = %+v, want 3", rows)
+	}
+
+	// 整体替换：旧绑定必须消失。
+	status, raw = doRequest(t, srv, http.MethodPut, path, token,
+		map[string]any{"bindings": []map[string]any{{"scope": "site"}}})
+	assertStatus(t, status, http.StatusOK, raw)
+	rows, err := store.ListGuardrailBindings(context.Background(), created.ID)
+	if err != nil {
+		t.Fatalf("list bindings: %v", err)
+	}
+	if len(rows) != 1 || rows[0].Scope != "site" || rows[0].TargetID != 0 {
+		t.Errorf("bindings after replace = %+v, want one site binding", rows)
+	}
+
+	bad := []struct {
+		name    string
+		payload map[string]any
+	}{
+		{"bad scope", map[string]any{"bindings": []map[string]any{{"scope": "team"}}}},
+		{"site with target", map[string]any{"bindings": []map[string]any{{"scope": "site", "target_id": 1}}}},
+		{"model without target", map[string]any{"bindings": []map[string]any{{"scope": "model"}}}},
+		{"missing model target", map[string]any{"bindings": []map[string]any{{"scope": "model", "target_id": 9999}}}},
+		{"duplicate", map[string]any{"bindings": []map[string]any{{"scope": "site"}, {"scope": "site"}}}},
+	}
+	for _, tc := range bad {
+		status, raw = doRequest(t, srv, http.MethodPut, path, token, tc.payload)
+		assertStatus(t, status, http.StatusBadRequest, raw)
+	}
+	// 失败后原有绑定保持不变（事务内校验）。
+	rows, err = store.ListGuardrailBindings(context.Background(), created.ID)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("bindings changed after failed replace: %+v, err %v", rows, err)
+	}
+
+	status, raw = doRequest(t, srv, http.MethodDelete, "/admin/guardrails/"+itoa(created.ID), token, nil)
+	assertStatus(t, status, http.StatusOK, raw)
+	rows, err = store.ListGuardrailBindings(context.Background(), created.ID)
+	if err != nil {
+		t.Fatalf("list bindings after delete: %v", err)
+	}
+	if len(rows) != 0 {
+		t.Errorf("bindings not cleaned on delete: %+v", rows)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 测试面板、错误映射
+// ---------------------------------------------------------------------------
+
+func TestGuardrailTestEndpoint(t *testing.T) {
+	srv, store, token, eng := newGuardrailServer(t)
+	body := keywordBody("test-panel")
+	body["event_hooks"] = []string{"post_call"} // 故意不含 pre_call
+	created := createGuardrail(t, srv, token, body)
+	path := "/admin/guardrails/" + itoa(created.ID) + "/test"
+
+	status, raw := doRequest(t, srv, http.MethodPost, path, token, map[string]any{
+		"texts":    []string{"forbidden"},
+		"metadata": map[string]any{"model": "gpt-4o", "stage": "pre_call"},
+	})
+	assertStatus(t, status, http.StatusOK, raw)
+	resp := mustDecode[guardrailTestResp](t, raw)
+	if resp.Action != "block" || len(resp.Results) != 1 {
+		t.Fatalf("test response = %+v, want block with one result", resp)
+	}
+	if resp.Results[0].GuardrailName != "test-panel" || resp.Results[0].Kind != "keyword" {
+		t.Errorf("result = %+v", resp.Results[0])
+	}
+	if !strings.Contains(strings.ToLower(resp.Note), "event_hooks") {
+		t.Errorf("test response must state it is not restricted by event_hooks: %q", resp.Note)
+	}
+
+	// 测试接口不写 guardrail_runs。
+	runs, _, err := store.ListGuardrailRuns(context.Background(), model.GuardrailRunQuery{})
+	if err != nil {
+		t.Fatalf("list runs: %v", err)
+	}
+	if len(runs) != 0 {
+		t.Errorf("test endpoint wrote %d run rows, want 0", len(runs))
+	}
+	status, raw = doRequest(t, srv, http.MethodGet, "/admin/guardrail-runs", token, nil)
+	assertStatus(t, status, http.StatusOK, raw)
+	if got := mustDecode[guardrailRunsResp](t, raw).Total; got != 0 {
+		t.Errorf("runs total = %d, want 0", got)
+	}
+
+	status, raw = doRequest(t, srv, http.MethodPost, path, token, map[string]any{"texts": []string{}})
+	assertStatus(t, status, http.StatusBadRequest, raw)
+
+	// 快照里配置无效的护栏 → ErrGuardrailUnavailable → 503（不允许静默跳过）。
+	invalid := &model.Guardrail{
+		Name: "invalid-config", Kind: "keyword", Enabled: true,
+		EventHooks: `["pre_call"]`, Action: "block", FailureMode: "fail_closed",
+		StreamMode: "observe", TimeoutMS: 3000, Config: `{}`,
+	}
+	if err := store.CreateGuardrail(context.Background(), invalid); err != nil {
+		t.Fatalf("create invalid guardrail: %v", err)
+	}
+	if err := eng.Reload(context.Background()); err != nil {
+		t.Fatalf("reload engine: %v", err)
+	}
+	if st := eng.RuntimeState(invalid.ID); !st.Invalid {
+		t.Fatal("invalid config should be marked invalid in runtime state")
+	}
+	status, raw = doRequest(t, srv, http.MethodPost,
+		"/admin/guardrails/"+itoa(invalid.ID)+"/test", token,
+		map[string]any{"texts": []string{"forbidden"}})
+	assertStatus(t, status, http.StatusServiceUnavailable, raw)
+
+	// 未加载的护栏 → ErrGuardrailUnavailable → 503。
+	status, raw = doRequest(t, srv, http.MethodPost, "/admin/guardrails/99999/test", token,
+		map[string]any{"texts": []string{"forbidden"}})
+	assertStatus(t, status, http.StatusServiceUnavailable, raw)
+	if msg := decodeError(t, raw).Error.Message; !strings.Contains(msg, "not loaded") {
+		t.Errorf("503 message = %q, want guardrail unavailable detail", msg)
+	}
+}
+
+// TestGuardrailErrorStatusMapping 钉死三个哨兵的 HTTP 映射（含包装错误）。
+func TestGuardrailErrorStatusMapping(t *testing.T) {
+	cases := []struct {
+		err  error
+		want int
+	}{
+		{guardrail.ErrUnknownGuardrail, http.StatusBadRequest},
+		{fmt.Errorf("wrapped: %w", guardrail.ErrUnknownGuardrail), http.StatusBadRequest},
+		{guardrail.ErrInvalidConfig, http.StatusBadRequest},
+		{fmt.Errorf("wrapped: %w", guardrail.ErrInvalidConfig), http.StatusBadRequest},
+		{guardrail.ErrGuardrailUnavailable, http.StatusServiceUnavailable},
+		{fmt.Errorf("wrapped: %w", guardrail.ErrGuardrailUnavailable), http.StatusServiceUnavailable},
+		{errors.New("boom"), http.StatusInternalServerError},
+		{nil, http.StatusInternalServerError},
+	}
+	for _, tc := range cases {
+		if got := admin.GuardrailErrorStatus(tc.err); got != tc.want {
+			t.Errorf("GuardrailErrorStatus(%v) = %d, want %d", tc.err, got, tc.want)
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 能力表与预置库
+// ---------------------------------------------------------------------------
+
+func TestGuardrailKindsAndPresets(t *testing.T) {
+	srv, _, token, _ := newGuardrailServer(t)
+
+	status, raw := doRequest(t, srv, http.MethodGet, "/admin/guardrails/kinds", token, nil)
+	assertStatus(t, status, http.StatusOK, raw)
+	var kinds struct {
+		Items []struct {
+			Name               string   `json:"name"`
+			Actions            []string `json:"actions"`
+			SupportsMask       bool     `json:"supports_mask"`
+			Events             []string `json:"events"`
+			FailureModes       []string `json:"failure_modes"`
+			DefaultFailureMode string   `json:"default_failure_mode"`
+			BufferOK           bool     `json:"buffer_ok"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &kinds); err != nil {
+		t.Fatalf("decode kinds: %v", err)
+	}
+	names := make([]string, 0, len(kinds.Items))
+	for _, k := range kinds.Items {
+		names = append(names, k.Name)
+	}
+	if !sort.StringsAreSorted(names) {
+		t.Errorf("kinds not sorted: %v", names)
+	}
+	want := guardrail.Registered()
+	if len(names) != len(want) {
+		t.Fatalf("kinds = %v, want registered %v", names, want)
+	}
+	for i := range want {
+		if names[i] != want[i] {
+			t.Fatalf("kinds = %v, want registered %v", names, want)
+		}
+	}
+	for _, k := range kinds.Items {
+		if k.Name != "keyword" {
+			continue
+		}
+		if !k.SupportsMask || k.BufferOK || k.DefaultFailureMode != "fail_closed" {
+			t.Errorf("keyword capability = %+v", k)
+		}
+		if len(k.Actions) == 0 || len(k.Events) != 3 || len(k.FailureModes) != 1 {
+			t.Errorf("keyword capability lists = %+v", k)
+		}
+	}
+
+	status, raw = doRequest(t, srv, http.MethodGet, "/admin/guardrails/presets", token, nil)
+	assertStatus(t, status, http.StatusOK, raw)
+	var presets struct {
+		Items []struct {
+			Name          string `json:"name"`
+			Category      string `json:"category"`
+			Description   string `json:"description"`
+			Embedded      bool   `json:"embedded"`
+			Contextual    bool   `json:"contextual"`
+			DefaultAction string `json:"default_action"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &presets); err != nil {
+		t.Fatalf("decode presets: %v", err)
+	}
+	if len(presets.Items) < 80 {
+		t.Fatalf("presets count = %d, want >= 80", len(presets.Items))
+	}
+	presetNames := make([]string, 0, len(presets.Items))
+	withAction := 0
+	for _, p := range presets.Items {
+		presetNames = append(presetNames, p.Name)
+		if !p.Embedded || p.Category == "" {
+			t.Errorf("preset %q missing embedded/category", p.Name)
+		}
+		if p.DefaultAction != "" {
+			withAction++
+		}
+	}
+	if !sort.StringsAreSorted(presetNames) {
+		t.Error("presets not sorted")
+	}
+	if withAction != 9 {
+		t.Errorf("presets with default action = %d, want 9", withAction)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 运行记录查询
+// ---------------------------------------------------------------------------
+
+func TestGuardrailRunsQuery(t *testing.T) {
+	srv, store, token, _ := newGuardrailServer(t)
+	created := createGuardrail(t, srv, token, keywordBody("run-source"))
+	base := time.Now().UTC().Add(-time.Hour)
+	for i := 0; i < 3; i++ {
+		run := &model.GuardrailRun{
+			RequestID:     fmt.Sprintf("req-%d", i),
+			GuardrailID:   created.ID,
+			GuardrailName: "run-source",
+			Kind:          "keyword",
+			Stage:         "pre_call",
+			Action:        "block",
+			Detail:        `{"rule":"r1"}`,
+			CreatedAt:     base.Add(time.Duration(i) * time.Minute),
+		}
+		if err := store.CreateGuardrailRun(context.Background(), run); err != nil {
+			t.Fatalf("create run: %v", err)
+		}
+	}
+	other := &model.GuardrailRun{
+		RequestID: "other", GuardrailID: created.ID + 1, GuardrailName: "other",
+		Kind: "keyword", Stage: "post_call", Action: "allow", Detail: `{}`,
+		CreatedAt: base.Add(10 * time.Minute),
+	}
+	if err := store.CreateGuardrailRun(context.Background(), other); err != nil {
+		t.Fatalf("create other run: %v", err)
+	}
+
+	// 过滤 + 分页（page=2, page_size=2 → 倒序里取第 3、4 条）。
+	status, raw := doRequest(t, srv, http.MethodGet,
+		"/admin/guardrail-runs?guardrail_id="+itoa(created.ID)+"&page=1&page_size=2", token, nil)
+	assertStatus(t, status, http.StatusOK, raw)
+	page := mustDecode[guardrailRunsResp](t, raw)
+	if page.Total != 3 || page.Page != 1 || page.PageSize != 2 || len(page.Runs) != 2 {
+		t.Fatalf("page = %+v", page)
+	}
+	if page.Runs[0].RequestID != "req-2" {
+		t.Errorf("runs not sorted by created_at desc: %+v", page.Runs)
+	}
+	status, raw = doRequest(t, srv, http.MethodGet,
+		"/admin/guardrail-runs?guardrail_id="+itoa(created.ID)+"&page=2&page_size=2", token, nil)
+	assertStatus(t, status, http.StatusOK, raw)
+	if second := mustDecode[guardrailRunsResp](t, raw); len(second.Runs) != 1 || second.Runs[0].RequestID != "req-0" {
+		t.Errorf("second page = %+v", second)
+	}
+
+	// action / request_id / 时间范围过滤。
+	for _, path := range []string{
+		"/admin/guardrail-runs?action=allow",
+		"/admin/guardrail-runs?request_id=req-1",
+		"/admin/guardrail-runs?start=" + base.Add(-time.Minute).Format(time.RFC3339) +
+			"&end=" + base.Add(time.Minute).Format(time.RFC3339),
+	} {
+		status, raw = doRequest(t, srv, http.MethodGet, path, token, nil)
+		assertStatus(t, status, http.StatusOK, raw)
+		if got := mustDecode[guardrailRunsResp](t, raw).Total; got != 1 {
+			t.Errorf("%s total = %d, want 1", path, got)
+		}
+	}
+	status, raw = doRequest(t, srv, http.MethodGet, "/admin/guardrail-runs?page=abc", token, nil)
+	assertStatus(t, status, http.StatusBadRequest, raw)
+
+	// 详情：detail 以 JSON 对象返回。
+	status, raw = doRequest(t, srv, http.MethodGet, "/admin/guardrail-runs/"+itoa(page.Runs[0].ID), token, nil)
+	assertStatus(t, status, http.StatusOK, raw)
+	var detail guardrailRunItem
+	if err := json.Unmarshal(raw, &detail); err != nil {
+		t.Fatalf("decode run detail: %v", err)
+	}
+	if detail.ID != page.Runs[0].ID || string(detail.Detail) != `{"rule":"r1"}` {
+		t.Errorf("run detail = %+v", detail)
+	}
+	status, raw = doRequest(t, srv, http.MethodGet, "/admin/guardrail-runs/999999", token, nil)
+	assertStatus(t, status, http.StatusNotFound, raw)
+}
+
+// 未装配引擎时，管理面仍可读写护栏，测试面板按 503 明确拒绝。
+func TestGuardrailEndpointsWithoutEngine(t *testing.T) {
+	store := newTestStore(t)
+	mux := http.NewServeMux()
+	admin.Register(mux, store, billing.NewStoreSource(store), nil, nil)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	_, token := seedAdmin(t, store)
+
+	created := createGuardrail(t, srv, token, keywordBody("no-engine"))
+	status, raw := doRequest(t, srv, http.MethodGet, "/admin/guardrails", token, nil)
+	assertStatus(t, status, http.StatusOK, raw)
+	status, raw = doRequest(t, srv, http.MethodPost, "/admin/guardrails/"+itoa(created.ID)+"/test", token,
+		map[string]any{"texts": []string{"forbidden"}})
+	assertStatus(t, status, http.StatusServiceUnavailable, raw)
+}
+
+var _ = httpx.ErrorBody{}

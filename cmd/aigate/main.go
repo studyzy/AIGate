@@ -189,7 +189,7 @@ func run() error {
 	if cfg.RequestLog != "none" {
 		reader = plugin
 	}
-	admin.Register(mux, store, billingSource, reader)
+	admin.Register(mux, store, billingSource, reader, nil)
 	userapi.Register(mux, store)
 
 	// 管控 WebUI：静态资源挂在 /ui/，根路径跳转过去；其余未匹配路径保持 404。

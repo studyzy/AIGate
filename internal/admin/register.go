@@ -24,6 +24,7 @@ import (
 
 	"aigate/internal/auth"
 	"aigate/internal/billing"
+	"aigate/internal/guardrail"
 	"aigate/internal/model"
 	"aigate/internal/requestlog"
 )
@@ -34,7 +35,8 @@ import (
 // 必须经它失效进程内缓存（缓存没有自动失效钩子）。传入 nil 时写操作照常落库、只是不失效
 // 缓存——仅供未装配数据面的纯 HTTP 测试使用；生产装配必须传入真实实例。
 // logs 是请求日志读取器；为 nil 时两个请求日志读接口不注册（未启用该能力 → 404，语义诚实）。
-func Register(mux *http.ServeMux, store *model.Store, src *billing.StoreSource, logs requestlog.Reader) {
+// guardrails 是护栏引擎；为 nil 时护栏读接口仍可用、测试面板按 503 明确拒绝。
+func Register(mux *http.ServeMux, store *model.Store, src *billing.StoreSource, logs requestlog.Reader, guardrails *guardrail.Engine) {
 	m := http.NewServeMux()
 
 	m.HandleFunc("POST /admin/models", handleCreateModel(store, src))
@@ -114,6 +116,20 @@ func Register(mux *http.ServeMux, store *model.Store, src *billing.StoreSource, 
 	m.HandleFunc("GET /admin/webhooks/{id}/deliveries", handleListWebhookDeliveries(store))
 
 	m.HandleFunc("POST /admin/import", handleImport(store))
+
+	// 护栏管理面（设计 §6.3）：写操作成功后由 handler 同步 Reload 引擎快照。
+	m.HandleFunc("GET /admin/guardrails", handleListGuardrails(store, guardrails))
+	m.HandleFunc("POST /admin/guardrails", handleCreateGuardrail(store, guardrails))
+	m.HandleFunc("GET /admin/guardrails/kinds", handleGuardrailKinds())
+	m.HandleFunc("GET /admin/guardrails/presets", handleGuardrailPresets())
+	m.HandleFunc("GET /admin/guardrails/{id}", handleGetGuardrail(store, guardrails))
+	m.HandleFunc("PUT /admin/guardrails/{id}", handleUpdateGuardrail(store, guardrails))
+	m.HandleFunc("DELETE /admin/guardrails/{id}", handleDeleteGuardrail(store, guardrails))
+	m.HandleFunc("GET /admin/guardrails/{id}/bindings", handleGetGuardrailBindings(store))
+	m.HandleFunc("PUT /admin/guardrails/{id}/bindings", handlePutGuardrailBindings(store, guardrails))
+	m.HandleFunc("POST /admin/guardrails/{id}/test", handleGuardrailTest(guardrails))
+	m.HandleFunc("GET /admin/guardrail-runs", handleGuardrailRuns(store))
+	m.HandleFunc("GET /admin/guardrail-runs/{id}", handleGuardrailRunDetail(store))
 
 	mux.Handle("/admin/", auth.RequireAdmin(store, m))
 }
