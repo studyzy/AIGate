@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -242,7 +243,10 @@ func normalizeGuardrailWrite(ctx context.Context, store *model.Store, req *guard
 	}
 
 	// action：按 §动作优先级，http 写了即拒绝；llm_judge / decision_model 只接受 block|log。
-	capability := guardrailCapabilities[v.Kind]
+	capability, catalogued := guardrailCapabilities[v.Kind]
+	if !catalogued {
+		capability = defaultGuardrailCapability // 与 /kinds 的回退口径一致
+	}
 	if v.Kind == "http" {
 		if req.Action != nil {
 			return nil, errors.New("http guardrail does not accept top-level action")
@@ -288,6 +292,9 @@ func normalizeGuardrailWrite(ctx context.Context, store *model.Store, req *guard
 	default:
 		if v.FailureMode == "" {
 			v.FailureMode = capability.defaultFailureMode
+		}
+		if !slices.Contains(capability.failureModes, v.FailureMode) {
+			return nil, fmt.Errorf("invalid failure_mode %q for %s guardrail", v.FailureMode, v.Kind)
 		}
 	}
 
@@ -530,7 +537,19 @@ func handleUpdateGuardrail(store *model.Store, eng *guardrail.Engine) http.Handl
 		}
 		if req.Bindings != nil {
 			if err := replaceGuardrailBindings(r.Context(), store, id, *req.Bindings); err != nil {
-				writeMutationError(w, err)
+				// 护栏行已落库，绑定替换失败只是部分失败：先让本实例快照跟上 DB
+				// （否则管理员看到 400，却要等 30s TTL 才收敛），再显式回报部分成功。
+				slog.Error("guardrail bindings replacement failed after guardrail update",
+					"guardrail_id", id, "error", err)
+				if !reloadGuardrails(w, r, eng) {
+					return // 已写出 guardrail_reload_failed
+				}
+				status := http.StatusInternalServerError
+				if model.IsValidationError(err) {
+					status = http.StatusBadRequest
+				}
+				httpx.WriteError(w, status,
+					fmt.Sprintf("guardrail saved, but bindings were not replaced: %v", err))
 				return
 			}
 		}

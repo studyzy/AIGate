@@ -33,6 +33,17 @@ import (
 	"aigate/internal/model"
 )
 
+// uncataloguedKind 是一个已注册但未收录进管理面能力表的类型，用于钉死
+// 「按类型显式落 failure_mode，不依赖列默认值」的回退口径（Task 12/17 新增 kind 时会走到）。
+type uncataloguedKind struct{}
+
+func (uncataloguedKind) Name() string                   { return "admin-test-uncatalogued" }
+func (uncataloguedKind) Validate(json.RawMessage) error { return nil }
+func (uncataloguedKind) SupportsMask() bool             { return false }
+func (uncataloguedKind) Evaluate(context.Context, *guardrail.EvalInput, json.RawMessage) (*guardrail.Verdict, error) {
+	return &guardrail.Verdict{Action: guardrail.ActionAllow}, nil
+}
+
 // ---------------------------------------------------------------------------
 // 夹具与响应结构
 // ---------------------------------------------------------------------------
@@ -698,6 +709,102 @@ func TestGuardrailEndpointsWithoutEngine(t *testing.T) {
 	status, raw = doRequest(t, srv, http.MethodPost, "/admin/guardrails/"+itoa(created.ID)+"/test", token,
 		map[string]any{"texts": []string{"forbidden"}})
 	assertStatus(t, status, http.StatusServiceUnavailable, raw)
+}
+
+// TestGuardrailUpdateWithInvalidBindingsReloadsSnapshot 覆盖审查 Important #1：
+// PUT /{id} 带非法 bindings 时护栏行已落库，必须显式说明部分成功，且本实例快照
+// 必须立刻跟上 DB（否则最长 30 秒 TTL 内 DB 与运行态不一致）。
+func TestGuardrailUpdateWithInvalidBindingsReloadsSnapshot(t *testing.T) {
+	srv, store, token, _ := newGuardrailServer(t)
+	created := createGuardrail(t, srv, token, keywordBody("partial-success"))
+
+	status, raw := doRequest(t, srv, http.MethodPut, "/admin/guardrails/"+itoa(created.ID), token,
+		map[string]any{
+			"config": map[string]any{
+				"words": []map[string]any{{"value": "fresh", "action": "block"}},
+			},
+			"bindings": []map[string]any{{"scope": "bogus"}},
+		})
+	assertStatus(t, status, http.StatusBadRequest, raw)
+	if msg := decodeError(t, raw).Error.Message; !strings.Contains(msg, "guardrail saved, but bindings") {
+		t.Errorf("partial success must be explicit, got %q", msg)
+	}
+
+	// DB 行已改：快照必须同步，测试面板立刻看到新配置、看不到旧配置。
+	row, err := store.GetGuardrail(context.Background(), created.ID)
+	if err != nil {
+		t.Fatalf("read guardrail: %v", err)
+	}
+	if !strings.Contains(row.Config, "fresh") {
+		t.Fatalf("stored config = %q, want fresh", row.Config)
+	}
+	path := "/admin/guardrails/" + itoa(created.ID) + "/test"
+	status, raw = doRequest(t, srv, http.MethodPost, path, token, map[string]any{"texts": []string{"fresh"}})
+	assertStatus(t, status, http.StatusOK, raw)
+	if got := mustDecode[guardrailTestResp](t, raw).Action; got != "block" {
+		t.Errorf("test action for fresh = %q, want block (snapshot must match DB)", got)
+	}
+	status, raw = doRequest(t, srv, http.MethodPost, path, token, map[string]any{"texts": []string{"forbidden"}})
+	assertStatus(t, status, http.StatusOK, raw)
+	if got := mustDecode[guardrailTestResp](t, raw).Action; got != "allow" {
+		t.Errorf("test action for old keyword = %q, want allow", got)
+	}
+	bindings, err := store.ListGuardrailBindings(context.Background(), created.ID)
+	if err != nil {
+		t.Fatalf("list bindings: %v", err)
+	}
+	if len(bindings) != 0 {
+		t.Errorf("failed binding replacement leaked rows: %+v", bindings)
+	}
+}
+
+// TestUncataloguedKindFailureModeIsExplicit 覆盖审查 Minor #3：能力表未收录的已注册类型
+// 也要按回退能力显式落 failure_mode，并拒绝非法取值。
+func TestUncataloguedKindFailureModeIsExplicit(t *testing.T) {
+	guardrail.Register((uncataloguedKind{}).Name(), func(*guardrail.Deps) guardrail.Kind { return uncataloguedKind{} })
+	srv, store, token, _ := newGuardrailServer(t)
+
+	body := map[string]any{
+		"name": "uncatalogued", "kind": (uncataloguedKind{}).Name(),
+		"event_hooks": []string{"pre_call"}, "config": map[string]any{},
+	}
+	created := createGuardrail(t, srv, token, body)
+	if created.FailureMode == "" {
+		t.Error("failure_mode empty in response, want explicit default")
+	}
+	row, err := store.GetGuardrailByName(context.Background(), "uncatalogued")
+	if err != nil {
+		t.Fatalf("read stored guardrail: %v", err)
+	}
+	if row.FailureMode == "" {
+		t.Error("failure_mode empty in DB, must not rely on column default")
+	}
+
+	body["name"] = "uncatalogued-invalid"
+	body["failure_mode"] = "nonsense"
+	status, raw := doRequest(t, srv, http.MethodPost, "/admin/guardrails", token, body)
+	assertStatus(t, status, http.StatusBadRequest, raw)
+
+	// /kinds 的回退能力与写入口径一致。
+	status, raw = doRequest(t, srv, http.MethodGet, "/admin/guardrails/kinds", token, nil)
+	assertStatus(t, status, http.StatusOK, raw)
+	var kinds struct {
+		Items []struct {
+			Name               string `json:"name"`
+			DefaultFailureMode string `json:"default_failure_mode"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &kinds); err != nil {
+		t.Fatalf("decode kinds: %v", err)
+	}
+	for _, k := range kinds.Items {
+		if k.Name != (uncataloguedKind{}).Name() {
+			continue
+		}
+		if k.DefaultFailureMode != created.FailureMode {
+			t.Errorf("kinds default_failure_mode = %q, write path = %q", k.DefaultFailureMode, created.FailureMode)
+		}
+	}
 }
 
 var _ = httpx.ErrorBody{}
