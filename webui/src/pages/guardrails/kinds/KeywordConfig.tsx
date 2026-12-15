@@ -38,8 +38,17 @@ export function KeywordConfig({
   const { t } = useI18n();
   const words = asWords(config.words);
   const patterns = asPatterns(config.patterns);
-  // mask 只会出现在能力表 supports_mask=true 的类型的 actions 里，这里不额外硬编码。
+  // actions 是规则级合法动作（block/mask/log，mask 另受 supports_mask 门禁），
+  // 不是能力表的「可返回动作」。
   const fallbackAction = actions.includes("block") ? "block" : actions[0] ?? "block";
+
+  // 预置自带 action 是大写（MASK/BLOCK），且在加载期优先于引用处动作；
+  // UI 必须回显并落到 pattern.action，否则「显示 block、实际执行 mask」。
+  function presetAction(name: string): string {
+    const preset = presets.find((item) => item.name === name);
+    const normalized = (preset?.default_action ?? "").trim().toLowerCase();
+    return actions.includes(normalized) ? normalized : "";
+  }
 
   function patchWord(index: number, patch: Partial<WordRule>) {
     onChange({
@@ -153,15 +162,34 @@ export function KeywordConfig({
               </Field>
             </div>
             <div className="mt-2">
-              <Field label={t("keyword.patternPreset")}>
+              <Field
+                label={t("keyword.patternPreset")}
+                hint={
+                  presets.find((item) => item.name === pattern.preset)?.default_action
+                    ? t("keyword.presetDefaultAction", {
+                        action: presets.find((item) => item.name === pattern.preset)?.default_action ?? "",
+                      })
+                    : undefined
+                }
+              >
                 <Select
                   value={pattern.preset ?? ""}
-                  onChange={(e) => patchPattern(index, { preset: e.target.value, regex: "" })}
+                  onChange={(e) => {
+                    const name = e.target.value;
+                    // preset 与 name/regex 互斥；预置自带动作优先，回显并落到规则动作。
+                    patchPattern(index, {
+                      preset: name,
+                      regex: "",
+                      name: "",
+                      action: presetAction(name) || fallbackAction,
+                    });
+                  }}
                 >
                   <option value="">—</option>
                   {presets.map((preset) => (
                     <option key={preset.name} value={preset.name}>
                       {preset.name} · {preset.category}
+                      {preset.default_action ? " · " + preset.default_action : ""}
                       {preset.embedded ? " · " + t("keyword.presetEmbedded") : ""}
                       {preset.contextual ? " · " + t("keyword.presetContextual") : ""}
                     </option>

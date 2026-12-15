@@ -68,8 +68,12 @@ export function DecisionConfig({
                 <Input value={check.name ?? ""} onChange={(e) => patchCheck(index, { name: e.target.value })} />
               </Field>
               <Field label={t("decision.checkAction")}>
-                <Select value={check.action ?? ""} onChange={(e) => patchCheck(index, { action: e.target.value })}>
-                  {(actions.includes("log") ? actions : [...actions, "log"]).map((action) => (
+                <Select
+                  value={check.action ?? ""}
+                  data-testid={"decision-check-action-" + index}
+                  onChange={(e) => patchCheck(index, { action: e.target.value })}
+                >
+                  {actions.map((action) => (
                     <option key={action} value={action}>
                       {action}
                     </option>

@@ -12,7 +12,7 @@ import { MemoryRouter } from "react-router-dom";
 import type { ReactNode } from "react";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { KindCapability } from "@/api/guardrails";
+import type { Guardrail, KindCapability } from "@/api/guardrails";
 import { setLang } from "@/i18n";
 import { api } from "@/lib/api";
 
@@ -20,15 +20,19 @@ import { BindingsEditor, validateBindings } from "./BindingsEditor";
 import {
   buildWriteRequest,
   capabilityFor,
+  DECISION_CHECK_ACTIONS,
   defaultConfig,
   FALLBACK_KINDS,
   GuardrailForm,
+  keywordRuleActions,
+  KEYWORD_RULE_ACTIONS,
   sanitizeForKind,
   topLevelActions,
   validateForm,
   type FormState,
 } from "./GuardrailForm";
 import { TemplateResultList } from "./GuardrailList";
+import { KeywordConfig } from "./kinds/KeywordConfig";
 
 // vi.hoisted 保证能力表在 vi.mock 工厂执行前已就绪，且不在工厂里引用后加载的 import。
 const KINDS = vi.hoisted<KindCapability[]>(() => [
@@ -84,14 +88,28 @@ vi.mock("@/lib/api", () => ({
             description: "US social security number",
             embedded: true,
             contextual: false,
-            default_action: "block",
+            default_action: "MASK",
           },
         ],
       });
     }
     if (url === "/admin/models") return Promise.resolve({ models: [] });
     if (url === "/admin/keys") return Promise.resolve({ keys: [] });
-    if (url === "/admin/credentials") return Promise.resolve({ credentials: [] });
+    if (url === "/admin/credentials") {
+      return Promise.resolve({
+        credentials: [
+          {
+            id: 3,
+            name: "remote-auth",
+            description: "",
+            secrets: [{ key: "api_key", value: "***", location: "header" }],
+            enabled: true,
+            created_at: "",
+            updated_at: "",
+          },
+        ],
+      });
+    }
     if (url === "/admin/guardrails") return Promise.resolve({ items: [] });
     return Promise.resolve({});
   }),
@@ -121,6 +139,36 @@ function baseState(): FormState {
     config: defaultConfig("keyword"),
     bindings: [],
   };
+}
+
+const HTTP_GUARDRAIL: Guardrail = {
+  id: 7,
+  name: "remote",
+  kind: "http",
+  enabled: true,
+  event_hooks: ["pre_call"],
+  action: "block",
+  action_effective: false,
+  failure_mode: "fail_closed",
+  stream_mode: "observe",
+  timeout_ms: 5000,
+  // 管理面返回的 header_secrets 值是掩码后的凭据键名，不是真实键名。
+  config: { url: "http://127.0.0.1:9900/guard", timeout: "5s", header_secrets: { Authorization: "****" } },
+  bindings: [{ id: 1, guardrail_id: 7, scope: "site", target_id: 0, enabled: true, created_at: "" }],
+  runtime: { invalid: false, effective_stream_mode: "observe" },
+  created_at: "",
+  updated_at: "",
+};
+
+function options(element: HTMLElement): (string | null)[] {
+  return Array.from(element.querySelectorAll("option")).map((option) => option.textContent);
+}
+
+function putBody(): Record<string, unknown> {
+  const call = vi
+    .mocked(api)
+    .mock.calls.find(([path, init]) => path === "/admin/guardrails/7" && init?.method === "PUT");
+  return JSON.parse(String(call?.[1]?.body ?? "{}")) as Record<string, unknown>;
 }
 
 describe("guardrail form helpers", () => {
@@ -161,11 +209,86 @@ describe("guardrail form helpers", () => {
     const http = buildWriteRequest(sanitizeForKind(baseState(), "http", FALLBACK_KINDS));
     expect(http.action).toBeUndefined();
     expect(http.failure_mode).toBe("fail_closed");
-    expect(http.config.header_secrets).toBeUndefined();
+    expect(http.config).not.toHaveProperty("header_secrets");
 
     const judge = buildWriteRequest(sanitizeForKind(baseState(), "llm_judge", FALLBACK_KINDS));
     expect(judge.failure_mode).toBeUndefined();
     expect(judge.action).toBe("block");
+  });
+
+  it("editing http without touching config keeps header_secrets (omits config on PUT)", async () => {
+    renderPage(<GuardrailForm guardrail={HTTP_GUARDRAIL} onClose={() => {}} />);
+    await waitFor(() => expect(api).toHaveBeenCalledWith("/admin/guardrails/kinds"));
+
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "renamed" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(api).toHaveBeenCalledWith("/admin/guardrails/7", expect.objectContaining({ method: "PUT" })),
+    );
+    // PUT 的 config 是指针：省略即沿用 DB 原串，掩码值不会被写回、鉴权头也不会丢。
+    const body = putBody();
+    expect(body.name).toBe("renamed");
+    expect(body.config).toBeUndefined();
+  });
+
+  it("editing http config requires re-selecting masked header_secrets", async () => {
+    renderPage(<GuardrailForm guardrail={HTTP_GUARDRAIL} onClose={() => {}} />);
+    await waitFor(() => expect(api).toHaveBeenCalledWith("/admin/guardrails/kinds"));
+
+    fireEvent.change(screen.getByLabelText("Remote endpoint URL"), {
+      target: { value: "http://127.0.0.1:9901/guard" },
+    });
+    expect(screen.getByText(/Re-select the credential keys/)).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
+
+    const secretSelect = await screen.findByTestId("http-secret-key-0");
+    await waitFor(() => expect(secretSelect.querySelector('option[value="api_key"]')).not.toBeNull());
+    fireEvent.change(secretSelect, { target: { value: "api_key" } });
+    expect(screen.queryByText(/Re-select the credential keys/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(api).toHaveBeenCalledWith("/admin/guardrails/7", expect.objectContaining({ method: "PUT" })),
+    );
+    const body = putBody();
+    const config = body.config as Record<string, unknown>;
+    expect(config.url).toBe("http://127.0.0.1:9901/guard");
+    expect(config.header_secrets).toEqual({ Authorization: "api_key" }); // 真实凭据键名，非掩码
+  });
+
+  it("uses each Kind's Validate action set for rules, not capability.actions", async () => {
+    expect(KEYWORD_RULE_ACTIONS).toEqual(["block", "mask", "log"]);
+    expect(DECISION_CHECK_ACTIONS).toEqual(["block", "log"]);
+    expect(keywordRuleActions({ ...capabilityFor(KINDS, "keyword"), supports_mask: false })).toEqual([
+      "block",
+      "log",
+    ]);
+
+    renderPage(<GuardrailForm guardrail={null} onClose={() => {}} />);
+    expect(options(await screen.findByTestId("keyword-word-action-0"))).toEqual(["block", "mask", "log"]);
+    fireEvent.change(screen.getByLabelText("Kind"), { target: { value: "decision_model" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add check" }));
+    expect(options(await screen.findByTestId("decision-check-action-0"))).toEqual(["block", "log"]);
+  });
+
+  it("applies a preset's default_action to the rule and clears the pattern name", () => {
+    const onChange = vi.fn();
+    const presets = [
+      { name: "secret", category: "pii", description: "", embedded: true, contextual: false, default_action: "MASK" },
+    ];
+    renderPage(
+      <KeywordConfig
+        config={{ patterns: [{ name: "custom", regex: "x", preset: "", action: "block" }] }}
+        onChange={onChange}
+        actions={KEYWORD_RULE_ACTIONS}
+        presets={presets}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText("Preset"), { target: { value: "secret" } });
+    const next = onChange.mock.calls.at(-1)?.[0] as { patterns: Record<string, string>[] };
+    expect(next.patterns[0]).toMatchObject({ name: "", regex: "", preset: "secret", action: "mask" });
   });
 
   it("requires target_id 0 for site bindings", () => {

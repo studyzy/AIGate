@@ -121,7 +121,8 @@ export interface GuardrailInput {
   failure_mode?: string;
   stream_mode: string;
   timeout_ms: number;
-  config: GuardrailConfig;
+  /** 编辑且配置未改动时省略，后端用 DB 原串（指针字段区分未传与零值）。 */
+  config?: GuardrailConfig;
   bindings: GuardrailBindingInput[];
 }
 

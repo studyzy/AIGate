@@ -27,6 +27,16 @@ import { KeywordConfig } from "./kinds/KeywordConfig";
 export const EVENT_HOOKS = ["pre_call", "post_call", "logging_only"];
 export const STREAM_MODES = ["off", "observe", "buffer"];
 
+// 规则级动作由各 Kind 的 Validate 决定，不能用能力表的「可返回动作」代替：
+// keyword 只接受 block|mask|log，decision checks 只接受 block|log。
+export const KEYWORD_RULE_ACTIONS = ["block", "mask", "log"];
+export const DECISION_CHECK_ACTIONS = ["block", "log"];
+
+/** mask 仍受能力表门禁：supports_mask=false 的类型不给 mask 选项。 */
+export function keywordRuleActions(capability: KindCapability): string[] {
+  return KEYWORD_RULE_ACTIONS.filter((action) => action !== "mask" || capability.supports_mask);
+}
+
 // /kinds 尚未返回时的兜底能力表，逐项对齐设计 §能力矩阵；加载完成后一律以服务端为准。
 export const FALLBACK_KINDS: KindCapability[] = [
   {
@@ -126,15 +136,24 @@ export function defaultConfig(kind: string): GuardrailConfig {
   }
 }
 
-/** 详情里的密钥类字段是掩码值，编辑保存时不能把掩码写回；http 的 header_secrets 因此剥离。 */
-function cleanConfig(kind: string, config: GuardrailConfig): GuardrailConfig {
-  if (kind !== "http") return config;
-  const rest: GuardrailConfig = { ...config };
-  delete rest.header_secrets;
-  return rest;
+/** http 的 config 只在管理员显式编辑过 header_secrets 时带真实凭据键名，绝不写回掩码值。 */
+function configForWrite(state: FormState, headerSecrets: Record<string, string> | null): GuardrailConfig {
+  const config: GuardrailConfig = { ...state.config };
+  if (state.kind === "http") {
+    delete config.header_secrets;
+    if (headerSecrets) config.header_secrets = headerSecrets;
+  }
+  return config;
 }
 
-export function buildWriteRequest(state: FormState): GuardrailInput {
+export interface WriteOptions {
+  /** 编辑且 config 未改动时省略 config，让后端沿用 DB 原串（含未掩码的 header_secrets）。 */
+  omitConfig?: boolean;
+  /** null 表示 header_secrets 未被显式编辑。 */
+  headerSecrets?: Record<string, string> | null;
+}
+
+export function buildWriteRequest(state: FormState, options: WriteOptions = {}): GuardrailInput {
   const input: GuardrailInput = {
     name: state.name.trim(),
     kind: state.kind,
@@ -142,19 +161,33 @@ export function buildWriteRequest(state: FormState): GuardrailInput {
     event_hooks: state.event_hooks,
     stream_mode: state.stream_mode,
     timeout_ms: state.timeout_ms,
-    config: cleanConfig(state.kind, state.config),
+    config: configForWrite(state, options.headerSecrets ?? null),
     bindings: state.bindings,
   };
+  if (options.omitConfig) delete input.config;
   // 「写了即拒绝」靠指针字段区分：http 不传 action，llm_judge 不传 failure_mode。
   if (state.kind !== "http") input.action = state.action;
   if (state.kind !== "llm_judge") input.failure_mode = state.failure_mode;
   return input;
 }
 
-export function validateForm(state: FormState): MessageKey | null {
+export interface ValidateOptions {
+  editing?: boolean;
+  configDirty?: boolean;
+  headerSecretsTouched?: boolean;
+  headerSecretsIncomplete?: boolean;
+  hasMaskedHeaderSecrets?: boolean;
+}
+
+export function validateForm(state: FormState, options: ValidateOptions = {}): MessageKey | null {
   if (!state.name.trim() || !state.kind || state.event_hooks.length === 0) return "guardrail.required";
   if (state.timeout_ms < 100 || state.timeout_ms > 60000) return "guardrail.invalidTimeout";
   if (Object.keys(state.config).length === 0) return "guardrail.configRequired";
+  // 改了 http 配置就要整串替换；掩码的凭据键名不可写回，必须让管理员重新选一次。
+  if (state.kind === "http" && options.editing && options.configDirty && options.hasMaskedHeaderSecrets) {
+    if (!options.headerSecretsTouched) return "guardrail.httpSecretsRequired";
+    if (options.headerSecretsIncomplete) return "guardrail.httpSecretsIncomplete";
+  }
   return validateBindings(state.bindings);
 }
 
@@ -178,29 +211,57 @@ function initialState(guardrail: Guardrail | null): FormState {
   };
 }
 
-/** 按类型渲染配置表单；actions 来自能力表，mask 只在 supports_mask=true 时出现。 */
+/** 把管理面返回的掩码映射转成可展示的键值对；不合法形状按空映射处理。 */
+function asStringMap(value: unknown): Record<string, string> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const out: Record<string, string> = {};
+  Object.entries(value as Record<string, unknown>).forEach(([key, item]) => {
+    out[key] = String(item ?? "");
+  });
+  return out;
+}
+
+/** 按类型渲染配置表单；规则动作按各 Kind 的 Validate 取值，mask 另受 supports_mask 门禁。 */
 export function KindConfigFields({
   kind,
   capability,
   presets,
   config,
   onChange,
+  maskedHeaderSecrets = {},
+  onHeaderSecretsChange,
 }: {
   kind: string;
   capability: KindCapability;
   presets: GuardrailPreset[];
   config: GuardrailConfig;
   onChange: (next: GuardrailConfig) => void;
+  maskedHeaderSecrets?: Record<string, string>;
+  onHeaderSecretsChange?: (secrets: Record<string, string>, incomplete: boolean) => void;
 }) {
   switch (kind) {
     case "keyword":
-      return <KeywordConfig config={config} onChange={onChange} actions={capability.actions} presets={presets} />;
+      return (
+        <KeywordConfig
+          config={config}
+          onChange={onChange}
+          actions={keywordRuleActions(capability)}
+          presets={presets}
+        />
+      );
     case "llm_judge":
       return <JudgeConfig config={config} onChange={onChange} />;
     case "decision_model":
-      return <DecisionConfig config={config} onChange={onChange} actions={capability.actions} />;
+      return <DecisionConfig config={config} onChange={onChange} actions={DECISION_CHECK_ACTIONS} />;
     case "http":
-      return <HTTPConfig config={config} onChange={onChange} />;
+      return (
+        <HTTPConfig
+          config={config}
+          maskedHeaderSecrets={maskedHeaderSecrets}
+          onChange={onChange}
+          onHeaderSecretsChange={onHeaderSecretsChange}
+        />
+      );
     default:
       return null;
   }
@@ -209,24 +270,43 @@ export function KindConfigFields({
 export function GuardrailForm({ guardrail, onClose }: { guardrail: Guardrail | null; onClose: () => void }) {
   const { t } = useI18n();
   const [state, setState] = useState<FormState>(() => initialState(guardrail));
+  const [configDirty, setConfigDirty] = useState(false);
+  const [headerSecrets, setHeaderSecrets] = useState<Record<string, string> | null>(null);
+  const [headerSecretsTouched, setHeaderSecretsTouched] = useState(false);
+  const [headerSecretsIncomplete, setHeaderSecretsIncomplete] = useState(false);
   const kinds = useKinds();
   const presets = usePresets();
   const capabilities = kinds.data?.items ?? FALLBACK_KINDS;
   const capability = capabilityFor(capabilities, state.kind);
   const actions = topLevelActions(state.kind, capability);
-  const error = validateForm(state);
+  const maskedHeaderSecrets = asStringMap(guardrail?.config?.header_secrets);
+  const error = validateForm(state, {
+    editing: guardrail !== null,
+    configDirty,
+    headerSecretsTouched,
+    headerSecretsIncomplete,
+    hasMaskedHeaderSecrets: Object.keys(maskedHeaderSecrets).length > 0,
+  });
 
   const save = useApiMutation(
     [guardrailKeys.all],
     () =>
       guardrail
-        ? guardrailApi.update(guardrail.id, buildWriteRequest(state))
-        : guardrailApi.create(buildWriteRequest(state)),
+        ? guardrailApi.update(
+            guardrail.id,
+            buildWriteRequest(state, { omitConfig: !configDirty, headerSecrets }),
+          )
+        : guardrailApi.create(buildWriteRequest(state, { headerSecrets })),
     { successKey: "common.saved", onSuccess: onClose },
   );
 
   function patch(next: Partial<FormState>) {
     setState((current) => ({ ...current, ...next }));
+  }
+
+  function changeConfig(next: GuardrailConfig) {
+    patch({ config: next });
+    setConfigDirty(true);
   }
 
   return (
@@ -253,9 +333,10 @@ export function GuardrailForm({ guardrail, onClose }: { guardrail: Guardrail | n
           <Select
             value={state.kind}
             aria-label={t("guardrail.kind")}
-            onChange={(e) =>
-              setState((current) => sanitizeForKind(current, e.target.value, capabilities))
-            }
+            onChange={(e) => {
+              setConfigDirty(true);
+              setState((current) => sanitizeForKind(current, e.target.value, capabilities));
+            }}
           >
             {capabilities.map((item) => (
               <option key={item.name} value={item.name}>
@@ -358,7 +439,14 @@ export function GuardrailForm({ guardrail, onClose }: { guardrail: Guardrail | n
             capability={capability}
             presets={presets.data?.items ?? []}
             config={state.config}
-            onChange={(config) => patch({ config })}
+            maskedHeaderSecrets={maskedHeaderSecrets}
+            onChange={changeConfig}
+            onHeaderSecretsChange={(secrets, incomplete) => {
+              setHeaderSecrets(secrets);
+              setHeaderSecretsTouched(true);
+              setHeaderSecretsIncomplete(incomplete);
+              setConfigDirty(true);
+            }}
           />
         </div>
 

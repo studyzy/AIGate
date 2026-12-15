@@ -451,6 +451,8 @@ export const en = {
   "guardrail.failureModeJudgeHint": "The judge is always fail-open and has no switch.",
   "guardrail.actionHttpHint": "The http kind has no top-level action: the remote response maps BLOCKED to block, NONE to allow, GUARDRAIL_INTERVENED to write-back, and texts/structured_messages rewrite fields one by one.",
   "guardrail.actionEffectiveHint": "This is only a default value; the runtime action comes from the kind's rules.",
+  "guardrail.httpSecretsRequired": "Re-select the credential keys for header_secrets before saving: the console only returns masked values, and the config is replaced as a whole.",
+  "guardrail.httpSecretsIncomplete": "Every header_secrets row needs a header name and a credential key.",
   "guardrail.testTitle": "Try a guardrail",
   "guardrail.testGuardrail": "Guardrail",
   "guardrail.testText": "Text to test",
@@ -500,6 +502,7 @@ export const en = {
   "keyword.patternPreset": "Preset",
   "keyword.presetEmbedded": "embedded",
   "keyword.presetContextual": "contextual",
+  "keyword.presetDefaultAction": "Preset default action: {action} (takes precedence over the rule action)",
   "keyword.ruleValue": "Value",
   "keyword.ruleAction": "Rule action",
   "keyword.ruleDescription": "Description",
@@ -527,6 +530,12 @@ export const en = {
   "http.credentialNone": "No credential",
   "http.timeout": "Timeout",
   "http.maxConcurrency": "Max concurrency",
+  "http.headerSecrets": "Auth headers (header_secrets)",
+  "http.headerName": "Header name",
+  "http.secretKey": "Credential secret key",
+  "http.secretKeyMasked": "Masked — re-select to keep",
+  "http.addHeaderSecret": "Add auth header",
+  "http.headerSecretsHint": "Maps a header name to a credential's secrets[].key. The console only receives masked values, so re-select them when the config is edited; leave the config untouched to keep them.",
 } as const;
 
 export type MessageKey = keyof typeof en;
