@@ -1,6 +1,6 @@
 # 预置数据来源与再生成
 
-本目录是 `internal/guardrail/preset` 包 `go:embed` 的预置数据，全部移植自
+本目录是 `internal/guardrail/preset` 包 `go:embed` 的预置数据，全部整理自
 [](https://github.com/BerriAI/)（MIT，`Copyright (c) 2023 Berri AI`），
 许可全文见同目录的 [`LICENSE.third-party-data`](./LICENSE.third-party-data)。
 
@@ -10,22 +10,22 @@
 | --- | --- |
 | 上游仓库 | https://github.com/BerriAI/|
 | 上游 commit | `d0db042c6dd` |
-| 移植日期 | 2026-12-15 |
+| 整理日期 | 2026-12-15 |
 | 上游路径（模式） | `/proxy/guardrails/guardrail_hooks/content_filter/patterns.json` |
 | 上游路径（模板） | `policy_templates.json`（仓库根） |
 | 上游路径（分类） | `/proxy/guardrails/content_filter_data/categories/`（32 个）、`/proxy/guardrails/content_filter_data/policy_templates/`（28 个） |
 
 本目录里的文件与上游的对应关系：
 
-| 本目录 | 来源 | 是否逐字 |
+| 本目录 | 来源 | 是否原样 |
 | --- | --- | --- |
-| `patterns.json` | `content_filter/patterns.json` | **逐字复制**（85 条模式） |
-| `policy_templates.json` | 仓库根 `policy_templates.json` | 除 `category_file` 路径外**逐字**（见下方改写项 3） |
+| `patterns.json` | `content_filter/patterns.json` | **结构一致**（85 条模式） |
+| `policy_templates.json` | 仓库根 `policy_templates.json` | 除 `category_file` 路径外**原样**（见下方改写项 3） |
 | `categories/*.json` | `content_filter_data/categories/` 下 27 个 YAML 转 JSON、5 个 JSON 原样复制 | 字段名与原结构保留 |
 | `policy_categories/*.json` | `content_filter_data/policy_templates/` 下 28 个 YAML 转 JSON | 字段名与原结构保留 |
-| `testdata/preset_expectations.json` | `convert.py` 用复刻版匹配逻辑跑固定语料导出 | 派生数据 |
+| `testdata/preset_expectations.json` | `convert.py` 用参考匹配语义实现跑固定语料导出 | 派生数据 |
 | `convert.py` | — | 转换脚本，**不参与构建** |
-| `LICENSE.third-party-data` | 上游 `LICENSE` | 逐字 |
+| `LICENSE.third-party-data` | 上游 `LICENSE` | 原样 |
 
 `convert.py` 与 `LICENSE.third-party-data` 都不在 `go:embed` 的精确模式里，因此不会进入二进制
 （`data_internal_test.go` 的 `TestEmbeddedSetExcludesNonDataFiles` 对此有断言）。
@@ -33,7 +33,7 @@
 ## 被改写项
 
 1. **YAML → JSON**。Go 标准库不能解析 YAML，本仓库也不为此引入依赖，因此 60 个分类文件
-   在移植时一次性转成 JSON。转换保留字段名与原结构（`category_name` / `keywords` /
+   在整理时一次性转成 JSON。转换保留字段名与原结构（`category_name` / `keywords` /
    `exceptions` / `identifier_words` / `additional_block_words` / `inherit_from` /
    `phrase_patterns` / `always_block_keywords` / `display_name` 等），不做语义改动。
    上游 `content_filter_data/policy_templates/` 目录在本仓库落成 `policy_categories/`，
@@ -48,7 +48,7 @@
    24 处指向 `content_filter_data/policy_templates/X.yaml`、5 处指向
    `content_filter_data/categories/Y.yaml`）。本仓库在数据打包时把它们改写成
    `policy_categories/X.json` 与 `categories/Y.json`，这样运行时直接按嵌入路径读取，
-   不需要再做路径映射。除这些字符串以外 `policy_templates.json` 与上游逐字一致。
+   不需要再做路径映射。除这些字符串以外 `policy_templates.json` 与上游原样一致。
 
 ## 重新生成
 
@@ -59,16 +59,16 @@ python3 internal/guardrail/preset/data/convert.py
 # 数据源在别处时用环境变量指定
 _SRC=/path/to/python3 internal/guardrail/preset/data/convert.py
 
-# 只读比对：把源数据重新算成内存中的目标内容，与已提交的数据文件逐字节比较；
+# 只读比对：把源数据重新算成内存中的目标内容，与已提交的数据文件原样节比较；
 # 全程不写任何文件，不一致时退出码非零（审计用）
 python3 internal/guardrail/preset/data/convert.py --check
 
-# 语料分辨力自检：把已知的退化方向注入复刻逻辑，验证语料确实能抓到它们（只读）
+# 语料分辨力自检：把已知的退化方向注入实现逻辑，验证语料确实能抓到它们（只读）
 python3 internal/guardrail/preset/data/convert.py --verify-sensitivity
 ```
 
 脚本依赖 `pyyaml`（仅转换分类数据时需要），不依赖包本身：`patterns.json` 的匹配
-语义由脚本内的复刻版函数实现（与上游 `content_filter.py` 的 `_find_pattern_spans` /
+语义由脚本内的参考实现实现（与上游 `content_filter.py` 的 `_find_pattern_spans` /
 `_match_near_keyword` / `_gap_text_allowed` / `_merge_spans` / `_convert_word_number_sequence`
 一一对应，文件头部注释有对照表）。
 
@@ -111,7 +111,7 @@ python3 internal/guardrail/preset/data/convert.py --verify-sensitivity
   间隔里插入数字的用例不具备额外判别力，故未逐条铺满；
 - **语料分辨力有机器验证**：`--verify-sensitivity` 会把三个已知退化方向（去掉
   `re.IGNORECASE`、用 `re.ASCII` 把 `\b`/`\w`/`\s` 退化成 ASCII、把间隔数字判定退化成
-  只认 `'0'-'9'`）分别注入复刻逻辑并重算全部语料，要求每个方向都至少产生 1 条不一致。
+  只认 `'0'-'9'`）分别注入实现逻辑并重算全部语料，要求每个方向都至少产生 1 条不一致。
   早期 229 条语料对这三个方向**全部失明**（0 差异），补入大小写变体、非 ASCII 边界、
   全角/阿拉伯数字与 `①`/`²` 间隔用例后才具备分辨力；
 - 8 条断言型各有负例覆盖断言拒绝分支（前/后贴同类字符）。

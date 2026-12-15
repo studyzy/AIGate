@@ -16,8 +16,8 @@
 //
 // 边界（见 docs/plans/2026-12-14-guardrail-design.md §内置护栏规格 0）：
 //   - 本包只负责加载预置数据、按名字解析 Matcher 并给出命中区间；不实现 keyword 护栏本身；
-//   - 预置名与上游 patterns.json 的 name 逐字一致，便于对照上游更新；
-//   - 数据在编译期由 go:embed 嵌入（精确模式），YAML 已在移植时一次性转成 JSON，
+//   - 预置名与上游 patterns.json 的 name 原样一致，便于对照上游更新；
+//   - 数据在编译期由 go:embed 嵌入（精确模式），YAML 已在整理时一次性转成 JSON，
 //     运行期不引入 YAML 依赖；convert.py 只随仓库分发、不参与构建。
 package preset
 
@@ -46,7 +46,7 @@ var categoryData embed.FS
 
 // 两处分类数据集的目录名。分类数据分散在两个目录里
 // （content_filter_data/categories 与 content_filter_data/policy_templates），
-// 移植后统一成 JSON，目录名保持一致，运行时因此不需要再做路径映射。
+// 整理后统一成 JSON，目录名保持一致，运行时因此不需要再做路径映射。
 const (
 	// dataDir 是嵌入数据的根目录（相对包目录）。
 	dataDir = "data"

@@ -18,20 +18,20 @@
      目录名保持与上游一致，但 policy_templates/ 落成 policy_categories/，避免与顶层的策略模板混淆；
   3. 改写 data/policy_templates.json 里 category_file 的路径（policy_templates/X.yaml →
      policy_categories/X.json，categories/Y.yaml → categories/Y.json），运行时因此不需要再做路径映射；
-  4. 用下述「复刻版匹配逻辑」跑固定语料，导出 testdata/preset_expectations.json，供 Task 7
+  4. 用下述「参考匹配语义实现」跑固定语料，导出 testdata/preset_expectations.json，供 Task 7
      的 Go 等价性测试逐条比对（85 条全覆盖，每条至少一个命中与一个不命中样例）。
 
 重跑方法：
     python3 internal/guardrail/preset/data/convert.py
  # 数据源不在 /code/时：
 _SRC=/path/to/python3 internal/guardrail/preset/data/convert.py
-    # 只读比对：重新计算并与已提交的数据文件逐字节比较，不写任何文件（审计用）：
+    # 只读比对：重新计算并与已提交的数据文件原样节比较，不写任何文件（审计用）：
     python3 internal/guardrail/preset/data/convert.py --check
     # 语料分辨力自检：注入已知退化方向，验证语料确实能抓到它们（只读）：
     python3 internal/guardrail/preset/data/convert.py --verify-sensitivity
 
 期望值的生成方式（重要）：本脚本**不 import包**（依赖太重），而是把
-content_filter.py 里与模式匹配有关的纯函数按原样复刻到本文件。复刻对象与对应关系：
+content_filter.py 里与模式匹配有关的纯函数按原样实现到本文件。实现对象与对应关系：
 
 content_filter.py（commit d0db042c6dd） 本脚本
     ------------------------------------------------------  -----------------------------
@@ -45,13 +45,13 @@ content_filter.py（commit d0db042c6dd） 本脚本
     _convert_word_number_sequence(sequence)                  _convert_word_number_sequence
     get_compiled_pattern(name) 的编译方式                    _compile_entry（re.IGNORECASE）
 
-这几段没有调用链依赖，逐字复刻即可保证与上游行为一致；语料里也没有依赖上游其它
+这几段没有调用链依赖，原样实现即可保证与上游行为一致；语料里也没有依赖上游其它
 模块（分类、blocked_words、流式改写）的样例。Task 7 的 Go 实现必须与本文件算出的
 spans 完全一致。
 
 语料必须对「实现退化」有分辨力，否则期望值证明不了任何事。改动 CASES 后请跑
 `--verify-sensitivity`：它把已知的三类退化方向（丢 IGNORECASE、ASCII 化 \b\w\s、
-间隔数字只认 '0'-'9'）注入复刻逻辑并要求每类都被抓到。早期语料对这三类全部失明。
+间隔数字只认 '0'-'9'）注入实现逻辑并要求每类都被抓到。早期语料对这三类全部失明。
 """
 
 from __future__ import annotations
@@ -72,7 +72,7 @@ CONTENT_FILTER_REL = "/proxy/guardrails/guardrail_hooks/content_filter"
 DATA_ROOT_REL = "/proxy/guardrails/content_filter_data"
 
 # ---------------------------------------------------------------------------
-# 复刻版匹配逻辑（content_filter.py / patterns.py）
+# 参考匹配语义实现（对应content_filter.py / patterns.py）
 # ---------------------------------------------------------------------------
 
 MAX_KEYWORD_VALUE_GAP_WORDS = 1
@@ -832,7 +832,7 @@ class Dataset:
 def normalize_category_files(raw: bytes) -> tuple[bytes, int]:
     """把 policy_templates.json 里 category_file 的上游路径改写成打包后的相对路径。
 
-    先做逐字节替换（不重新序列化），这样除被改写的路径外文件与上游逐字一致。
+    先做原样节替换（不重新序列化），这样除被改写的路径外文件与上游原样一致。
     返回新字节与被改写的路径条数。
     """
     text = raw.decode("utf-8")
@@ -873,7 +873,7 @@ def _byte_offset(text: str, char_offset: int) -> int:
 
 
 def generate_expectations(patterns: list[dict]) -> dict:
-    """用复刻版匹配逻辑跑固定语料，导出等价性期望值。"""
+    """用参考匹配语义实现跑固定语料，导出等价性期望值。"""
     by_name = {p["name"]: p for p in patterns}
 
     missing = sorted(set(by_name) - set(CASES))
@@ -926,7 +926,7 @@ def generate_expectations(patterns: list[dict]) -> dict:
         "notes": (
  "spans 是 UTF-8 字节偏移，左闭右开，已按CONTENT_FILTER 的 "
             "_find_pattern_spans 语义（含 keyword_pattern 邻近判定与 allow_word_numbers）计算；"
-            "生成逻辑见 convert.py 的复刻版函数。"
+            "生成逻辑见 convert.py 的参考实现。"
         ),
         "pattern_count": len(results),
         "patterns": results,
@@ -938,7 +938,7 @@ def generate_expectations(patterns: list[dict]) -> dict:
 # ---------------------------------------------------------------------------
 #
 # 期望值只有在「实现退化时它会失败」的前提下才有价值。审计曾指出：早期的 229 条语料
-# 对三类真实语义缺陷完全不敏感——把复刻逻辑按退化方向改（去掉 IGNORECASE、用 re.ASCII
+# 对三类真实语义缺陷完全不敏感——把实现逻辑按退化方向改（去掉 IGNORECASE、用 re.ASCII
 # 模拟 ASCII 的 \b/\w/\s、把间隔数字判定改成只认 '0'-'9'），重算结果仍全部一致。
 # 那意味着这 229 条语料无法证明任何事情。
 #
@@ -1062,12 +1062,12 @@ def main() -> int:
         "--check-expectations",
         dest="check",
         action="store_true",
-        help="只把源数据与已提交的数据文件逐字节比对，不写任何文件；不一致时退出码非零",
+        help="只把源数据与已提交的数据文件原样节比对，不写任何文件；不一致时退出码非零",
     )
     parser.add_argument(
         "--verify-sensitivity",
         action="store_true",
-        help="把已知的退化方向注入复刻逻辑，验证语料确实能抓到它们（只读，不写文件）",
+        help="把已知的退化方向注入实现逻辑，验证语料确实能抓到它们（只读，不写文件）",
     )
     args = parser.parse_args()
 

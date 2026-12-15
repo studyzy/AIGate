@@ -38,8 +38,10 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 
 	"aigate/internal/guardrail"
 )
@@ -58,6 +60,11 @@ var sseRollbackHeaders = [...]string{
 	"X-Accel-Buffering",
 }
 
+// responseLogCopyHook 是流结束后投递 logging_only 日志副本的钩子（Task 21 在
+// guardrails.go 装配）。用变量而不是直接调函数，避免两个 Task 的提交顺序造成
+// 编译断裂；sink 侧只负责把累积文本交给它。
+var responseLogCopyHook func(*guardrailSink, []string)
+
 // guardrailSink 是数据面写客户端的唯一出口：位于整个降级/重试循环之外，
 // 内层流式路径与所有非流式写都经过它；它同时是 Engine.After 的接入点。
 type guardrailSink struct {
@@ -67,8 +74,22 @@ type guardrailSink struct {
 	meta guardrail.Meta      // 本次请求的身份与形态（Commit 时改写为 post_call）
 
 	// buffer 为真时累积到 buf 并在 Commit 决定是否下发；为假时直通真实 writer。
-	// 非流式恒为真；流式在本 Task 先走直通（Task 20 按 stream_mode 切换）。
+	// 非流式恒为真；流式由 stream_mode 裁决（buffer 缓冲、observe/off 直通）。
 	buffer bool
+
+	// mode 是流式写出模式（off/observe/buffer），与 Engine.StreamModeFor 同源。
+	// streamBuffer 标记「入口是否 buffer」：它决定能否写 Outcome 头、Commit 走
+	// After 还是 Observe；超限降级后置假。非流式不用这两个字段。
+	mode         string
+	streamBuffer bool
+	overflow     bool
+
+	// acc 按写出路径累积 SSE 文本；off 与 eng=nil 时为 nil。
+	acc *guardrail.StreamAccumulator
+
+	// writeError 是可选的错误体写出通道（Anthropic 入口需要自己的错误形态）；
+	// nil 时用 writeGuardrailError（OpenAI 风格 httpx.ErrorBody）。
+	writeError func(http.ResponseWriter, int, guardrailErrorDetail)
 
 	statusCode  int  // 内层写出的状态码（WriteHeader 记录，未写时为 0）
 	wroteHeader bool // 内层是否已调用过 WriteHeader
@@ -93,13 +114,35 @@ var (
 	_ interface{ Unwrap() http.ResponseWriter } = (*guardrailSink)(nil)
 )
 
-// newGuardrailSink 构造 sink：非流式请求缓冲到 Commit，流式请求直通。
+// newGuardrailSink 构造 sink：非流式请求缓冲到 Commit；流式按 Engine.StreamModeFor
+// 裁决的模式切换缓冲与 SSE 累积。引擎为 nil 时退化成纯透传（不做任何扫描）。
 func newGuardrailSink(w http.ResponseWriter, eng *guardrail.Engine, m guardrail.Meta) *guardrailSink {
-	return &guardrailSink{w: w, eng: eng, meta: m, buffer: !m.Stream}
+	s := &guardrailSink{w: w, eng: eng, meta: m, buffer: !m.Stream}
+	if m.Stream && eng != nil {
+		s.setStreamMode(eng.StreamModeFor(m))
+	}
+	return s
 }
 
-// setBuffer 切换缓冲模式（Task 20 的流式 observe/buffer 用）。
-// 头部一旦下发就无法回收已写出的字节，此时切换没有意义，保持原状。
+// setStreamMode 配置流式写出模式，必须且只能在首字节下发前调用。
+// buffer 同时缓冲 buf 与累积 SSE 文本；observe 直通但仍累积文本；off 两者都不做。
+func (s *guardrailSink) setStreamMode(mode string) {
+	if s.headerSent {
+		return
+	}
+	s.mode = mode
+	s.streamBuffer = mode == guardrail.StreamModeBuffer
+	s.buffer = s.streamBuffer
+	if s.streamBuffer || mode == guardrail.StreamModeObserve {
+		if s.acc == nil {
+			s.acc = guardrail.NewAccumulator(s.meta.Route)()
+		}
+		return
+	}
+	s.acc = nil
+}
+
+// setBuffer 切换缓冲模式。头部一旦下发就无法回收已写出的字节，此时切换没有意义。
 func (s *guardrailSink) setBuffer(on bool) {
 	if s.headerSent {
 		return
@@ -125,6 +168,20 @@ func (s *guardrailSink) WriteHeader(code int) {
 
 // Write 在 buffer 模式累积到 buf，在直通模式立即下发并返回真实 writer 的结果。
 func (s *guardrailSink) Write(p []byte) (int, error) {
+	// 三个入口的 SSE 字节都喂累加器：Write 永不返回错误，上限内截断由累加器负责。
+	if s.acc != nil {
+		wasOverflow := s.acc.Overflow()
+		_, _ = s.acc.Write(p)
+		if !wasOverflow && s.acc.Overflow() {
+			slog.Error("guardrail stream accumulator overflow, text accumulation truncated",
+				"request_id", s.meta.RequestID, "route", s.meta.Route,
+				"limit_bytes", guardrail.GuardrailStreamBufferMaxBytes)
+		}
+	}
+	// buffer 超限降级 observe：8 MiB 上限不能只截断扫描文本，还必须停止缓冲响应字节。
+	if s.streamBuffer && s.buf.Len()+len(p) > guardrail.GuardrailStreamBufferMaxBytes {
+		s.degradeToObserve()
+	}
 	if s.buffer {
 		if !s.wroteHeader {
 			// 与 net/http 的隐式语义一致：未显式写头时按 200 记。
@@ -156,6 +213,29 @@ func (s *guardrailSink) Flush() {
 	}
 }
 
+// degradeToObserve 在缓冲超限时降级为 observe：记 ERROR、切直通、把已缓冲字节
+// 按原状态码补发，之后 Commit 只跑 Observe（内容已流出，绝不回填阻断）。
+func (s *guardrailSink) degradeToObserve() {
+	if s.overflow {
+		return
+	}
+	s.overflow = true
+	s.mode = guardrail.StreamModeObserve
+	s.streamBuffer = false
+	s.buffer = false
+	slog.Error("guardrail stream buffer overflow, degraded to observe",
+		"request_id", s.meta.RequestID, "route", s.meta.Route,
+		"limit_bytes", guardrail.GuardrailStreamBufferMaxBytes)
+	if s.headerSent {
+		return
+	}
+	s.ensureHeader(s.statusOr())
+	if s.buf.Len() > 0 {
+		_, _ = s.w.Write(s.buf.Bytes())
+		s.buf.Reset()
+	}
+}
+
 // Unwrap 供 http.ResponseController 取得底层 ResponseWriter。
 func (s *guardrailSink) Unwrap() http.ResponseWriter { return s.w }
 
@@ -179,15 +259,20 @@ func (s *guardrailSink) statusOr() int {
 	return http.StatusOK
 }
 
-// Commit 在内层流程正常返回后由入口层调用一次：构造响应 Surface → After →
-// 写结论头 → block 清头写错误 / mask 回写 / 否则原样下发。
+// Commit 在内层流程正常返回后由入口层调用一次：非流式构造响应 Surface 跑 After，
+// 流式按模式跑 After（buffer）或 Observe（observe），再按裁决写客户端。
 //
 // 以下几类不进入 After，都按内层既有语义原样放行：
 //   - 引擎为 nil 或调用方未给 makeSurface；
-//   - 头部已下发（流式直通；Task 20 的 buffer 模式会在下发前完成判定）；
+//   - 头部已下发（流式直通；buffer 模式会在下发前完成判定）；
 //   - 内层以非 2xx 收尾（上游错误响应）：这是失败响应，既不扫描也不写结论头；
 //   - 响应体为空（没有可扫描内容）。
 func (s *guardrailSink) Commit(makeSurface func([]byte) (guardrail.Surface, error)) error {
+	if s.meta.Stream {
+		status, err := s.commitStream()
+		s.flushPendingUsage(status)
+		return err
+	}
 	// 最终状态码供推迟的用量记账使用：post_call block 会成为 400，token 已消耗仍记账。
 	finalStatus := s.statusOr()
 	defer func() { s.flushPendingUsage(finalStatus) }()
@@ -211,6 +296,7 @@ func (s *guardrailSink) Commit(makeSurface func([]byte) (guardrail.Surface, erro
 	if err != nil {
 		slog.Error("guardrail response surface build failed",
 			"error", err, "request_id", s.meta.RequestID, "route", s.meta.Route)
+		emitGuardrailEngineError(metaForResponse(s.meta), err)
 		finalStatus = http.StatusInternalServerError
 		s.fail(http.StatusInternalServerError, "error", msgInternalError)
 		return err
@@ -229,6 +315,7 @@ func (s *guardrailSink) Commit(makeSurface func([]byte) (guardrail.Surface, erro
 		status, typ, message := guardrailErrorResponse(err)
 		slog.Error("guardrail post_call failed",
 			"error", err, "request_id", meta.RequestID, "route", meta.Route)
+		emitGuardrailEngineError(meta, err)
 		finalStatus = status
 		s.fail(status, typ, message)
 		return err
@@ -238,6 +325,9 @@ func (s *guardrailSink) Commit(makeSurface func([]byte) (guardrail.Surface, erro
 		return nil
 	}
 
+	// 响应侧裁决的 flag / block / error 事件在这里发（载荷取 meta 与 Result），
+	// 不再从错误体或响应头反推；emitGuardrailEvent 走非阻塞投递。
+	emitGuardrailDecisionEvents(meta, dec)
 	s.writeOutcomeHeader(dec.Action)
 	switch dec.Action {
 	case guardrail.ActionBlock:
@@ -254,6 +344,7 @@ func (s *guardrailSink) Commit(makeSurface func([]byte) (guardrail.Surface, erro
 		if err := guardrail.ApplyDecision(surface, dec); err != nil {
 			slog.Error("guardrail response rewrite rejected",
 				"error", err, "request_id", meta.RequestID)
+			emitGuardrailEngineError(meta, err)
 			finalStatus = http.StatusInternalServerError
 			s.fail(http.StatusInternalServerError, "error", msgInternalError)
 			return err
@@ -262,6 +353,7 @@ func (s *guardrailSink) Commit(makeSurface func([]byte) (guardrail.Surface, erro
 		if err != nil {
 			slog.Error("guardrail response encode failed",
 				"error", err, "request_id", meta.RequestID)
+			emitGuardrailEngineError(meta, err)
 			finalStatus = http.StatusInternalServerError
 			s.fail(http.StatusInternalServerError, "error", msgInternalError)
 			return err
@@ -273,6 +365,136 @@ func (s *guardrailSink) Commit(makeSurface func([]byte) (guardrail.Surface, erro
 		s.release()
 		return nil
 	}
+}
+
+// commitStream 是流式响应的收尾：buffer 跑 After（首字节前定结论），observe 跑
+// Observe（内容已流出，只记录），off 与 Abort 直接放行。返回最终状态码供用量记账。
+func (s *guardrailSink) commitStream() (int, error) {
+	finalStatus := s.statusOr()
+	if s.aborted || s.eng == nil {
+		s.release()
+		return finalStatus, nil
+	}
+	texts := s.streamTexts()
+	// logging_only 的响应侧日志副本在流结束后投递（§5.5）：优先累积文本，
+	// 没有累加器时传 nil，让 helper 按 result 兜底。
+	if responseLogCopyHook != nil {
+		defer func() { responseLogCopyHook(s, texts) }()
+	}
+	if s.mode == guardrail.StreamModeOff || s.acc == nil ||
+		!isSuccessStatus(finalStatus) || s.buf.Len() == 0 && !s.headerSent {
+		s.release()
+		return finalStatus, nil
+	}
+	surface := newStreamSurface(s.meta.Route, texts, s.acc.Messages())
+	meta := metaForResponse(s.meta)
+
+	if s.streamBuffer && !s.headerSent {
+		// buffer 走 After（dropRewrite 只属于 Observe）：fail_closed 的 503 能赶在
+		// 首字节前写出，block 也能回滚 6 个 SSE 头。
+		dec, err := s.eng.After(s.context(), surface, meta)
+		if err != nil {
+			status, typ, message := guardrailErrorResponse(err)
+			slog.Error("guardrail streaming buffer post_call failed",
+				"error", err, "request_id", meta.RequestID, "route", meta.Route)
+			emitGuardrailEngineError(meta, err)
+			finalStatus = status
+			s.fail(status, typ, message)
+			return finalStatus, err
+		}
+		emitGuardrailDecisionEvents(meta, dec)
+		if dec == nil {
+			s.release()
+			return finalStatus, nil
+		}
+		// 流式固定 block_only：mask 不是能写进 Outcome 的结论（原文本照常流出）。
+		if dec.Action != guardrail.ActionMask {
+			s.writeOutcomeHeader(dec.Action)
+		}
+		switch dec.Action {
+		case guardrail.ActionBlock:
+			finalStatus = http.StatusBadRequest
+			s.block(dec)
+		case guardrail.ActionError:
+			finalStatus = http.StatusServiceUnavailable
+			s.fail(http.StatusServiceUnavailable, guardrailUnavailableType, msgGuardrailUnavailable)
+		case guardrail.ActionMask:
+			// 流式固定 block_only：改写丢弃，原文本照常流出，只告警一次（§对账第 6 条）。
+			s.warnDroppedRewrite(dec)
+			s.release()
+		default:
+			s.release()
+		}
+		return finalStatus, nil
+	}
+
+	// observe（含超限降级）：结论只写 guardrail_runs / 日志 / webhook，不改客户端内容，
+	// 也绝不写 X-AIGate-Guardrail-Outcome（判据是入口是否 buffer，不是 Decision）。
+	dec, err := s.eng.Observe(s.context(), surface, meta)
+	if err != nil {
+		slog.Error("guardrail streaming observe failed",
+			"error", err, "request_id", meta.RequestID, "route", meta.Route)
+		emitGuardrailEngineError(meta, err)
+		s.release()
+		return finalStatus, nil
+	}
+	emitGuardrailDecisionEvents(meta, dec)
+	s.release()
+	return finalStatus, nil
+}
+
+// metaForResponse 把请求侧 Meta 折成响应侧 Meta（post_call / response）。
+func metaForResponse(m guardrail.Meta) guardrail.Meta {
+	m.Event = guardrail.EventPostCall
+	m.InputType = "response"
+	return m
+}
+
+// streamTexts 返回累积文本；没有累加器时返回 nil。
+func (s *guardrailSink) streamTexts() []string {
+	if s.acc == nil {
+		return nil
+	}
+	return s.acc.Texts()
+}
+
+// streamSurface 把 SSE 累积文本折成响应侧 Surface。
+//
+// v1 流式固定 block_only（§对账第 6 条），sink 从不经 ApplyDecision 回写，
+// Bytes 也不参与下发：原始 SSE 字节由 sink 的 buf 或真实 writer 自己管。
+// 这里只提供引擎所需的 Units / Messages 视图，两个 Apply* 仍做长度校验，
+// 这样万一将来接入改写也不会静默错位。
+type streamSurface struct {
+	route    string
+	units    []guardrail.TextUnit
+	messages []guardrail.Message
+}
+
+func newStreamSurface(route string, texts []string, messages []guardrail.Message) guardrail.Surface {
+	units := make([]guardrail.TextUnit, 0, len(texts))
+	for i, text := range texts {
+		units = append(units, guardrail.TextUnit{
+			Path: "texts." + strconv.Itoa(i), Text: text, Role: "assistant",
+		})
+	}
+	return &streamSurface{route: route, units: units, messages: messages}
+}
+
+func (s *streamSurface) Route() string                 { return s.route }
+func (s *streamSurface) Units() []guardrail.TextUnit   { return s.units }
+func (s *streamSurface) Messages() []guardrail.Message { return s.messages }
+func (s *streamSurface) Bytes() ([]byte, error)        { return nil, nil }
+func (s *streamSurface) ApplyMask(masked []string) error {
+	if len(masked) != len(s.units) {
+		return fmt.Errorf("%w: streaming mask length mismatch", guardrail.ErrInvalidConfig)
+	}
+	return nil
+}
+func (s *streamSurface) ApplyMessages(rows []guardrail.Message) error {
+	if len(rows) != len(s.messages) {
+		return fmt.Errorf("%w: streaming messages length mismatch", guardrail.ErrInvalidConfig)
+	}
+	return nil
 }
 
 // Abort 在内层流程以错误收尾时调用：丢弃失败尝试的缓冲、保留内层的错误响应。
@@ -291,6 +513,7 @@ func (s *guardrailSink) Abort(err error) {
 			"error", err, "request_id", s.meta.RequestID, "route", s.meta.Route)
 	}
 	s.aborted = true
+	s.streamBuffer = false
 	if s.headerSent {
 		// 头部已下发：只能丢弃未下发的缓冲。
 		s.buf.Reset()
@@ -335,7 +558,7 @@ func (s *guardrailSink) block(dec *guardrail.Decision) {
 		return
 	}
 	s.clearStreamingHeaders()
-	writeGuardrailError(s.w, http.StatusBadRequest, guardrailErrorDetail{
+	s.writeErrorResponse(http.StatusBadRequest, guardrailErrorDetail{
 		Type:          guardrailViolationType,
 		Message:       guardrailBlockedMessage(dec),
 		GuardrailName: firstGuardrailName(dec),
@@ -356,8 +579,17 @@ func (s *guardrailSink) fail(status int, typ, message string) {
 	}
 	s.clearStreamingHeaders()
 	s.writeOutcomeHeader(guardrail.ActionError)
-	writeGuardrailError(s.w, status, guardrailErrorDetail{Type: typ, Message: message})
+	s.writeErrorResponse(status, guardrailErrorDetail{Type: typ, Message: message})
 	s.headerSent = true
+}
+
+// writeErrorResponse 走可选的错误体通道（Anthropic 入口要自己的错误形态）。
+func (s *guardrailSink) writeErrorResponse(status int, d guardrailErrorDetail) {
+	if s.writeError != nil {
+		s.writeError(s.w, status, d)
+		return
+	}
+	writeGuardrailError(s.w, status, d)
 }
 
 // clearStreamingHeaders 删除内层流式路径在 WriteHeader 之前设置的响应头。
@@ -368,12 +600,21 @@ func (s *guardrailSink) clearStreamingHeaders() {
 	}
 }
 
-// writeOutcomeHeader 写最终裁决头。流式场景结论要到流结束才产生，不写（§5.4）。
+// writeOutcomeHeader 写最终裁决头：判据是「入口是否 buffer」，不是 Meta.Stream，
+// 也不是 Observe 返回的 Decision——只有非流式与流式 buffer 的结论在首字节前确定。
 func (s *guardrailSink) writeOutcomeHeader(action guardrail.Action) {
-	if s.meta.Stream || s.headerSent {
+	if (s.meta.Stream && !s.streamBuffer) || s.headerSent {
 		return
 	}
-	s.Header().Set(guardrailOutcomeHeader, string(action))
+	setGuardrailOutcomeHeader(s.Header(), action)
+}
+
+// warnDroppedRewrite 在流式 buffer 下丢弃改写时只告警一次（observe 的同类告警在引擎里）。
+func (s *guardrailSink) warnDroppedRewrite(dec *guardrail.Decision) {
+	slog.Warn("guardrail mask rewrite dropped in streaming block_only mode",
+		"guardrail", firstGuardrailName(dec), "kind", firstGuardrailKind(dec),
+		"stage", string(guardrail.EventPostCall),
+		"request_id", s.meta.RequestID, "model", s.meta.Model, "dropped_rewrite", true)
 }
 
 // context 返回 Commit 里跑 After 用的上下文。

@@ -53,7 +53,7 @@ var (
 	// categoryNamePattern 与上游 _load_categories 的防穿越校验一致。
 	categoryNamePattern = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 
-	// categoryRegexpCache 缓存逐字转义后的词表正则。60 个分类文件里词表大量重复
+	// categoryRegexpCache 缓存原样转义后的词表正则。60 个分类文件里词表大量重复
 	// （inherit_from 尤其明显），重复编译会让 46 处模板引用的加载变慢。
 	// regexp.Regexp 并发只读安全，与 Matcher.FindAll 的并发要求一致。
 	categoryRegexpCache sync.Map // map[string]*regexp.Regexp
@@ -253,7 +253,7 @@ func (m *phraseMatcher) find(text string) (hit, severity string, ok bool) {
 
 func (m *phraseMatcher) words() []string { return nil }
 
-// keywordPatternSource 复刻上游 _keyword_to_regex_pattern：
+// keywordPatternSource 实现上游 _keyword_to_regex_pattern：
 // re.escape(keyword).replace(r"\*", ".?")。
 // Python 的 re.escape 只转义 ASCII 特殊字符，字母/数字/下划线保持字面量；
 // 因此 '_' 是普通字符，'*' 才是匹配 0 或 1 个字符的通配。
@@ -302,7 +302,7 @@ func isPlaceholderWord(word string) bool {
 	return strings.HasPrefix(w, "{{") && strings.Contains(w, "}}")
 }
 
-// severityRank / thresholdRank 复刻上游 _should_apply_severity 的
+// severityRank / thresholdRank 实现上游 _should_apply_severity 的
 // severity_order = {"low": 0, "medium": 1, "high": 2}：未知 severity 视为 low，
 // 未知 threshold 视为 medium。
 func severityRank(severity string) int {
@@ -487,7 +487,7 @@ func filterKeywords(words []categoryKeyword, threshold string) []categoryKeyword
 	return out
 }
 
-// inheritedBlockWords 复刻 _load_conditional_category 的 inherit_from：
+// inheritedBlockWords 实现 _load_conditional_category 的 inherit_from：
 // 去扩展名后用 find_category_file（只搜 categories/）定位，取满足阈值的 keywords。
 func inheritedBlockWords(inheritFrom, threshold string) []string {
 	base := strings.TrimSuffix(strings.TrimSuffix(inheritFrom, ".json"), ".yaml")

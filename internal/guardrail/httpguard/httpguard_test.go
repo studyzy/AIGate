@@ -251,7 +251,7 @@ func TestUntrustedReasonNotInDetail(t *testing.T) {
 	}
 }
 
-// TestIgnoredResponseFields 钉住逐字段表的「忽略」分支：
+// TestIgnoredResponseFields 钉住原样段表的「忽略」分支：
 // images / stream_holdback_chars 无写回目标；tools 因 v1 未发送而忽略——
 // 已知差异：远端把 tools 写回 data["tools"] 的能力本设计放弃。
 func TestIgnoredResponseFields(t *testing.T) {

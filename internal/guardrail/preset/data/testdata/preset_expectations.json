@@ -7,7 +7,7 @@
   "generator": "internal/guardrail/preset/data/convert.py",
   "ported_on": "2026-12-15",
   "byte_offsets": true,
- "notes": "spans 是 UTF-8 字节偏移，左闭右开，已按CONTENT_FILTER 的 _find_pattern_spans 语义（含 keyword_pattern 邻近判定与 allow_word_numbers）计算；生成逻辑见 convert.py 的复刻版函数。",
+ "notes": "spans 是 UTF-8 字节偏移，左闭右开，已按CONTENT_FILTER 的 _find_pattern_spans 语义（含 keyword_pattern 邻近判定与 allow_word_numbers）计算；生成逻辑见 convert.py 的参考实现。",
   "pattern_count": 85,
   "patterns": [
     {

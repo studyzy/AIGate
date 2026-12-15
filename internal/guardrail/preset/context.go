@@ -103,7 +103,7 @@ func newContextualMatcher(e patternEntry) (Matcher, error) {
 	}, nil
 }
 
-// FindAll 复刻上游 _find_pattern_spans：先用 pattern 定位，再对每个命中做邻近校验；
+// FindAll 实现上游 _find_pattern_spans：先用 pattern 定位，再对每个命中做邻近校验；
 // allow_word_numbers 时额外扫拼写数字串；最后合并重叠区间。
 func (m *contextualMatcher) FindAll(text string) []Span {
 	if text == "" {
@@ -143,7 +143,7 @@ func (m *contextualMatcher) FindAll(text string) []Span {
 	return mergeSpans(spans)
 }
 
-// scanWordNumberSequences 返回拼写数字串的全部命中区间，复刻上游
+// scanWordNumberSequences 返回拼写数字串的全部命中区间，实现上游
 // WORD_NUMBER_SEQUENCE_PATTERN.finditer 的行为（含两侧「不得贴字母」断言与尾部回溯）。
 func scanWordNumberSequences(text string) [][2]int {
 	var out [][2]int
@@ -219,7 +219,7 @@ func wordNumberTokenAt(text string, i int) (int, bool) {
 	return 0, false
 }
 
-// matchNearKeyword 复刻上游 _match_near_keyword：
+// matchNearKeyword 实现上游 _match_near_keyword：
 // 任一关键词与值区间重叠即通过；否则取两者之间的间隔文本交给 gapTextAllowed。
 func matchNearKeyword(valueStart, valueEnd int, keywordMatches []Span, text string) bool {
 	for _, kw := range keywordMatches {
@@ -242,7 +242,7 @@ func matchNearKeyword(valueStart, valueEnd int, keywordMatches []Span, text stri
 	return false
 }
 
-// gapTextAllowed 复刻上游 _gap_text_allowed：
+// gapTextAllowed 实现上游 _gap_text_allowed：
 // 间隔为空（或仅空白）→ 通过；间隔含任意数字 → 否决；否则词数 <= 1 通过。
 //
 // 两处 Unicode 语义：
@@ -281,7 +281,7 @@ func isBlank(s string) bool {
 	return true
 }
 
-// convertWordNumberSequence 复刻上游 _convert_word_number_sequence：
+// convertWordNumberSequence 实现上游 _convert_word_number_sequence：
 // 取序列里的全部数字词元转成数字串；任一词元未知则失败。
 func convertWordNumberSequence(sequence string) (string, bool) {
 	tokens := wordNumberTokenFinder.FindAllString(sequence, -1)

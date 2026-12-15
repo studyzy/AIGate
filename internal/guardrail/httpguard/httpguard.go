@@ -20,7 +20,7 @@
 //   - 配置只存 credential_id 与 secret 名映射，密钥明文不落配置、不入 detail；
 //   - 实现并发安全：Kind 实例被多个请求共享，配置按原始字节缓存（结果只读），
 //     max_concurrency 用可丢弃的信号量实现，不持有需要 Close 的资源；
-//   - 响应动作映射与逐字段回写语义按契约固定：只有 BLOCKED 阻断，
+//   - 响应动作映射与原样段回写语义按契约固定：只有 BLOCKED 阻断，
 //     其余取值一律按 texts / structured_messages 字段回写。
 package httpguard
 
@@ -297,7 +297,7 @@ type inbound struct {
 	ToolCalls []json.RawMessage `json:"tool_calls"`
 }
 
-// Evaluate 发一次远端判定并按动作表与逐字段回写语义折成 Verdict。
+// Evaluate 发一次远端判定并按动作表与原样段回写语义折成 Verdict。
 func (k *kind) Evaluate(
 	ctx context.Context, in *guardrail.EvalInput, cfg json.RawMessage,
 ) (*guardrail.Verdict, error) {
@@ -442,11 +442,11 @@ func (k *kind) applyCredentialHeaders(ctx context.Context, req *http.Request, s 
 	return nil
 }
 
-// decide 按设计 §内置护栏规格 4 的动作映射表与逐字段回写语义给出裁决。
+// decide 按设计 §内置护栏规格 4 的动作映射表与原样段回写语义给出裁决。
 func decide(in *guardrail.EvalInput, got *inbound) *guardrail.Verdict {
 	classification := classifyAction(got.Action)
 
-	// BLOCKED 优先：设计 §733-737 把逐字段回写（含长度不等、tool_calls）
+	// BLOCKED 优先：设计 §733-737 把原样段回写（含长度不等、tool_calls）
 	// 限定在「非 BLOCKED」条件，§744 明确改写结果丢弃。远端明确的策略命中
 	// 必须保留 blocked_reason 报 block，不能被降级成 503 guardrail_unavailable。
 	if got.Action == actionBlocked {

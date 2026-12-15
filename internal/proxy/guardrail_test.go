@@ -763,6 +763,114 @@ func TestGuardrailWebhookEvents(t *testing.T) {
 // 10. pre_call 的 fail_closed 必须阻断（§5.6：503 guardrail_unavailable）
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// 9b. 响应侧事件的完整载荷与去重（Task 13 审查 Important 的闭环）
+// ---------------------------------------------------------------------------
+
+// TestGuardrailPostCallFlaggedEvent：post_call 的 flag 也必须发 guardrail.flagged
+// （此前只在 runChatPreCall 有发射点，Commit 的 dec 走 release 无投递）。
+func TestGuardrailPostCallFlaggedEvent(t *testing.T) {
+	e, eng := newGuardrailEnv(t, respondConstantJSON(http.StatusOK, okChatBodyHello))
+	capture := installGuardrailEventCapture(t, e)
+	proxy.CreateKeywordGuardrailForTest(t, e.store, proxy.KeywordGuardrailSpec{
+		Name: "post-flag-g", Hooks: `["post_call"]`,
+		Config: `{"words":[{"value":"hello","action":"log"}]}`, BindSite: true,
+	})
+	proxy.ReloadGuardrailEngineForTest(t, eng)
+	_, _, token := bindMockModel(t, e, "mock-a")
+
+	resp := e.postChat(t, token, reqWithModel("mock-a"), nil)
+	defer resp.Body.Close()
+	assertStatus(t, resp, http.StatusOK)
+	data := capture.waitEvent(t, "guardrail.flagged")
+	assertGuardrailEventFields(t, data, resp.Header.Get("X-AIGate-Request-Id"))
+	if data["guardrail"] != "post-flag-g" || data["kind"] != "keyword" || data["stage"] != "post_call" {
+		t.Fatalf("guardrail.flagged data = %v", data)
+	}
+}
+
+// TestGuardrailPostCallBlockedEventSingleEmission：post_call block 只发一次
+// guardrail.blocked，且载荷含 model/kind/stage/categories（不再从错误体反推）。
+func TestGuardrailPostCallBlockedEventSingleEmission(t *testing.T) {
+	e, eng := newGuardrailEnv(t, respondConstantJSON(http.StatusOK, okChatBodyHello))
+	capture := installGuardrailEventCapture(t, e)
+	proxy.CreateKeywordGuardrailForTest(t, e.store, proxy.KeywordGuardrailSpec{
+		Name: "post-block-g", Hooks: `["post_call"]`,
+		Config: `{"words":[{"value":"hello","action":"block"}]}`, BindSite: true,
+	})
+	proxy.ReloadGuardrailEngineForTest(t, eng)
+	_, _, token := bindMockModel(t, e, "mock-a")
+
+	resp := e.postChat(t, token, reqWithModel("mock-a"), nil)
+	defer resp.Body.Close()
+	assertStatus(t, resp, http.StatusBadRequest)
+	data := capture.waitEvent(t, "guardrail.blocked")
+	assertGuardrailEventFields(t, data, resp.Header.Get("X-AIGate-Request-Id"))
+	if data["guardrail"] != "post-block-g" || data["kind"] != "keyword" || data["stage"] != "post_call" {
+		t.Fatalf("guardrail.blocked data = %v", data)
+	}
+	time.Sleep(150 * time.Millisecond) // 给可能的第二次投递留出窗口
+	n := 0
+	for _, evt := range capture.snapshot() {
+		if evt.Type == "guardrail.blocked" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("guardrail.blocked 投递 %d 次, want 1（删掉响应侧补发点后不得双发）", n)
+	}
+}
+
+// TestGuardrailPostCallErrorEvent：After 出错走 emitGuardrailEngineError，
+// error_type 与 model/stage 齐全，且不与错误写回双发。
+func TestGuardrailPostCallErrorEvent(t *testing.T) {
+	e, eng := newGuardrailEnv(t, respondConstantJSON(http.StatusOK, okChatBodyHello))
+	capture := installGuardrailEventCapture(t, e)
+	proxy.CreateFailingGuardrailForTest(t, e.store, "post-failing-g", `["post_call"]`)
+	proxy.ReloadGuardrailEngineForTest(t, eng)
+	_, _, token := bindMockModel(t, e, "mock-a")
+
+	resp := e.postChat(t, token, reqWithModel("mock-a"), nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", resp.StatusCode)
+	}
+	data := capture.waitEvent(t, "guardrail.error")
+	assertGuardrailEventFields(t, data, resp.Header.Get("X-AIGate-Request-Id"))
+	if data["guardrail"] != "post-failing-g" || data["kind"] != proxy.FailingKindName ||
+		data["stage"] != "post_call" || data["error_type"] != "guardrail_unavailable" {
+		t.Fatalf("guardrail.error data = %v", data)
+	}
+}
+
+// TestGuardrailStreamingObserveFlaggedEvent：流式 Observe 的 flag 结果在流结束后
+// 同样投递；且不写 Outcome 头（判据是入口是否 buffer）。
+func TestGuardrailStreamingObserveFlaggedEvent(t *testing.T) {
+	e, eng := newGuardrailEnv(t, respondSSEHello)
+	capture := installGuardrailEventCapture(t, e)
+	proxy.CreateKeywordGuardrailForTest(t, e.store, proxy.KeywordGuardrailSpec{
+		Name: "stream-post-flag", Hooks: `["post_call"]`,
+		Config: `{"words":[{"value":"he","action":"log"}]}`, BindSite: true,
+	})
+	proxy.ReloadGuardrailEngineForTest(t, eng)
+	_, _, token := bindMockModel(t, e, "mock-a")
+
+	resp := e.postChat(t, token,
+		`{"model":"mock-a","stream":true,"messages":[{"role":"user","content":"hi"}]}`, nil)
+	defer resp.Body.Close()
+	assertStatus(t, resp, http.StatusOK)
+	if body := readBody(t, resp); !strings.Contains(body, "data: [DONE]") {
+		t.Fatalf("流式响应体 = %q, want SSE 内容", body)
+	}
+	assertOutcome(t, resp, "")
+	data := capture.waitEvent(t, "guardrail.flagged")
+	assertGuardrailEventFields(t, data, resp.Header.Get("X-AIGate-Request-Id"))
+	if data["guardrail"] != "stream-post-flag" || data["kind"] != "keyword" ||
+		data["stage"] != "post_call" {
+		t.Fatalf("流式 guardrail.flagged data = %v", data)
+	}
+}
+
 // TestChatPreCallFailClosedRejects：护栏运行期失败 + failure_mode=fail_closed 时，
 // 引擎聚合出 ActionError。pre_call 必须回 503 且不发起上游调用——这条路径若被
 // 当作 allow 放行，fail_closed 就退化成 fail_open，未脱敏内容会直送上游。

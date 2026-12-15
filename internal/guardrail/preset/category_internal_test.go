@@ -208,7 +208,7 @@ func TestWildcardAsterisk(t *testing.T) {
 	}
 }
 
-// TestCategoryKeywordsMatchPython 的期望值由 Python 复刻上游
+// TestCategoryKeywordsMatchPython 的期望值由 Python 实现上游
 // _check_category_keywords 在 harm_toxic_abuse（931 条词、threshold=medium）上生成，
 // 用真实词表逐条对拍，不只用合成词表。
 func TestCategoryKeywordsMatchPython(t *testing.T) {
@@ -257,7 +257,7 @@ func TestCategoryKeywordsMatchPython(t *testing.T) {
 	}
 }
 
-// TestWildcardSemanticsMatchPython 的期望值由 Python 复刻上游
+// TestWildcardSemanticsMatchPython 的期望值由 Python 实现上游
 // _keyword_to_regex_pattern（re.escape(keyword).replace(r"\*", ".?")）
 // 加单词 \b / 多词子串判定后逐条生成：'*' 是匹配 0 或 1 个字符的通配，
 // '_' 是 re.escape 不转义的普通字符（不是通配）。

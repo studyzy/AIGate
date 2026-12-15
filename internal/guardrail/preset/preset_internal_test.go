@@ -569,7 +569,7 @@ func TestProvenanceFiles(t *testing.T) {
 }
 
 // TestPythonSemanticsParity 覆盖 Go 与 Python re 之间三处容易被忽略的语义差异。
-// 这些用例全部来自「Go 实现与 Python 复刻实现」的差分对比（8.5 万条随机语料，
+// 这些用例全部来自「Go 实现与 Python 实现实现」的差分对比（8.5 万条随机语料，
 // 见 data/README.md 的等价性说明）：下面的每一条都曾在某一版实现里不一致。
 func TestPythonSemanticsParity(t *testing.T) {
 	cases := []struct {
