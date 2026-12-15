@@ -136,3 +136,46 @@ test("deletes a model service and its edges", async ({ page, request }) => {
   const gone = await request.get("/admin/service-models/" + serviceName, { headers: HEADERS });
   expect(gone.status()).toBe(404);
 });
+// 回归：global 边的 scope_id 恒为 0，而 PUT 会把请求里缺省的字段与库里旧值合并后
+// 再规范化。只发 { scope: "key" } 会被旧 scope_id=0 判成非法（scope=key 缺 scope id），
+// 修前的唯一出路是删边重建。这里钉住「能收窄到 key 也能收回 global」。
+test("narrows a global edge to key scope and back", async ({ page, request }) => {
+  const suffix = "narrow-" + String(Date.now());
+  await seed(request, suffix);
+  const upstreamID = await providerModelID(request, "mock-model-" + suffix);
+  const serviceModelID = await createServiceModel(request, {
+    name: "svc-narrow-" + suffix,
+    providerModelID: upstreamID,
+  });
+
+  await login(page);
+  await page.getByRole("link", { name: "Model services" }).click();
+  const row = page.getByRole("row").filter({ hasText: "svc-narrow-" + suffix }).first();
+  await row.getByRole("button", { name: "Upstreams" }).click();
+  const targets = page.getByRole("dialog", { name: /Candidate upstreams/ });
+
+  const scope = targets.getByTestId(/^target-scope-/).first();
+  const scopeID = targets.getByTestId(/^target-scope-id-/).first();
+  await expect(scope).toHaveValue("global");
+  await expect(scopeID).toHaveValue("");
+
+  // 没有 ID 时「更具体」的作用域不可选（global 永远可选，否则清空 ID 就回不去）。
+  await expect(scope.locator('option[value="key"]')).toBeDisabled();
+
+  // 先填 ID（此时只改草稿、不发请求），再切作用域 → 一次成对的 PUT。
+  await scopeID.fill("42");
+  await expect(scope.locator('option[value="key"]')).toBeEnabled();
+  await scope.selectOption("key");
+  await expect(scope).toHaveValue("key");
+
+  const current = async () => {
+    const res = await request.get("/admin/service-models/" + serviceModelID + "/targets", { headers: HEADERS });
+    const rows = ((await res.json()) as { targets: { scope: string; scope_id: number }[] }).targets;
+    return rows[0] ?? null;
+  };
+  await expect.poll(current).toMatchObject({ scope: "key", scope_id: 42 });
+
+  // 收回 global：global 恒用 0，不读输入框里残留的 ID。
+  await scope.selectOption("global");
+  await expect.poll(current).toMatchObject({ scope: "global", scope_id: 0 });
+});

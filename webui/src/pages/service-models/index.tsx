@@ -20,6 +20,7 @@ import { useToast } from "@/components/ui/Toast";
 import { Badge, Button, EmptyState, ErrorText, Field, Input, PageHeader, Select, Spinner } from "@/components/ui/primitives";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
+import { parseTokenCount } from "@/lib/tokens";
 
 // SCOPES 与后端 model.ValidRouterScope 对齐；顺序即匹配优先级（具体 → 宽泛）。
 const SCOPES: RouterScope[] = ["key", "user", "group", "global"];
@@ -56,6 +57,29 @@ function parseConfig(raw: string): Record<string, unknown> {
   } catch {
     return {};
   }
+}
+
+/**
+ * parseScopeID 解析作用域 ID 输入：空串与非法值都返回 null（表示「尚未给出」）。
+ *
+ * 必须区分「空」与 0：后端把作用域与库里的旧 scope_id 合并后统一走
+ * NormalizeRouterScope，scope=key 配 scope_id=0 会被判非法。前端因此不能把
+ * 空输入强转成 0，否则清空输入框就会发出一个必然失败的 PUT。
+ */
+function parseScopeID(raw: string): number | null {
+  const text = raw.trim();
+  if (text === "") return null;
+  const value = Number(text);
+  if (!Number.isSafeInteger(value) || value <= 0) return null;
+  return value;
+}
+
+/** parsePriority 解析优先级输入：空串视为「未改动」，返回 null 表示不发请求。 */
+function parsePriority(raw: string): number | null {
+  const text = raw.trim();
+  if (text === "") return null;
+  const value = Number(text);
+  return Number.isSafeInteger(value) ? value : null;
 }
 
 function emptyForm(strategies: RouterStrategy[]): ServiceModelInput {
@@ -300,10 +324,47 @@ function ServiceModelDrawer({
   const [config, setConfig] = useState<Record<string, unknown>>(() =>
     model ? parseConfig(model.routing_strategy_args) : defaultConfig(strategies[0]),
   );
+  // 两个 token 上限用字符串草稿承接：受控输入不能直接回写解析结果，
+  // 否则输入 "128K" 会在敲到 "K" 之前就被改写成 "128"，简写根本打不进去。
+  const [tokenDraft, setTokenDraft] = useState({
+    contextWindow: model && model.context_window > 0 ? String(model.context_window) : "",
+    maxOutputTokens: model && model.max_output_tokens > 0 ? String(model.max_output_tokens) : "",
+  });
+  const [tokenError, setTokenError] = useState<string | null>(null);
+
+  /** setTokens 更新草稿并在可解析时同步到表单；非法值只报错、保留草稿原文。 */
+  function setTokens(field: "contextWindow" | "maxOutputTokens", raw: string) {
+    setTokenDraft((draft) => ({ ...draft, [field]: raw }));
+    const parsed = parseTokenCount(raw);
+    if (parsed === null) {
+      setTokenError(t("model.positiveIntegerRequired"));
+      return;
+    }
+    setTokenError(null);
+    set(field === "contextWindow" ? "context_window" : "max_output_tokens", parsed);
+  }
 
   const activeStrategy = strategies.find((s) => s.name === form.routing_strategy);
   const set = <K extends keyof ServiceModelInput>(key: K, value: ServiceModelInput[K]) =>
     setForm((f) => ({ ...f, [key]: value }));
+
+  /**
+   * missingRequired 收集策略描述表里标了 required 但仍是空值的字段。
+   *
+   * 不能只按「名字非空」放行：decision 策略的 decision_model_id 是必填且默认 0，
+   * 让用户能点 Save 只会换来一次必然的 400。判空口径与 StrategyFieldInput 的控件一致：
+   * bool 恒有值，int/model 按 0 视为未填，string/enum 按空串视为未填。
+   */
+  const missingRequired = (activeStrategy?.fields ?? []).filter((field) => {
+    if (!field.required) return false;
+    const raw = config[field.key];
+    if (field.type === "bool") return false;
+    if (field.type === "int" || field.type === "model") {
+      return !Number.isSafeInteger(Number(raw)) || Number(raw) <= 0;
+    }
+    return String(raw ?? "").trim() === "";
+  });
+  const canSave = form.name.trim() !== "" && missingRequired.length === 0 && tokenError === null;
 
   function switchStrategy(name: string) {
     const s = strategies.find((x) => x.name === name);
@@ -340,7 +401,7 @@ function ServiceModelDrawer({
           <Button variant="secondary" onClick={onClose} disabled={saving}>
             {t("common.cancel")}
           </Button>
-          <Button onClick={() => void save()} disabled={saving || form.name.trim() === ""}>
+          <Button onClick={() => void save()} disabled={saving || !canSave} data-testid="service-model-save">
             {t("common.save")}
           </Button>
         </div>
@@ -348,6 +409,13 @@ function ServiceModelDrawer({
     >
       <div className="space-y-4">
         {error ? <div className="rounded bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div> : null}
+        {missingRequired.length > 0 ? (
+          <p className="text-xs text-amber-600" data-testid="service-model-required-hint">
+            {t("serviceModels.requiredFields", {
+              fields: missingRequired.map((field) => field.title).join(", "),
+            })}
+          </p>
+        ) : null}
 
         <Field label={t("serviceModels.name")} hint={t("serviceModels.nameHint")}>
           <Input
@@ -414,7 +482,16 @@ function ServiceModelDrawer({
 
         <div className="border-t border-slate-200 pt-4">
           <div className="mb-2 text-sm font-medium text-slate-700">{t("serviceModels.capabilities")}</div>
-          <CapabilityFields form={form} set={set} />
+          <CapabilityFields
+            contextWindow={tokenDraft.contextWindow}
+            maxOutputTokens={tokenDraft.maxOutputTokens}
+            onTokens={setTokens}
+            error={tokenError}
+            supportsImage={form.supports_image ?? false}
+            onSupportsImage={(next) => set("supports_image", next)}
+            effortLevels={form.effort_levels ?? []}
+            onEffortLevels={(next) => set("effort_levels", next)}
+          />
         </div>
       </div>
     </Drawer>
@@ -423,11 +500,25 @@ function ServiceModelDrawer({
 
 /** CapabilityFields 是下游名对外能力声明的输入块（仅展示，不参与网关强制）。 */
 function CapabilityFields({
-  form,
-  set,
+  contextWindow,
+  maxOutputTokens,
+  onTokens,
+  error,
+  supportsImage,
+  onSupportsImage,
+  effortLevels,
+  onEffortLevels,
 }: {
-  form: ServiceModelInput;
-  set: <K extends keyof ServiceModelInput>(key: K, value: ServiceModelInput[K]) => void;
+  /** 两个上限的输入草稿原文（保留 "128K" 这类写法直到解析成功）。 */
+  contextWindow: string;
+  maxOutputTokens: string;
+  onTokens: (field: "contextWindow" | "maxOutputTokens", raw: string) => void;
+  /** error 是两个 token 输入的本地校验错误（null 表示无错）。 */
+  error: string | null;
+  supportsImage: boolean;
+  onSupportsImage: (next: boolean) => void;
+  effortLevels: string[];
+  onEffortLevels: (next: string[]) => void;
 }) {
   const { t } = useI18n();
   return (
@@ -435,27 +526,28 @@ function CapabilityFields({
       <p className="text-xs text-slate-500">{t("serviceModels.capabilitiesHint")}</p>
       <Field label={t("model.contextWindow")} hint={t("model.contextWindowHint")}>
         <Input
-          inputMode="numeric"
-          value={form.context_window ? String(form.context_window) : ""}
-          onChange={(e) => set("context_window", Number(e.target.value) || 0)}
-          placeholder="128000"
+          inputMode="text"
+          value={contextWindow}
+          onChange={(e) => onTokens("contextWindow", e.target.value)}
+          placeholder="128000 或 128K"
           data-testid="service-model-context-window"
         />
       </Field>
       <Field label={t("model.maxOutputTokens")} hint={t("model.maxOutputTokensHint")}>
         <Input
-          inputMode="numeric"
-          value={form.max_output_tokens ? String(form.max_output_tokens) : ""}
-          onChange={(e) => set("max_output_tokens", Number(e.target.value) || 0)}
-          placeholder="8192"
+          inputMode="text"
+          value={maxOutputTokens}
+          onChange={(e) => onTokens("maxOutputTokens", e.target.value)}
+          placeholder="8192 或 8K"
           data-testid="service-model-max-output-tokens"
         />
       </Field>
+      {error ? <ErrorText>{error}</ErrorText> : null}
       <label className="flex items-center gap-2 text-sm">
         <input
           type="checkbox"
-          checked={form.supports_image ?? false}
-          onChange={(e) => set("supports_image", e.target.checked)}
+          checked={supportsImage}
+          onChange={(e) => onSupportsImage(e.target.checked)}
           data-testid="service-model-supports-image"
         />
         {t("model.supportsImage")}
@@ -466,12 +558,10 @@ function CapabilityFields({
           <label key={level} className="flex items-center gap-1">
             <input
               type="checkbox"
-              checked={(form.effort_levels ?? []).includes(level)}
+              checked={effortLevels.includes(level)}
               onChange={(e) => {
-                const current = form.effort_levels ?? [];
-                set(
-                  "effort_levels",
-                  e.target.checked ? [...current, level] : current.filter((item) => item !== level),
+                onEffortLevels(
+                  e.target.checked ? [...effortLevels, level] : effortLevels.filter((item) => item !== level),
                 );
               }}
             />
@@ -565,15 +655,18 @@ function TargetsDrawer({ model, onClose }: { model: ServiceModel; onClose: () =>
   const { t } = useI18n();
   const toast = useToast();
   const client = useQueryClient();
-  const [adding, setAdding] = useState<ServiceModelTargetInput>({
-    provider_model_id: 0,
-    scope: "global",
-    scope_id: 0,
-    priority: 0,
-    enabled: true,
-  });
+  // 新建边也用字符串承接 scope_id / priority：空格与 "128K" 式误输入不该变成 0。
+  const [adding, setAdding] = useState<{
+    provider_model_id: number;
+    scope: RouterScope;
+    scope_id: string;
+    priority: string;
+  }>({ provider_model_id: 0, scope: "global", scope_id: "", priority: "0" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // 每行一个草稿：输入框按键只改草稿，blur/Enter 才发 PUT，
+  // 否则输入 "12" 会先写 1 再写 12（以及作用域未定时的半成品请求）。
+  const [drafts, setDrafts] = useState<Record<number, { scopeID: string; priority: string }>>({});
 
   const targets = useQuery({
     queryKey: ["service-model-targets", model.id],
@@ -600,15 +693,32 @@ function TargetsDrawer({ model, onClose }: { model: ServiceModel; onClose: () =>
       setError(t("serviceModels.targetRequired"));
       return;
     }
+    // 作用域与 scope_id 必须成对合法：非 global 需要正整数 ID。
+    const scopeID = adding.scope === "global" ? 0 : parseScopeID(adding.scope_id);
+    if (scopeID === null) {
+      setError(t("serviceModels.scopeIdRequired"));
+      return;
+    }
+    const priority = parsePriority(adding.priority);
+    if (priority === null) {
+      setError(t("model.positiveIntegerRequired"));
+      return;
+    }
     setBusy(true);
     setError("");
     try {
       await api("/admin/service-models/" + model.id + "/targets", {
         method: "POST",
-        body: JSON.stringify({ ...adding, scope_id: adding.scope === "global" ? 0 : adding.scope_id }),
+        body: JSON.stringify({
+          provider_model_id: adding.provider_model_id,
+          scope: adding.scope,
+          scope_id: scopeID,
+          priority,
+          enabled: true,
+        }),
       });
       toast(t("common.saved"), "success");
-      setAdding({ provider_model_id: 0, scope: "global", scope_id: 0, priority: 0, enabled: true });
+      setAdding({ provider_model_id: 0, scope: "global", scope_id: "", priority: "0" });
       await refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -623,10 +733,90 @@ function TargetsDrawer({ model, onClose }: { model: ServiceModel; onClose: () =>
         method: "PUT",
         body: JSON.stringify(body),
       });
+      // 提交成功后丢掉该行草稿，回到服务端真值，避免草稿与服务端漂移。
+      setDrafts((prev) => {
+        const next = { ...prev };
+        delete next[target.id];
+        return next;
+      });
       await refresh();
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err));
     }
+  }
+
+  /** draftOf 取行草稿；未编辑过时回落到服务端的当前值。 */
+  function draftOf(row: ServiceModelTarget) {
+    return {
+      // global 边的 scope_id 恒为 0，输入框留空而不是显示 "0"：
+      // 否则用户点进去再离开就会被当成「填了非法 ID」。
+      scopeID: drafts[row.id]?.scopeID ?? (row.scope === "global" ? "" : String(row.scope_id)),
+      priority: drafts[row.id]?.priority ?? String(row.priority),
+    };
+  }
+
+  function setDraft(row: ServiceModelTarget, next: Partial<{ scopeID: string; priority: string }>) {
+    setDrafts((prev) => ({
+      ...prev,
+      [row.id]: { ...draftOf(row), ...prev[row.id], ...next },
+    }));
+  }
+
+  /** dropDraft 丢掉该行的草稿，让输入框回到服务端真值。 */
+  function dropDraft(id: number) {
+    setDrafts((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  }
+
+  /**
+   * commitScope 提交一次完整的作用域切换：scope 与 scope_id 必须成对下发。
+   *
+   * 后端把请求里缺省的字段与库里旧值合并后再规范化，所以只发 scope 时
+   * global 边的旧 scope_id=0 会让 scope=key 直接非法；而只发 scope_id 也同理。
+   * 这里要求切换前已有非零 ID，否则不改作用域（避免"只能删了重建"）。
+   */
+  async function commitScope(row: ServiceModelTarget, scope: RouterScope) {
+    if (scope === row.scope) return;
+    if (scope === "global") {
+      await patch(row, { scope, scope_id: 0 });
+      return;
+    }
+    const scopeID = parseScopeID(draftOf(row).scopeID);
+    if (scopeID === null) {
+      // 没有可用 ID 就不发请求：留在这里只会换来一个必然失败的 PUT。
+      toast(t("serviceModels.scopeIdRequired"));
+      return;
+    }
+    await patch(row, { scope, scope_id: scopeID });
+  }
+
+  /** commitScopeID 在输入结束时提交作用域 ID；空串与非正整数一律不发请求。 */
+  async function commitScopeID(row: ServiceModelTarget) {
+    const raw = draftOf(row).scopeID;
+    const scopeID = parseScopeID(raw);
+    if (scopeID === null) {
+      // 非法或空输入原样留在输入框会与库里的真值不一致，且会一直卡住作用域切换；
+      // 直接回滚草稿并提示，用户能看到「没生效」这个结果。
+      dropDraft(row.id);
+      if (raw.trim() !== "") toast(t("serviceModels.scopeIdRequired"));
+      return;
+    }
+    // global 边的 scope_id 恒为 0：这里只把输入留作草稿，
+    // 等用户把作用域也切走时由 commitScope 成对提交。
+    if (row.scope === "global") return;
+    if (scopeID === row.scope_id) return;
+    await patch(row, { scope: row.scope, scope_id: scopeID });
+  }
+
+  /** commitPriority 在输入结束时提交优先级；空串不改动。 */
+  async function commitPriority(row: ServiceModelTarget) {
+    const priority = parsePriority(draftOf(row).priority);
+    if (priority === null) return;
+    if (priority === row.priority) return;
+    await patch(row, { priority });
   }
 
   async function remove(target: ServiceModelTarget) {
@@ -652,19 +842,26 @@ function TargetsDrawer({ model, onClose }: { model: ServiceModel; onClose: () =>
     {
       key: "scope",
       header: t("scope.label"),
-      render: (row) => (
-        <Select
-          value={row.scope}
-          data-testid={"target-scope-" + row.id}
-          onChange={(e) => void patch(row, { scope: e.target.value as RouterScope })}
-        >
-          {SCOPES.map((scope) => (
-            <option key={scope} value={scope}>
-              {t(SCOPE_LABEL[scope])}
-            </option>
-          ))}
-        </Select>
-      ),
+      render: (row) => {
+        // 切到非 global 作用域必须同时给出非零 scope_id，否则这次 PUT 必然非法。
+        // 数字框始终可编辑，用户先填 ID、再切作用域即可；没有 ID 时只禁用「更具体」的选项
+        // （global 永远可选，否则清空 ID 就再也回不去了）。
+        const pendingID = parseScopeID(draftOf(row).scopeID);
+        return (
+          <Select
+            value={row.scope}
+            data-testid={"target-scope-" + row.id}
+            onChange={(e) => void commitScope(row, e.target.value as RouterScope)}
+            title={pendingID === null ? t("serviceModels.scopeIdRequired") : undefined}
+          >
+            {SCOPES.map((scope) => (
+              <option key={scope} value={scope} disabled={scope !== "global" && pendingID === null}>
+                {t(SCOPE_LABEL[scope])}
+              </option>
+            ))}
+          </Select>
+        );
+      },
     },
     {
       key: "scope_id",
@@ -672,11 +869,15 @@ function TargetsDrawer({ model, onClose }: { model: ServiceModel; onClose: () =>
       render: (row) => (
         <Input
           type="number"
-          min={0}
-          value={row.scope_id}
-          disabled={row.scope === "global"}
+          min={1}
+          value={draftOf(row).scopeID}
           data-testid={"target-scope-id-" + row.id}
-          onChange={(e) => void patch(row, { scope_id: Number(e.target.value) })}
+          onChange={(e) => setDraft(row, { scopeID: e.target.value })}
+          // 只在编辑结束时写库：逐键 PUT 会把 "12" 拆成 1 和 12 两次写入。
+          onBlur={() => void commitScopeID(row)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") void commitScopeID(row);
+          }}
         />
       ),
     },
@@ -686,9 +887,13 @@ function TargetsDrawer({ model, onClose }: { model: ServiceModel; onClose: () =>
       render: (row) => (
         <Input
           type="number"
-          value={row.priority}
+          value={draftOf(row).priority}
           data-testid={"target-priority-" + row.id}
-          onChange={(e) => void patch(row, { priority: Number(e.target.value) })}
+          onChange={(e) => setDraft(row, { priority: e.target.value })}
+          onBlur={() => void commitPriority(row)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") void commitPriority(row);
+          }}
         />
       ),
     },
@@ -776,11 +981,11 @@ function TargetsDrawer({ model, onClose }: { model: ServiceModel; onClose: () =>
             <Field label={t("scope.id")}>
               <Input
                 type="number"
-                min={0}
+                min={1}
                 value={adding.scope_id}
                 disabled={adding.scope === "global"}
                 data-testid="new-target-scope-id"
-                onChange={(e) => setAdding({ ...adding, scope_id: Number(e.target.value) })}
+                onChange={(e) => setAdding({ ...adding, scope_id: e.target.value })}
               />
             </Field>
           </div>
@@ -789,7 +994,7 @@ function TargetsDrawer({ model, onClose }: { model: ServiceModel; onClose: () =>
               type="number"
               value={adding.priority}
               data-testid="new-target-priority"
-              onChange={(e) => setAdding({ ...adding, priority: Number(e.target.value) })}
+              onChange={(e) => setAdding({ ...adding, priority: e.target.value })}
             />
           </Field>
           {error ? <ErrorText>{error}</ErrorText> : null}
