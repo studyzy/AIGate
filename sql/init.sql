@@ -412,9 +412,12 @@ CREATE TABLE IF NOT EXISTS `guardrails` (
     UNIQUE KEY `uk_guardrails_name` (`name`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
--- Guardrail bindings: where a guardrail applies. scope is site (target_id = 0), model (ai_models.id)
--- or key (api_keys.id); (guardrail_id, scope, target_id) is unique. Bindings are removed in the same
--- transaction when the guardrail, its target model, or its target key (including via user deletion).
+-- Guardrail bindings: where a guardrail applies. scope is site (target_id = 0),
+-- model (service_models.id, the downstream name) or key (api_keys.id);
+-- (guardrail_id, scope, target_id) is unique. The model scope is deliberately bound to the
+-- downstream dimension so a rule survives upstream candidate drift. Bindings are removed in the
+-- same transaction when the guardrail, its target service model, or its target key
+-- (including via user deletion).
 CREATE TABLE IF NOT EXISTS `guardrail_bindings` (
     `id`           BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     `guardrail_id` BIGINT UNSIGNED NOT NULL DEFAULT 0,

@@ -378,7 +378,13 @@ func TestGuardrailCRUDRoundTrip(t *testing.T) {
 func TestGuardrailBindingsReplaceAndCleanup(t *testing.T) {
 	srv, store, token, _ := newGuardrailServer(t)
 	created := createGuardrail(t, srv, token, keywordBody("bind-me"))
-	modelID := createModel(t, srv, token, "bound-model", "openai-completions")
+	// scope=model 的 target_id 是下游 service_models.id（裁决 37），
+	// 不是 /admin/models 建出的上游模型 ID。
+	svc := &model.ServiceModel{Name: "bound-downstream", Enabled: true}
+	if err := store.CreateServiceModel(context.Background(), svc); err != nil {
+		t.Fatalf("create service model: %v", err)
+	}
+	modelID := svc.ID
 	ownerID := seedOwner(t, store)
 	key := createKey(t, srv, token, ownerID, nil)
 

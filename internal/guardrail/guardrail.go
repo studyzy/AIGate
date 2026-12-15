@@ -156,8 +156,9 @@ type Meta struct {
 	GroupID   uint   // APIKey.GroupID
 	// Model 是解析后的上游模型名（model.platform 侧的 ModelID，不是客户端请求名）。
 	Model string
-	// AIModelID 是解析后的 ai_models.id，模型级绑定按它匹配。
-	AIModelID uint
+	// ServiceModelID 是解析后的下游 service_models.id，模型级绑定按它匹配（裁决 37）。
+	// 它不随本次选中的上游候选漂移：换候选上游时生效护栏集合保持不变。
+	ServiceModelID uint
 	// Guardrails 是请求 body metadata.guardrails 点名的护栏名（仅点名启用）。
 	Guardrails []string
 }

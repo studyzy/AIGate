@@ -143,6 +143,9 @@ type compiledConfig struct {
 }
 
 // config 是 decision_model 的配置形状；每个合法键必须在此显式声明。
+//
+// model_id 指**上游** provider model（现表 ai_models，Task 11 改名 provider_models）：
+// 内部直连是站点级 model_id 直连、不经下游 service_models 名（设计裁决 38）。
 type config struct {
 	ModelID       uint          `json:"model_id"`
 	Checks        []checkConfig `json:"checks"`
@@ -285,7 +288,7 @@ func (k *kind) Evaluate(ctx context.Context, in *guardrail.EvalInput, cfgRaw jso
 	if resolved == nil {
 		return nil, fmt.Errorf("resolve decision model %d: nil result", cfg.modelID)
 	}
-	// 防御性复核：ResolveDecisionModel 已校验 Enabled / 非 user_key_required / 决策协议，
+	// 防御性复核：ResolveDecisionModel 已校验 Enabled 与决策协议类型，
 	// 但 GetDecisionProvider 只按 model_type 分发，这里再钉住一次，避免护栏错发到 chat 模型。
 	if !provider.IsDecisionModelType(resolved.ModelType) {
 		return nil, fmt.Errorf("%w: model %d is not a decision model type (%q)",

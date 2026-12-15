@@ -13,7 +13,8 @@
 
 package model
 
-// 白盒单测：删除模型 / 密钥 / 用户时，同一事务内清空对应的 guardrail_bindings。
+// 白盒单测：删除密钥 / 用户时同一事务内清空对应的 guardrail_bindings；
+// 删除上游模型**不得**触碰 scope=model 绑定（该作用域的 target 是下游 service_models.id）。
 //
 // 必须断内部实现而非黑盒断言的理由：目标不存在时 DeleteAIModel / DeleteAPIKey 是幂等
 // no-op，黑盒无法区分「级联删除生效」与「本来就没有绑定」；另外 DeleteUser 用裸 SQL
@@ -61,6 +62,16 @@ func internalTestModel(t *testing.T, store *Store, modelID string) uint {
 	return m.ID
 }
 
+// internalTestServiceModel 入库一个下游模型并返回其 ID（scope=model 绑定的 target_id 口径）。
+func internalTestServiceModel(t *testing.T, store *Store, name string) uint {
+	t.Helper()
+	svc := &ServiceModel{Name: name, Enabled: true}
+	if err := store.CreateServiceModel(context.Background(), svc); err != nil {
+		t.Fatalf("create service model %q: %v", name, err)
+	}
+	return svc.ID
+}
+
 // internalTestKey 入库一个属于 ownerID 的密钥并返回其 ID。
 func internalTestKey(t *testing.T, store *Store, ownerID uint, name string) uint {
 	t.Helper()
@@ -99,39 +110,35 @@ func countGuardrailBindings(t *testing.T, store *Store, where string, args ...an
 	return n
 }
 
-// TestDeleteAIModelCleansGuardrailBindings 覆盖删除模型时清掉 scope=model 的绑定，
-// 且不误删其他 scope / 其他 target 的绑定。
-func TestDeleteAIModelCleansGuardrailBindings(t *testing.T) {
+// TestDeleteAIModelKeepsGuardrailBindings 钉住维度改向后的删除语义（裁决 37）：
+// scope=model 的 target_id 是下游 service_models.id，删上游模型不得触碰这些绑定。
+//
+// 反证的是真实事故：两表 ID 各自自增，若沿用「按 id 删 scope=model」的旧清理，
+// 删掉上游模型 1 会顺手删掉 ID 恰为 1 的下游绑定，是一次静默的数据损坏。
+func TestDeleteAIModelKeepsGuardrailBindings(t *testing.T) {
 	store := newInternalTestStore(t)
 	ctx := context.Background()
 	guardrailID := internalTestGuardrail(t, store, "model-scope")
-	otherGuardrailID := internalTestGuardrail(t, store, "unrelated")
 	deletedModelID := internalTestModel(t, store, "to-delete")
-	keptModelID := internalTestModel(t, store, "to-keep")
+	// 下游 ID 与待删上游 ID 相同，确保用例真的覆盖「ID 撞车」这一路径。
+	svc := &ServiceModel{ID: deletedModelID, Name: "downstream-collision", Enabled: true}
+	if err := store.CreateServiceModel(ctx, svc); err != nil {
+		t.Fatalf("create colliding service model: %v", err)
+	}
 
 	if err := store.ReplaceGuardrailBindings(ctx, guardrailID, []GuardrailBinding{
 		{Scope: GuardrailScopeSite, Enabled: true},
 		{Scope: GuardrailScopeModel, TargetID: deletedModelID, Enabled: true},
-		{Scope: GuardrailScopeModel, TargetID: keptModelID, Enabled: true},
 	}); err != nil {
 		t.Fatalf("replace bindings: %v", err)
-	}
-	if err := store.ReplaceGuardrailBindings(ctx, otherGuardrailID, []GuardrailBinding{
-		{Scope: GuardrailScopeModel, TargetID: deletedModelID, Enabled: true},
-	}); err != nil {
-		t.Fatalf("replace other bindings: %v", err)
 	}
 
 	if err := store.DeleteAIModel(ctx, deletedModelID); err != nil {
 		t.Fatalf("delete ai model: %v", err)
 	}
 
-	if n := countGuardrailBindings(t, store, "scope = ? AND target_id = ?", GuardrailScopeModel, deletedModelID); n != 0 {
-		t.Errorf("删除模型后仍残留 %d 条 scope=model 绑定", n)
-	}
-	// 其他目标与站点级绑定必须保留（只删该 target，不做范围误伤）。
-	if n := countGuardrailBindings(t, store, "scope = ? AND target_id = ?", GuardrailScopeModel, keptModelID); n != 1 {
-		t.Errorf("其他模型的绑定数 = %d, want 1", n)
+	if n := countGuardrailBindings(t, store, "scope = ? AND target_id = ?", GuardrailScopeModel, deletedModelID); n != 1 {
+		t.Errorf("删除上游模型后 scope=model 绑定数 = %d, want 1（下游维度的绑定不得被上游删除误删）", n)
 	}
 	if n := countGuardrailBindings(t, store, "scope = ?", GuardrailScopeSite); n != 1 {
 		t.Errorf("站点级绑定数 = %d, want 1", n)
@@ -217,7 +224,7 @@ func TestDeleteUserWithoutKeysKeepsSiteBindings(t *testing.T) {
 	store := newInternalTestStore(t)
 	ctx := context.Background()
 	guardrailID := internalTestGuardrail(t, store, "site-scope")
-	modelID := internalTestModel(t, store, "guardrail-target")
+	modelID := internalTestServiceModel(t, store, "guardrail-target")
 	userID := internalTestUser(t, store, "keyless")
 
 	if err := store.ReplaceGuardrailBindings(ctx, guardrailID, []GuardrailBinding{

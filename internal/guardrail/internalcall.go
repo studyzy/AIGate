@@ -16,10 +16,14 @@ package guardrail
 // 本文件实现裁判 / 决策模型 / 模板 llm_enrichment 共用的「内部直连调用」：
 // 不经过数据面 handler、鉴权、配额与日志，避免递归与副作用（设计 §前置调研结论 2/9/10）。
 //
-// 两步取数必须分开：GetAIModel 返回 *model.AIModel，用来做 Enabled / UserKeyRequired /
-// ModelType 三道校验；ResolveAIModelByID 才返回 *model.Resolved，其 APIKey 已由
+// 两步取数必须分开：GetAIModel 返回 *model.AIModel，用来做 Enabled / ModelType 校验；
+// ResolveProviderModelByID 才返回 *model.Resolved，其 APIKey 已由
 // ResolveAPIKeyForModel 解析凭据引用，可直接传给 provider 直连调用（设计 §总体架构）。
 // 只调其中一个会漏掉校验或拿到空 key。
+//
+// 维度（设计裁决 37/38）：这里的 model_id 是**站点级上游** provider model 直连，
+// 不经过下游 service_models 名，因此不带 ServiceModelID；候选顺延（裁决 30）也不适用
+// ——没有候选集，失败按各护栏既有的 fail_closed / fail_open 语义处理。
 
 import (
 	"context"
@@ -33,10 +37,13 @@ import (
 
 // ResolveChatModel 解析并校验供裁判 / 模板 enrichment 使用的 chat 模型。
 //
-// 三道校验缺一不可：Store.ResolveAIModelByID 不校验 enabled，provider.GetProvider
-// 对未知 model_type 兜底到 OpenAI，而 user_key_required 模型没有共享密钥可解析。
+// 两道校验缺一不可：Store.ResolveProviderModelByID 不校验 enabled，
+// provider.GetProvider 对未知 model_type 兜底到 OpenAI。
+//
+// BYOK 退役后不再校验 user_key_required：凭据只经 credential_id 取首条 header 密钥
+// （设计裁决 38），该标记既不是拒绝条件、也不影响凭据解析。
 func ResolveChatModel(ctx context.Context, store *model.Store, modelID uint) (*model.Resolved, error) {
-	m, err := checkedAIModel(ctx, store, modelID)
+	m, err := checkedProviderModel(ctx, store, modelID)
 	if err != nil {
 		return nil, err
 	}
@@ -44,13 +51,13 @@ func ResolveChatModel(ctx context.Context, store *model.Store, modelID uint) (*m
 		return nil, fmt.Errorf("%w: model %d has decision model type %q, expected a chat model type",
 			ErrInvalidConfig, modelID, m.ModelType)
 	}
-	return resolveAIModel(ctx, store, modelID)
+	return resolveProviderModel(ctx, store, modelID)
 }
 
 // ResolveDecisionModel 解析并校验供 decision_model 护栏使用的决策协议模型。
-// 与 ResolveChatModel 的第三道校验相反：这里必须是决策协议，否则 Decide 无法组包。
+// 与 ResolveChatModel 的类型校验相反：这里必须是决策协议，否则 Decide 无法组包。
 func ResolveDecisionModel(ctx context.Context, store *model.Store, modelID uint) (*model.Resolved, error) {
-	m, err := checkedAIModel(ctx, store, modelID)
+	m, err := checkedProviderModel(ctx, store, modelID)
 	if err != nil {
 		return nil, err
 	}
@@ -58,7 +65,7 @@ func ResolveDecisionModel(ctx context.Context, store *model.Store, modelID uint)
 		return nil, fmt.Errorf("%w: model %d has model type %q, expected a decision model type",
 			ErrInvalidConfig, modelID, m.ModelType)
 	}
-	return resolveAIModel(ctx, store, modelID)
+	return resolveProviderModel(ctx, store, modelID)
 }
 
 // CallChatModel 用已解析的模型直连发起一次非流式 chat 调用，返回首条回复文本。
@@ -103,8 +110,10 @@ func chatMessageContent(body []byte) (string, error) {
 	return parsed.Choices[0].Message.Content, nil
 }
 
-// checkedAIModel 是两步取数的第一步：取到 *model.AIModel 并做前两道通用校验。
-func checkedAIModel(ctx context.Context, store *model.Store, modelID uint) (*model.AIModel, error) {
+// checkedProviderModel 是两步取数的第一步：取到 *model.AIModel 并做通用校验。
+//
+// GetAIModel 是 Task 11 表改名前的现名（`GetProviderModel` 届时提供）。
+func checkedProviderModel(ctx context.Context, store *model.Store, modelID uint) (*model.AIModel, error) {
 	if store == nil {
 		return nil, fmt.Errorf("%w: model store is not configured", ErrGuardrailUnavailable)
 	}
@@ -113,25 +122,26 @@ func checkedAIModel(ctx context.Context, store *model.Store, modelID uint) (*mod
 	}
 	m, err := store.GetAIModel(ctx, modelID)
 	if err != nil {
-		return nil, fmt.Errorf("%w: load ai model %d: %v", ErrGuardrailUnavailable, modelID, err)
+		return nil, fmt.Errorf("%w: load provider model %d: %v", ErrGuardrailUnavailable, modelID, err)
 	}
 	if !m.Enabled {
-		return nil, fmt.Errorf("%w: ai model %d is disabled", ErrInvalidConfig, modelID)
-	}
-	if m.UserKeyRequired {
-		return nil, fmt.Errorf("%w: ai model %d requires a user-provided key", ErrInvalidConfig, modelID)
+		return nil, fmt.Errorf("%w: provider model %d is disabled", ErrInvalidConfig, modelID)
 	}
 	return m, nil
 }
 
-// resolveAIModel 是两步取数的第二步：拿已解析凭据的 *model.Resolved。
-func resolveAIModel(ctx context.Context, store *model.Store, modelID uint) (*model.Resolved, error) {
-	r, err := store.ResolveAIModelByID(ctx, modelID)
+// resolveProviderModel 是两步取数的第二步：拿已解析凭据的 *model.Resolved。
+//
+// 凭据不可用（禁用/不存在/首条 header 密钥为空/解密失败）原样上抛：
+// 内部直连没有候选集，不套用「顺延下一候选」，由各护栏按 failure_mode 处理
+// （设计裁决 38）。
+func resolveProviderModel(ctx context.Context, store *model.Store, modelID uint) (*model.Resolved, error) {
+	r, err := store.ResolveProviderModelByID(ctx, modelID)
 	if err != nil {
-		return nil, fmt.Errorf("%w: resolve ai model %d: %v", ErrGuardrailUnavailable, modelID, err)
+		return nil, fmt.Errorf("%w: resolve provider model %d: %v", ErrGuardrailUnavailable, modelID, err)
 	}
 	if r == nil {
-		return nil, fmt.Errorf("%w: resolve ai model %d returned nil", ErrGuardrailUnavailable, modelID)
+		return nil, fmt.Errorf("%w: resolve provider model %d returned nil", ErrGuardrailUnavailable, modelID)
 	}
 	return r, nil
 }

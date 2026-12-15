@@ -198,7 +198,7 @@ func TestReplaceGuardrailBindings(t *testing.T) {
 	store := newTestStore(t)
 	ctx := testCtx()
 	g := mustCreateGuardrail(t, store, "pii")
-	m := mustCreateAIModel(t, store, "guardrail-target")
+	m := mustCreateRouteServiceModel(t, store, "guardrail-target")
 	owner := mustCreateUser(t, store, "guardrail-owner")
 	key, _ := mustCreateAPIKey(t, store, owner.ID)
 
@@ -317,7 +317,7 @@ func TestListAllGuardrailBindings(t *testing.T) {
 	ctx := testCtx()
 	first := mustCreateGuardrail(t, store, "first")
 	second := mustCreateGuardrail(t, store, "second")
-	m := mustCreateAIModel(t, store, "guardrail-target")
+	m := mustCreateRouteServiceModel(t, store, "guardrail-target")
 
 	if err := store.ReplaceGuardrailBindings(ctx, first.ID, []model.GuardrailBinding{
 		{Scope: model.GuardrailScopeSite, Enabled: true},

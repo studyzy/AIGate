@@ -183,7 +183,8 @@ func testSurface(texts ...string) *contractSurface {
 }
 
 // testModelID / testKeyID 是 testMeta 使用的固定目标 ID。
-// 绑定行有外键式校验（Store 会查目标是否存在），因此测试必须先建出这两行。
+// 绑定行有外键式校验（Store 会查目标是否存在），因此测试必须先建出这两行：
+// scope=model 的目标是下游 service_models.id（裁决 37），scope=key 的是 api_keys.id。
 const (
 	testModelID = 100
 	testKeyID   = 200
@@ -192,29 +193,25 @@ const (
 // testMeta 是 pre_call 阶段的默认 Meta。
 func testMeta() Meta {
 	return Meta{
-		RequestID: "req-1",
-		Route:     "chat.completions",
-		Event:     EventPreCall,
-		InputType: "request",
-		Model:     "gpt-4o",
-		AIModelID: testModelID,
-		APIKeyID:  testKeyID,
+		RequestID:      "req-1",
+		Route:          "chat.completions",
+		Event:          EventPreCall,
+		InputType:      "request",
+		Model:          "gpt-4o",
+		ServiceModelID: testModelID,
+		APIKeyID:       testKeyID,
 	}
 }
 
-// ensureBindingTargets 建出模型/密钥绑定的目标行（已存在时直接返回）。
-// 返回的 ID 与 testMeta 的 AIModelID/APIKeyID 一致，便于断言。
+// ensureBindingTargets 建出下游模型/密钥绑定的目标行（已存在时直接返回）。
+// 返回的 ID 与 testMeta 的 ServiceModelID/APIKeyID 一致，便于断言。
 func ensureBindingTargets(t *testing.T, store *model.Store) {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := store.GetAIModel(ctx, testModelID); err != nil {
-		m := &model.AIModel{
-			ID: testModelID, Provider: "test", ModelID: "gpt-4o", ModelName: "gpt-4o",
-			URL: "https://upstream.test/v1", APIKey: "k", ModelType: model.ModelTypeOpenAI,
-			QuotaDay: -1, Enabled: true, CustomHTTPHeaders: "{}", CompatOptions: "{}",
-		}
-		if err := store.CreateAIModel(ctx, m); err != nil {
-			t.Fatalf("create binding target model: %v", err)
+	if _, err := store.GetServiceModel(ctx, testModelID); err != nil {
+		m := &model.ServiceModel{ID: testModelID, Name: "binding-target-downstream", Enabled: true}
+		if err := store.CreateServiceModel(ctx, m); err != nil {
+			t.Fatalf("create binding target service model: %v", err)
 		}
 	}
 	if _, err := store.GetAPIKeyByID(ctx, testKeyID); err != nil {

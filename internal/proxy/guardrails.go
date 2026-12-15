@@ -413,17 +413,17 @@ func guardrailMetaForChat(
 	named []string,
 ) guardrail.Meta {
 	return guardrail.Meta{
-		RequestID:  guardrailRequestID(w),
-		Route:      chatRoute,
-		Event:      guardrail.EventPreCall,
-		InputType:  "request",
-		Stream:     isStreaming,
-		APIKeyID:   key.ID,
-		UserID:     key.UserID,
-		GroupID:    key.GroupID,
-		Model:      resolved.ModelID,
-		AIModelID:  resolved.AIModelID,
-		Guardrails: named,
+		RequestID:      guardrailRequestID(w),
+		Route:          chatRoute,
+		Event:          guardrail.EventPreCall,
+		InputType:      "request",
+		Stream:         isStreaming,
+		APIKeyID:       key.ID,
+		UserID:         key.UserID,
+		GroupID:        key.GroupID,
+		Model:          resolved.ModelID,
+		ServiceModelID: resolved.ServiceModelID,
+		Guardrails:     named,
 	}
 }
 

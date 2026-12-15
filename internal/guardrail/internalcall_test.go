@@ -92,7 +92,6 @@ func TestResolveChatModelRejects(t *testing.T) {
 		mut  func(*model.AIModel)
 	}{
 		{"disabled", func(m *model.AIModel) { m.Enabled = false }},
-		{"user_key_required", func(m *model.AIModel) { m.UserKeyRequired = true }},
 		{"decision protocol", func(m *model.AIModel) { m.ModelType = protocol.TypeOpenAIDecisions }},
 		{"systemone protocol", func(m *model.AIModel) { m.ModelType = protocol.TypeSystemOne }},
 	}
@@ -141,6 +140,69 @@ func TestResolveChatModelRejects(t *testing.T) {
 	})
 }
 
+// TestResolveChatModelNoUserKeyRequiredCheck 钉住裁决 38：内部直连删掉
+// user_key_required 这道校验后，上游即使带该标记也照常解析成功。
+//
+// 理由：BYOK 退役后凭据只经 credential_id 取首条 header 密钥，
+// user_key_required 既不是拒绝条件、也不影响凭据解析。
+func TestResolveChatModelNoUserKeyRequiredCheck(t *testing.T) {
+	ctx := context.Background()
+	store := newInternalCallStore(t)
+
+	id := insertInternalCallModel(t, store, func(m *model.AIModel) {
+		m.ModelID = "byok-legacy-chat"
+		m.APIKey = "sk-credential-only"
+		m.UserKeyRequired = true
+	})
+	got, err := guardrail.ResolveChatModel(ctx, store, id)
+	if err != nil {
+		t.Fatalf("带 user_key_required 标记的模型应可解析: %v", err)
+	}
+	if got.ProviderModelID != id || got.APIKey != "sk-credential-only" {
+		t.Fatalf("Resolved = %+v, want provider model %d 与凭据明文", got, id)
+	}
+	// 内部直连是站点级 model_id 直连，不经过下游名，因此没有下游维度。
+	if got.ServiceModelID != 0 {
+		t.Errorf("内部直连的 ServiceModelID = %d, want 0（未经下游名）", got.ServiceModelID)
+	}
+}
+
+// TestGuardrailConfigModelIDRepoint 钉住两类配置的维度分工（裁决 37/38）：
+// 护栏 kind 配置的 model_id（裁判 / 决策 / enrichment 模型）仍按**上游**
+// provider model（现表名 ai_models）口径解析，与 Meta.ServiceModelID 的**下游**
+// 维度互不影响——全新安装后 config.model_id 需要按 provider model ID 重配。
+func TestGuardrailConfigModelIDRepoint(t *testing.T) {
+	ctx := context.Background()
+	store := newInternalCallStore(t)
+
+	// 先建几个下游模型把 service_models 的自增推高，保证它的 ID 在上游表里不存在
+	// （两个 ID 空间互相独立，这里要构造出「撞不到」的反证条件）。
+	var svc *model.ServiceModel
+	for i := 0; i < 3; i++ {
+		svc = &model.ServiceModel{Name: "repoint-downstream-" + string(rune('a'+i)), Enabled: true}
+		if err := store.CreateServiceModel(ctx, svc); err != nil {
+			t.Fatalf("create service model: %v", err)
+		}
+	}
+	id := insertInternalCallModel(t, store, func(m *model.AIModel) {
+		m.ModelID = "repoint-upstream"
+	})
+
+	// config.model_id 用上游 ID：可解析。
+	got, err := guardrail.ResolveChatModel(ctx, store, id)
+	if err != nil {
+		t.Fatalf("按上游 ID 解析 config.model_id 失败: %v", err)
+	}
+	if got.ProviderModelID != id {
+		t.Errorf("ProviderModelID = %d, want %d", got.ProviderModelID, id)
+	}
+
+	// 同一份配置若误填下游 ID，必须解析失败（两个 ID 空间不通用）。
+	if _, err := guardrail.ResolveChatModel(ctx, store, svc.ID); err == nil {
+		t.Fatalf("下游模型 ID %d 不应能当 config.model_id 解析", svc.ID)
+	}
+}
+
 func TestResolveDecisionModelRejects(t *testing.T) {
 	ctx := context.Background()
 	store := newInternalCallStore(t)
@@ -165,8 +227,10 @@ func TestResolveDecisionModelRejects(t *testing.T) {
 			m.ModelType = protocol.TypeSystemOne
 			m.UserKeyRequired = true
 		})
-		if _, err := guardrail.ResolveDecisionModel(ctx, store, id); err == nil {
-			t.Fatal("自备 key 的决策模型应拒绝")
+		// BYOK 退役后 user_key_required 既非拒绝条件、也不影响凭据解析：
+		// 凭据只经 credential_id 取首条 header 密钥（设计裁决 38）。
+		if _, err := guardrail.ResolveDecisionModel(ctx, store, id); err != nil {
+			t.Fatalf("user_key_required 不再阻断决策模型解析: %v", err)
 		}
 	})
 	t.Run("decision protocol accepted", func(t *testing.T) {

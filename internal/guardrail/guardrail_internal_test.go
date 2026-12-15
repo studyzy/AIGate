@@ -252,16 +252,16 @@ func TestErrorSentinelsAreDistinct(t *testing.T) {
 func TestCoreStructFieldsAreContract(t *testing.T) {
 	score := 0.5
 	meta := Meta{
-		RequestID: "req-1",
-		Route:     "chat.completions",
-		Event:     EventPreCall,
-		InputType: "request",
-		Stream:    true,
-		APIKeyID:  1,
-		UserID:    2,
-		GroupID:   3,
-		AIModelID: 4,
-		Model:     "gpt-4o",
+		RequestID:      "req-1",
+		Route:          "chat.completions",
+		Event:          EventPreCall,
+		InputType:      "request",
+		Stream:         true,
+		APIKeyID:       1,
+		UserID:         2,
+		GroupID:        3,
+		ServiceModelID: 4,
+		Model:          "gpt-4o",
 		Guardrails: []string{
 			"kw",
 		},

@@ -22,7 +22,10 @@ import (
 )
 
 // 护栏绑定的作用域。site 为站点级（全站生效，target_id 恒为 0），
-// model / key 分别指向 ai_models.id 与 api_keys.id。
+// model / key 分别指向 service_models.id（下游对外模型，裁决 37）与 api_keys.id。
+//
+// model 作用域刻意绑**下游**维度：护栏治理的是「下游模型访问」，下游名稳定，
+// 换候选上游时绑定不变；绑上游会让同一条规则随路由漂移而失效。
 const (
 	GuardrailScopeSite  = "site"
 	GuardrailScopeModel = "model"
@@ -331,10 +334,12 @@ func validateGuardrailBindings(bindings []GuardrailBinding) error {
 }
 
 // ensureGuardrailTargetExists 校验 model/key 绑定的目标行存在（site 无需校验）。
+//
+// model 作用域的目标是下游 service_models.id，不是上游 ai_models.id。
 func ensureGuardrailTargetExists(tx *gorm.DB, b GuardrailBinding) error {
 	switch b.Scope {
 	case GuardrailScopeModel:
-		return ensureAIModelExists(tx, b.TargetID)
+		return ensureServiceModelExists(tx, b.TargetID)
 	case GuardrailScopeKey:
 		var n int64
 		if err := tx.Model(&APIKey{}).Where("id = ?", b.TargetID).Count(&n).Error; err != nil {
@@ -343,6 +348,18 @@ func ensureGuardrailTargetExists(tx *gorm.DB, b GuardrailBinding) error {
 		if n == 0 {
 			return invalidInput("api key %d not found", b.TargetID)
 		}
+	}
+	return nil
+}
+
+// ensureServiceModelExists 校验下游模型存在（scope=model 的绑定目标）。
+func ensureServiceModelExists(tx *gorm.DB, id uint) error {
+	var n int64
+	if err := tx.Model(&ServiceModel{}).Where("id = ?", id).Count(&n).Error; err != nil {
+		return fmt.Errorf("check service model: %w", err)
+	}
+	if n == 0 {
+		return invalidInput("service model %d not found", id)
 	}
 	return nil
 }

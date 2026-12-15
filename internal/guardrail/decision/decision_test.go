@@ -761,7 +761,7 @@ func newIntegrationStore(t *testing.T) *model.Store {
 	return store
 }
 
-// seedDecisionModel 入库一条启用、非 user_key_required 的决策协议模型，
+// seedDecisionModel 入库一条启用的决策协议模型，
 // 并按明文 api_key 同时入库一条凭据（上游密钥只经 credential_id 取首条 header 密钥）。
 func seedDecisionModel(t *testing.T, store *model.Store, url string) uint {
 	t.Helper()
