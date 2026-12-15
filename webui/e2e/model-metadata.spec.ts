@@ -20,6 +20,9 @@ test("fetched model capabilities are shown and saved", async ({ page }) => {
   await expect(summary).toContainText("Image");
   await expect(summary).toContainText("low,high");
 
+  // 只声明了 id 的模型不渲染占位摘要（否则每行都是「— · — · —」）。
+  await expect(page.getByTestId("fetch-meta-mock-model-e2e")).toHaveCount(0);
+
   // 只保存富能力模型，避免把无关模型写进共享库。
   await page.getByRole("checkbox", { name: "mock-model-e2e" }).uncheck();
   await page.getByRole("checkbox", { name: "mock-model-fallback" }).uncheck();
