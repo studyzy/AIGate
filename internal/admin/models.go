@@ -267,16 +267,22 @@ func handleUpdateModel(store *model.Store, src *billing.StoreSource) http.Handle
 			httpx.WriteError(w, http.StatusBadRequest, msg)
 			return
 		}
-		// 跨族变更（chat ↔ 决策）且模型仍被密钥绑定时拒绝：改动会让线上已绑定的调用立刻 400。
+		// 跨族变更（chat ↔ 决策）且模型仍是某个下游名的候选时拒绝：改动会让该下游名在
+		// 数据面立刻因「候选协议不符」而失败。
+		//
+		// 判据用 CountProviderModelTargets（关联边）而不是密钥绑定数：密钥只绑定下游名，
+		// 从不直接引用上游，`/admin/keys` 的写路径根本不产生可计数的上游绑定行——
+		// 按密钥绑定数判断会让这道防御在生产上永远为 0（看起来有校验，实际不生效）。
 		if req.ModelType != nil && IsDecisionModelType(*req.ModelType) != IsDecisionModelType(before.ModelType) {
-			bound, err := store.CountAIModelBindings(r.Context(), id)
+			targets, err := store.CountProviderModelTargets(r.Context(), id)
 			if err != nil {
 				writeInternalError(w, err)
 				return
 			}
-			if bound > 0 {
+			if targets > 0 {
 				httpx.WriteError(w, http.StatusBadRequest,
-					fmt.Sprintf("model is bound to %d key(s); unbind them before changing model_type family", bound))
+					fmt.Sprintf("model is a target of %d service model(s); detach it before changing model_type family",
+						targets))
 				return
 			}
 		}

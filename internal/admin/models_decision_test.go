@@ -126,30 +126,52 @@ func TestCreateModel_AliasTypeRejected(t *testing.T) {
 	}
 }
 
-// 已绑定密钥时禁止跨族改 model_type；解绑后放行。
-func TestUpdateModel_CrossFamilyRejectedWhenBound(t *testing.T) {
-	srv, store, token := newAdminServer(t)
-	ctx := context.Background()
+// 上游模型被下游名关联时禁止跨族改 model_type；解除关联后放行。
+//
+// 夹具刻意全部走**生产写路径**（管理面建上游 → 建下游名 → 建关联边）：
+// 早前用它手写 `api_key_models` 旧绑定行，恰好让「按密钥绑定数判断」的错误判据通过，
+// 掩盖了该守卫在生产上恒为 0 的事实。
+func TestUpdateModel_CrossFamilyRejectedWhenReferenced(t *testing.T) {
+	withStrategies(t)
+	srv, _, token := newAdminServer(t)
 
-	m := &model.AIModel{Provider: "p", ModelID: "jev", ModelName: "Jev",
-		URL: "https://api.typesafe.ai/v1", APIKey: "k", ModelType: model.ModelTypeSystemOne,
-		BillingMode: model.BillingModeInputOnly, QuotaDay: -1, Enabled: true}
-	if err := store.CreateAIModel(ctx, m); err != nil {
-		t.Fatalf("create model: %v", err)
-	}
-	ownerID := seedOwner(t, store)
-	seedKey := seedKeyFor(t, store, ownerID)
-	if err := store.CreateAPIKey(ctx, seedKey, []model.APIKeyModel{primaryBinding(m.ID)}); err != nil {
-		t.Fatalf("bind key: %v", err)
-	}
+	upstreamID := createModel(t, srv, token, "jev-crossfamily", model.ModelTypeSystemOne)
+	svc := createServiceModel(t, srv, token, "Cross-Family", upstreamID)
 
-	status, body := doRequest(t, srv, http.MethodPut, "/admin/provider-models/"+itoa(m.ID), token,
+	status, body := doRequest(t, srv, http.MethodPut, "/admin/provider-models/"+itoa(upstreamID), token,
 		map[string]any{"model_type": "openai-completions"})
 	if status != http.StatusBadRequest {
-		t.Fatalf("status = %d body=%s", status, body)
+		t.Fatalf("status = %d body=%s, want 400 (upstream is a target of a service model)", status, body)
 	}
-	if !strings.Contains(string(body), "unbind") {
-		t.Fatalf("body = %s", body)
+	if !strings.Contains(string(body), "detach") {
+		t.Fatalf("error should tell the admin to detach the target, got %s", body)
+	}
+	// 被拒后 model_type 未变。
+	status, body = doRequest(t, srv, http.MethodGet, "/admin/provider-models/"+itoa(upstreamID), token, nil)
+	assertStatus(t, status, http.StatusOK, body)
+	if got := mustDecode[modelResp](t, body); got.ModelType != model.ModelTypeSystemOne {
+		t.Fatalf("model_type changed by the rejected update: %q", got.ModelType)
+	}
+
+	// 解除关联（删边）后放行。
+	status, body = doRequest(t, srv, http.MethodGet,
+		"/admin/service-models/"+itoa(svc.ID)+"/targets", token, nil)
+	assertStatus(t, status, http.StatusOK, body)
+	targets := mustDecode[serviceModelTargetsResp](t, body).Targets
+	if len(targets) != 1 {
+		t.Fatalf("targets = %+v, want 1", targets)
+	}
+	status, body = doRequest(t, srv, http.MethodDelete,
+		"/admin/service-models/"+itoa(svc.ID)+"/targets/"+itoa(targets[0].ID), token, nil)
+	if status != http.StatusNoContent {
+		t.Fatalf("delete target = %d body=%s", status, body)
+	}
+
+	status, body = doRequest(t, srv, http.MethodPut, "/admin/provider-models/"+itoa(upstreamID), token,
+		map[string]any{"model_type": "openai-completions"})
+	assertStatus(t, status, http.StatusOK, body)
+	if got := mustDecode[modelResp](t, body); got.ModelType != model.ModelTypeOpenAI {
+		t.Fatalf("model_type after detach = %q, want openai-completions", got.ModelType)
 	}
 }
 

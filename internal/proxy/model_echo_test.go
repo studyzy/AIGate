@@ -161,3 +161,59 @@ func TestAnthropicStreamEchoesDownstreamName(t *testing.T) {
 		t.Fatalf("X-AIGate-Routed-Model = %q, want claude-up", h)
 	}
 }
+
+// TestAnthropicStreamEchoSurvivesSplitReads 覆盖重要场景：上游把一个事件行拆成多次读取下发，
+// 且途中 flush。
+//
+// Anthropic 直通按 32 KiB 读块转发，事件行跨读边界是常态。若在行未凑齐时把残留字节
+// 原样写出，前半段会泄漏上游 model_id、后半段也不再以 "data: " 开头（无法改写）。
+func TestAnthropicStreamEchoSurvivesSplitReads(t *testing.T) {
+	chunks := []string{
+		"event: message_start\n" +
+			`data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant",` +
+			`"model":"claude-up","content":[],"usage":{"input_tokens":3}}}` + "\n\n",
+		"event: content_block_delta\n" +
+			`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}` + "\n\n",
+		"event: message_stop\n" + `data: {"type":"message_stop"}` + "\n\n",
+	}
+	full := strings.Join(chunks, "")
+
+	// 在事件行中间切分：每段都以 flush 结束，模拟上游按任意块大小下发。
+	for _, cut := range []int{35, 60, 75, 90, 120, 140} {
+		e := newEnv(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			flusher, _ := w.(http.Flusher)
+			for start := 0; start < len(full); start += cut {
+				end := start + cut
+				if end > len(full) {
+					end = len(full)
+				}
+				_, _ = io.WriteString(w, full[start:end])
+				if flusher != nil {
+					flusher.Flush()
+				}
+			}
+		})
+		m := mustCreateAIModel(t, e.store, newAnthropicAIModel("claude-up", e.upstream.URL))
+		svc := mustCreateServiceModel(t, e.store, "Split-Anthropic")
+		mustAddTarget(t, e.store, svc.ID, m.ID, 0)
+		key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+		mustBindServiceModels(t, e.store, key.ID, svc.ID)
+
+		const body = `{"model":"Split-Anthropic","max_tokens":64,"stream":true,` +
+			`"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]}`
+		resp := e.postMessagesAPIKey(t, token, body)
+		assertStatus(t, resp, http.StatusOK)
+		got := readBody(t, resp)
+
+		if strings.Contains(got, `"model":"claude-up"`) {
+			t.Fatalf("cut=%d: stream leaked the upstream model_id: %q", cut, got)
+		}
+		if !strings.Contains(got, `"model":"Split-Anthropic"`) {
+			t.Fatalf("cut=%d: message_start should echo the downstream name, got %q", cut, got)
+		}
+		if !strings.Contains(got, `"text":"hi"`) {
+			t.Fatalf("cut=%d: stream content must still be forwarded, got %q", cut, got)
+		}
+	}
+}

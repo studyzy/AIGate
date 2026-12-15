@@ -13,7 +13,7 @@
 
 package admin_test
 
-// 管理面模型端点的新契约：/admin/provider-models（原 /admin/provider-models）与
+// 管理面模型端点的新契约：/admin/provider-models（原 /admin/models）与
 // /admin/service-models（下游对外模型 + 关联边 + 策略 + 预览），以及删除引用检查。
 //
 // 这些用例都经 admin.Register + httptest 走真实 HTTP，只依赖导出接口。
@@ -377,6 +377,37 @@ func TestServiceModelsTargetsEndpoint(t *testing.T) {
 	})
 	assertStatus(t, status, http.StatusBadRequest, body)
 
+	// 更新路径的作用域校验与创建路径同口径：非法作用域必须 400（不是 500）。
+	putBad := []struct {
+		name string
+		body map[string]any
+	}{
+		{"non-global scope without scope_id", map[string]any{"scope": "user"}},
+		{"unknown scope", map[string]any{"scope": "tenant"}},
+		{"user scope with zero scope_id", map[string]any{"scope": "user", "scope_id": 0}},
+	}
+	for _, tc := range putBad {
+		status, body := doRequest(t, srv, http.MethodPut, targetPath, token, tc.body)
+		if status != http.StatusBadRequest {
+			t.Errorf("PUT %s: status = %d, want 400 (body=%s)", tc.name, status, body)
+		}
+	}
+	// 非法更新不得改动原行。
+	status, body = doRequest(t, srv, http.MethodGet, base, token, nil)
+	assertStatus(t, status, http.StatusOK, body)
+	for _, row := range mustDecode[serviceModelTargetsResp](t, body).Targets {
+		if row.ID == first.ID && (row.Scope != "global" || row.ScopeID != 0) {
+			t.Errorf("rejected scope update changed the row: %+v", row)
+		}
+	}
+	// 合法的 scope 变更仍然生效。
+	status, body = doRequest(t, srv, http.MethodPut, targetPath, token,
+		map[string]any{"scope": "key", "scope_id": key.ID})
+	assertStatus(t, status, http.StatusOK, body)
+	if got := mustDecode[serviceModelTargetResp](t, body); got.Scope != "key" || got.ScopeID != key.ID {
+		t.Errorf("valid scope update = %+v, want key/%d", got, key.ID)
+	}
+
 	// 删边（同一路径前缀），重复删除 404。
 	status, body = doRequest(t, srv, http.MethodDelete, targetPath, token, nil)
 	if status != http.StatusNoContent {
@@ -621,7 +652,21 @@ func TestDeleteServiceModelCascades(t *testing.T) {
 	if len(rows) != 0 {
 		t.Errorf("targets not cleaned: %+v", rows)
 	}
-	// 密钥绑定清空（响应里只剩空数组）。
+	// 密钥绑定清空。
+	//
+	// 刻意**不**经 GET /admin/keys 断言：该视图 inner-JOIN service_models，
+	// 而此刻下游名已被删除，JOIN 必然 0 行——即使级联 DELETE 整条被删掉，断言也照样通过
+	// （空断言）。ListServiceModelIDsByOwner 只 JOIN api_keys，能真实反映绑定表内容。
+	boundIDs, err := store.ListServiceModelIDsByOwner(context.Background(), ownerID)
+	if err != nil {
+		t.Fatalf("list service model ids by owner: %v", err)
+	}
+	for _, id := range boundIDs {
+		if id == svc.ID {
+			t.Errorf("api_key_service_models still references the deleted service model %d: %v", svc.ID, boundIDs)
+		}
+	}
+	// 再用 HTTP 视图确认密钥行本身还在（只是没有可见模型）。
 	status, body = doRequest(t, srv, http.MethodGet, "/admin/keys/"+itoa(key.ID), token, nil)
 	assertStatus(t, status, http.StatusOK, body)
 	if got := mustDecode[keyResp](t, body).Bindings; len(got) != 0 {

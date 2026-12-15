@@ -1201,3 +1201,49 @@ func TestGuardrailMaskedConfigCannotBeWrittenBack(t *testing.T) {
 		t.Errorf("stored config lost the real secret key after valid PUT: %s", row.Config)
 	}
 }
+
+// TestDeleteServiceModelReloadsGuardrailSnapshot 覆盖删除下游模型后引擎快照同步刷新：
+// 该删除会级联清掉 scope=model 的护栏绑定，若不 Reload，本实例的旧快照仍会让护栏
+// 命中一个已不存在的下游名（设计 §6.4 要求所有写路径同步 Reload）。
+func TestDeleteServiceModelReloadsGuardrailSnapshot(t *testing.T) {
+	withStrategies(t)
+	srv, store, token, eng := newGuardrailServer(t)
+
+	created := createGuardrail(t, srv, token, keywordBody("reload-on-delete"))
+	svc := createServiceModelBody(t, srv, token, serviceModelBody("Reload-Svc"))
+	status, raw := doRequest(t, srv, http.MethodPut, "/admin/guardrails/"+itoa(created.ID)+"/bindings", token,
+		map[string]any{"bindings": []map[string]any{{"scope": "model", "target_id": svc.ID}}})
+	assertStatus(t, status, http.StatusOK, raw)
+
+	// Surface 按解码后的 JSON 形态扫描（messages 是 []any），所以每次新建一份 body。
+	meta := guardrail.Meta{RequestID: "reload-1", Route: "chat.completions", ServiceModelID: svc.ID}
+	surface := func() guardrail.Surface {
+		return guardrail.NewChatRequestSurface(map[string]any{
+			"messages": []any{map[string]any{"role": "user", "content": "forbidden"}},
+		})
+	}
+	// 绑定存在时，该下游名的请求会命中护栏。
+	decision, err := eng.Before(context.Background(), surface(), meta)
+	if err != nil {
+		t.Fatalf("engine before delete: %v", err)
+	}
+	if decision.Action != guardrail.ActionBlock {
+		t.Fatalf("before delete action = %q, want block (binding must be live)", decision.Action)
+	}
+
+	status, raw = doRequest(t, srv, http.MethodDelete, "/admin/service-models/"+itoa(svc.ID), token, nil)
+	if status != http.StatusNoContent {
+		t.Fatalf("delete service model = %d (body=%s)", status, raw)
+	}
+
+	// Reload 后同一下游名不再命中（绑定已被级联清除）。若删除路径漏了 Reload，
+	// 这里的旧快照仍会 block。
+	decision, err = eng.Before(context.Background(), surface(), meta)
+	if err != nil {
+		t.Fatalf("engine after delete: %v", err)
+	}
+	if decision.Action == guardrail.ActionBlock {
+		t.Fatalf("after delete action = %q, want the stale binding to be gone (reload missing)", decision.Action)
+	}
+	_ = store
+}

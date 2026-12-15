@@ -31,7 +31,7 @@ import (
 )
 
 // rewriteJSONModelField 把 JSON 对象里 model 字段的字符串值替换为 name，
-// 其余字节原样保留；没有该字段、值不是字符串或入参不是 JSON 对象时返回原值。
+// 其余字节原样保留；没有该字段、值不是字符串（含 null）或入参不是 JSON 对象时返回原值。
 //
 // 顶层没有 model 时向下看一层 "message"：Anthropic 的 message_start 事件把 model
 // 放在 message 对象里（事件自身的 type 字段在顶层）。只多看这一层，避免在任意深度
@@ -48,93 +48,93 @@ func rewriteJSONModelField(body []byte, name string) []byte {
 
 // rewriteModelKeyAtTopLevel 替换顶层 model 字段的值；找到并处理过就返回 ok=true。
 func rewriteModelKeyAtTopLevel(body []byte, name string) ([]byte, bool) {
-	dec := json.NewDecoder(bytes.NewReader(body))
-	// 顶层必须是对象：其它形态（数组、标量、错误页）一律不动。
-	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+	start, end, ok := findTopLevelValueRange(body, "model")
+	if !ok {
 		return body, false
 	}
-	for dec.More() {
-		tok, err := dec.Token()
-		if err != nil {
-			return body, false
-		}
-		key, ok := tok.(string)
-		if !ok {
-			return body, false
-		}
-		var raw json.RawMessage
-		if err := dec.Decode(&raw); err != nil {
-			return body, false
-		}
-		if key != "model" {
-			continue
-		}
-		// 值的字节区间 = 当前位置之前 len(raw) 个字节（RawMessage 不含前后空白）。
-		end := int(dec.InputOffset())
-		start := end - len(raw)
-		if start < 0 || end > len(body) {
-			return body, false
-		}
-		var current string
-		if err := json.Unmarshal(raw, &current); err != nil {
-			// 值不是字符串（如 null）：不猜，保持原样。
-			return body, false
-		}
-		if current == name {
-			return body, true
-		}
-		quoted, err := json.Marshal(name)
-		if err != nil {
-			return body, false
-		}
-		out := make([]byte, 0, len(body)-len(raw)+len(quoted))
-		out = append(out, body[:start]...)
-		out = append(out, quoted...)
-		out = append(out, body[end:]...)
-		return out, true
-	}
-	return body, false
+	return replaceJSONStringAt(body, start, end, name)
 }
 
 // rewriteNestedMessageModel 在顶层 "message" 对象里替换 model 字段的值。
 // 用于 Anthropic 的 message_start 事件；找不到时原样返回。
 func rewriteNestedMessageModel(body []byte, name string) []byte {
-	dec := json.NewDecoder(bytes.NewReader(body))
-	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+	start, end, ok := findTopLevelValueRange(body, "message")
+	if !ok {
 		return body
+	}
+	rewritten, ok := rewriteModelKeyAtTopLevel(body[start:end], name)
+	if !ok {
+		return body
+	}
+	out := make([]byte, 0, len(body)-(end-start)+len(rewritten))
+	out = append(out, body[:start]...)
+	out = append(out, rewritten...)
+	out = append(out, body[end:]...)
+	return out
+}
+
+// findTopLevelValueRange 返回顶层 key 的值在 body 中的字节区间 [start, end)。
+//
+// 用 json.Decoder 逐 token 推进并借 InputOffset 定位：RawMessage 不含前后空白，
+// 所以「当前偏移 - 长度」就是值本身的首字节。定位而非重新序列化，是为了让其余
+// 字节（顺序、空白、数字格式）逐字保持不变。
+func findTopLevelValueRange(body []byte, key string) (int, int, bool) {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	// 顶层必须是对象：其它形态（数组、标量、错误页）一律不动。
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return 0, 0, false
 	}
 	for dec.More() {
 		tok, err := dec.Token()
 		if err != nil {
-			return body
+			return 0, 0, false
 		}
-		key, ok := tok.(string)
+		name, ok := tok.(string)
 		if !ok {
-			return body
+			return 0, 0, false
 		}
 		var raw json.RawMessage
 		if err := dec.Decode(&raw); err != nil {
-			return body
+			return 0, 0, false
 		}
-		if key != "message" {
+		if name != key {
 			continue
 		}
 		end := int(dec.InputOffset())
 		start := end - len(raw)
 		if start < 0 || end > len(body) {
-			return body
+			return 0, 0, false
 		}
-		rewritten, ok := rewriteModelKeyAtTopLevel(raw, name)
-		if !ok {
-			return body
-		}
-		out := make([]byte, 0, len(body)-len(raw)+len(rewritten))
-		out = append(out, body[:start]...)
-		out = append(out, rewritten...)
-		out = append(out, body[end:]...)
-		return out
+		return start, end, true
 	}
-	return body
+	return 0, 0, false
+}
+
+// replaceJSONStringAt 把 body[start:end] 处的 JSON 字符串值替换为 name。
+//
+// 只处理「值确实是 JSON 字符串」的情形：null、数字、对象等一律不猜，原样返回
+// （ok=false），避免把非字符串字段改写成字符串而破坏上游契约。
+func replaceJSONStringAt(body []byte, start, end int, name string) ([]byte, bool) {
+	raw := body[start:end]
+	if len(raw) == 0 || raw[0] != '"' {
+		return body, false
+	}
+	var current string
+	if err := json.Unmarshal(raw, &current); err != nil {
+		return body, false
+	}
+	if current == name {
+		return body, true
+	}
+	quoted, err := json.Marshal(name)
+	if err != nil {
+		return body, false
+	}
+	out := make([]byte, 0, len(body)-len(raw)+len(quoted))
+	out = append(out, body[:start]...)
+	out = append(out, quoted...)
+	out = append(out, body[end:]...)
+	return out, true
 }
 
 // sseModelEchoWriter 在 SSE 流上改写每个 data: 行里的 model 字段。
@@ -175,20 +175,18 @@ func (s *sseModelEchoWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Flush 先下发残留的半行，再刷新底层 writer（SSE 的实时性依赖它）。
+// Flush 刷新底层 writer，但**不下发**尚未凑成完整行的残留字节。
 //
-// 若上游在事件中途 flush，残留的半行会原样下发：此时该行的 model 无法改写，
-// 但要放弃实时性去等一个完整行会让流式退化成批式。上游的 SSE 事件按行下发，
-// 实际只会在行边界 flush，所以这条路径是防御性的。
+// 关键约束：残留字节可能正是某个 data: 行的前半段（Anthropic 直通按 32 KiB 读块转发，
+// 事件行跨读边界是常态）。若把它原样写出，后半段既不再以 "data: " 开头、无法改写，
+// 前半段也已经泄漏了上游 model_id——这正是必须避免的。SSE 上游按行 flush，
+// 所以这里等一个完整行的额外延迟约等于 0。
 func (s *sseModelEchoWriter) Flush() {
-	if len(s.pending) > 0 {
-		_, _ = s.ResponseWriter.Write(rewriteSSEModelLine(s.pending, s.name))
-		s.pending = nil
-	}
 	s.flusher.Flush()
 }
 
 // Finish 收尾：下发可能残留的最后一行（不含换行的末行）。
+// 流已结束，此时没有「后续半行」可拼接，只能整行改写后写出。
 func (s *sseModelEchoWriter) Finish() {
 	if len(s.pending) > 0 {
 		_, _ = s.ResponseWriter.Write(rewriteSSEModelLine(s.pending, s.name))

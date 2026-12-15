@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"aigate/internal/dto"
+	"aigate/internal/guardrail"
 	"aigate/internal/httpx"
 	"aigate/internal/model"
 )
@@ -47,7 +48,8 @@ type RouterStrategies interface {
 	ValidateConfig(ctx context.Context, strategy, raw string) (json.RawMessage, error)
 }
 
-// ErrUnknownStrategy 表示策略名未注册。
+// ErrUnknownStrategy 表示策略名未注册。策略实现（internal/proxy）返回它，
+// 本包据此在 validate 路径上明确按 400（而非 500）映射，避免未知策略被当成内部错误。
 var ErrUnknownStrategy = errors.New("unknown routing strategy")
 
 // RouterPreviewer 让管理面在不发真实转发请求的前提下跑一次路由判断。
@@ -344,7 +346,10 @@ func handleUpdateServiceModel(store *model.Store) http.HandlerFunc {
 
 // handleDeleteServiceModel 实现 DELETE /admin/service-models/{id}：
 // 同事务级联清理关联边、密钥绑定与 scope=model 的护栏绑定（见 model.DeleteServiceModel）。
-func handleDeleteServiceModel(store *model.Store) http.HandlerFunc {
+//
+// 该删除会改到 guardrail_bindings，因此与其它护栏写路径一样必须同步 Reload 引擎快照
+// （设计 §6.4）——否则本实例的旧快照里仍留着已删下游名的绑定。
+func handleDeleteServiceModel(store *model.Store, eng *guardrail.Engine) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := parseServiceModelID(w, r)
 		if !ok {
@@ -352,6 +357,9 @@ func handleDeleteServiceModel(store *model.Store) http.HandlerFunc {
 		}
 		if err := store.DeleteServiceModel(r.Context(), id); err != nil {
 			writeServiceModelError(w, err)
+			return
+		}
+		if !reloadGuardrails(w, r, eng) {
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -532,11 +540,23 @@ func handleUpdateServiceModelTarget(store *model.Store) http.HandlerFunc {
 			}
 			fields["provider_model_id"] = *req.ProviderModelID
 		}
-		if req.Scope != nil {
-			fields["scope"] = *req.Scope
-		}
-		if req.ScopeID != nil {
-			fields["scope_id"] = *req.ScopeID
+		if req.Scope != nil || req.ScopeID != nil {
+			// 与创建路径同一口径：先规范化，非法作用域当场 400。
+			// 只在 model 层报错会让 writeServiceModelTargetError 落到 default → 500。
+			scope, scopeID := current.Scope, current.ScopeID
+			if req.Scope != nil {
+				scope = *req.Scope
+			}
+			if req.ScopeID != nil {
+				scopeID = *req.ScopeID
+			}
+			normalizedScope, normalizedID, err := model.NormalizeRouterScope(scope, scopeID)
+			if err != nil {
+				httpx.WriteError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			fields["scope"] = normalizedScope
+			fields["scope_id"] = normalizedID
 		}
 		if req.Priority != nil {
 			fields["priority"] = *req.Priority
@@ -546,10 +566,6 @@ func handleUpdateServiceModelTarget(store *model.Store) http.HandlerFunc {
 		}
 		updated, err := store.UpdateServiceModelTarget(r.Context(), targetID, fields)
 		if err != nil {
-			if model.IsValidationError(err) {
-				httpx.WriteError(w, http.StatusBadRequest, err.Error())
-				return
-			}
 			writeServiceModelTargetError(w, err)
 			return
 		}
@@ -620,6 +636,11 @@ func applyServiceModelValidation(ctx context.Context, m *model.ServiceModel) str
 	}
 	normalized, err := routerStrategies.ValidateConfig(ctx, m.RoutingStrategy, m.RoutingStrategyArgs)
 	if err != nil {
+		// 未知策略与非法配置都是调用方的输入问题，一律 400；这里显式区分出
+		// ErrUnknownStrategy，保证装配方换了包装方式也不会退化成 500。
+		if errors.Is(err, ErrUnknownStrategy) {
+			return ErrUnknownStrategy.Error() + ": " + m.RoutingStrategy
+		}
 		return err.Error()
 	}
 	m.RoutingStrategyArgs = string(normalized)

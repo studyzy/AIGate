@@ -276,13 +276,13 @@ func (h *Handler) handleAnthropicMessages(w http.ResponseWriter, r *http.Request
 	//    sink 挂在循环之外：非流式在此只累积 body，循环返回后由 Commit 统一跑 post_call。
 	if h.guardrails == nil {
 		h.forwardAnthropicWithFallback(w, r, key, resolved, pre.rawBody, pre.rewrittenBody,
-			pre.openAIBody, requestedModel, isStream, start, anthropicInboundHeaders(r))
+			pre.openAIBody, isStream, start, anthropicInboundHeaders(r))
 		return
 	}
 	sink := newGuardrailSink(&anthropicGuardrailErrorWriter{w: w}, h.guardrails, pre.meta)
 	sink.ctx = r.Context()
 	h.forwardAnthropicWithFallback(sink, r, key, resolved, pre.rawBody, pre.rewrittenBody,
-		pre.openAIBody, requestedModel, isStream, start, anthropicInboundHeaders(r))
+		pre.openAIBody, isStream, start, anthropicInboundHeaders(r))
 	_ = sink.Commit(newAnthropicResponseSurface)
 }
 
@@ -568,7 +568,6 @@ func (h *Handler) forwardAnthropicWithFallback(
 	primary *model.Resolved,
 	rawBody, rewrittenBody []byte,
 	openAIBody map[string]any,
-	requestedModel string,
 	isStream bool,
 	start time.Time,
 	inboundHeaders map[string]string,
@@ -614,7 +613,10 @@ func (h *Handler) forwardAnthropicWithFallback(
 					return
 				}
 			}
-			outcome = h.openAIConversionAttempt(w, attemptCtx, key, target, body, requestedModel, isStream, start)
+			// 回显口径统一为下游名（设计 §7）：与直通路径和 chat 路径一致，
+			// 不再回显客户端请求里的原始拼写（大小写/别名差异会让同一入口两种口径）。
+			outcome = h.openAIConversionAttempt(w, attemptCtx, key, target, body,
+				primary.ServiceModelName, isStream, start)
 		}
 
 		h.observeAttempt(target, outcome)
@@ -769,7 +771,7 @@ func (h *Handler) openAIConversionAttempt(
 	key *model.APIKey,
 	target *model.Resolved,
 	openAIBody []byte,
-	requestedModel string,
+	downstreamName string,
 	isStream bool,
 	start time.Time,
 ) attemptOutcome {
@@ -783,7 +785,7 @@ func (h *Handler) openAIConversionAttempt(
 			return attemptOutcome{committed: true}
 		}
 		tw := &translationWriter{
-			anthropicStreamTranslator: newAnthropicStreamTranslator(w, flusher, requestedModel),
+			anthropicStreamTranslator: newAnthropicStreamTranslator(w, flusher, downstreamName),
 			w:                         w,
 		}
 		result, statusCode, err := p.ChatCompletionStream(
@@ -836,7 +838,7 @@ func (h *Handler) openAIConversionAttempt(
 			upstreamStatusMessage(statusCode))
 		return attemptOutcome{committed: true}
 	}
-	body, convErr := openAIResponseToAnthropic(result.Body, requestedModel)
+	body, convErr := openAIResponseToAnthropic(result.Body, downstreamName)
 	if convErr != nil {
 		h.logUsageDeferred(ctx, w, key, target, completionResultUsage(result), http.StatusBadGateway, start)
 		writeAnthropicError(w, http.StatusBadGateway, kindAPIError, msgInvalidUpstreamResponse)
@@ -986,7 +988,6 @@ func (h *Handler) forwardViaOpenAIConversion(
 	key *model.APIKey,
 	resolved *model.Resolved,
 	openAIBody []byte,
-	requestedModel string,
 	isStream bool,
 	start time.Time,
 ) {
@@ -1001,7 +1002,7 @@ func (h *Handler) forwardViaOpenAIConversion(
 			return
 		}
 		tw := &translationWriter{
-			anthropicStreamTranslator: newAnthropicStreamTranslator(w, flusher, requestedModel),
+			anthropicStreamTranslator: newAnthropicStreamTranslator(w, flusher, resolved.ServiceModelName),
 			w:                         w,
 		}
 		result, statusCode, err := p.ChatCompletionStream(
@@ -1063,7 +1064,7 @@ func (h *Handler) forwardViaOpenAIConversion(
 		writeAnthropicError(w, statusCode, anthropicErrorKindForStatus(statusCode), upstreamStatusMessage(statusCode))
 		return
 	}
-	body, err := openAIResponseToAnthropic(result.Body, requestedModel)
+	body, err := openAIResponseToAnthropic(result.Body, resolved.ServiceModelName)
 	if err != nil {
 		h.logUsage(ctx, key, resolved, completionResultUsage(result), http.StatusBadGateway, start)
 		writeAnthropicError(w, http.StatusBadGateway, kindAPIError, msgInvalidUpstreamResponse)

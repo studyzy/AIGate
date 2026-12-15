@@ -67,7 +67,7 @@ func Register(
 	m.HandleFunc("GET /admin/service-models/strategies", handleListRouterStrategies())
 	m.HandleFunc("GET /admin/service-models/{id}", handleGetServiceModel(store))
 	m.HandleFunc("PUT /admin/service-models/{id}", handleUpdateServiceModel(store))
-	m.HandleFunc("DELETE /admin/service-models/{id}", handleDeleteServiceModel(store))
+	m.HandleFunc("DELETE /admin/service-models/{id}", handleDeleteServiceModel(store, guardrails))
 	m.HandleFunc("POST /admin/service-models/{id}/preview", handlePreviewServiceModel(store))
 	m.HandleFunc("GET /admin/service-models/{id}/targets", handleListServiceModelTargets(store))
 	m.HandleFunc("POST /admin/service-models/{id}/targets", handleCreateServiceModelTarget(store))

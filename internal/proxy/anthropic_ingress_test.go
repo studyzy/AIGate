@@ -274,8 +274,12 @@ func TestAnthropicIngress_PassthroughStreaming(t *testing.T) {
 func TestAnthropicIngress_ConversionNonStreaming(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okOpenAIChatForAnthropic))
 	m := mustCreateAIModel(t, e.store, newAIModel("mock-gpt", e.upstream.URL))
-	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
+	svc := mustCreateServiceModel(t, e.store, "mock-gpt")
+	mustAddTarget(t, e.store, svc.ID, m.ID, 0)
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+	mustBindServiceModels(t, e.store, key.ID, svc.ID)
 
+	// 请求名刻意用不同拼写：回显口径是下游 name（mock-gpt），不是客户端拼写。
 	resp := e.postMessagesAPIKey(t, token, anthropicReq("MOCK-GPT", 64))
 	assertStatus(t, resp, http.StatusOK)
 	msg := decodeAnthropicMessage(t, readBody(t, resp))
@@ -286,8 +290,9 @@ func TestAnthropicIngress_ConversionNonStreaming(t *testing.T) {
 	if !strings.HasPrefix(msg.ID, "msg_") {
 		t.Fatalf("response id = %q, want msg_ prefix", msg.ID)
 	}
-	if msg.Model != "MOCK-GPT" {
-		t.Fatalf("response model = %q, want the client-requested model name %q", msg.Model, "MOCK-GPT")
+	// 回显下游名（service_models.name），与直通路径和 chat 路径同一口径（设计 §7）。
+	if msg.Model != "mock-gpt" {
+		t.Fatalf("response model = %q, want the downstream name %q", msg.Model, "mock-gpt")
 	}
 	if msg.StopReason != "end_turn" {
 		t.Fatalf("response stop_reason = %q, want end_turn", msg.StopReason)

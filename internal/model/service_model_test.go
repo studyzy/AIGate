@@ -254,3 +254,91 @@ func TestUpdateServiceModelTargetFieldTypesAndNoMutation(t *testing.T) {
 		t.Errorf("rejected updates changed row: scope = %q, scope_id = %d", unchanged.Scope, unchanged.ScopeID)
 	}
 }
+
+// TestDeleteServiceModelCascades 覆盖下游模型删除的级联契约（模型层）：
+// 同一事务内清 service_model_targets、api_key_service_models 与 guardrail_bindings(scope=model)，
+// 保留 scope=site/key 的护栏绑定与上游模型本身。
+//
+// 这里直接断言**绑定表**而非管理面视图：管理面的密钥绑定视图 inner-JOIN service_models，
+// 下游名删掉后 JOIN 必然为空，用它断言等于没有断言。
+func TestDeleteServiceModelCascades(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+	owner := mustCreateUser(t, store, "cascade-owner")
+	up := mustCreateAIModel(t, store, "cascade-up")
+
+	svc := &model.ServiceModel{Name: "Cascade-Downstream", Enabled: true, RoutingStrategy: "decision"}
+	if err := store.CreateServiceModel(ctx, svc); err != nil {
+		t.Fatalf("create service model: %v", err)
+	}
+	if err := store.CreateServiceModelTarget(ctx, &model.ServiceModelTarget{
+		ServiceModelID: svc.ID, ProviderModelID: up.ID, Enabled: true,
+	}); err != nil {
+		t.Fatalf("create target: %v", err)
+	}
+
+	key, _ := newAPIKey(t, owner.ID)
+	if err := store.CreateAPIKeyWithServiceModels(ctx, key, []uint{svc.ID}); err != nil {
+		t.Fatalf("create key with service models: %v", err)
+	}
+
+	guardrail := mustCreateGuardrail(t, store, "cascade-guard")
+	if err := store.ReplaceGuardrailBindings(ctx, guardrail.ID, []model.GuardrailBinding{
+		{GuardrailID: guardrail.ID, Scope: model.GuardrailScopeSite, TargetID: 0, Enabled: true},
+		{GuardrailID: guardrail.ID, Scope: model.GuardrailScopeModel, TargetID: svc.ID, Enabled: true},
+		{GuardrailID: guardrail.ID, Scope: model.GuardrailScopeKey, TargetID: key.ID, Enabled: true},
+	}); err != nil {
+		t.Fatalf("replace guardrail bindings: %v", err)
+	}
+
+	if err := store.DeleteServiceModel(ctx, svc.ID); err != nil {
+		t.Fatalf("delete service model: %v", err)
+	}
+
+	// 关联边清空。
+	if rows, err := store.ListServiceModelTargets(ctx, svc.ID); err != nil || len(rows) != 0 {
+		t.Errorf("targets after delete = %d, err %v, want 0", len(rows), err)
+	}
+	// 密钥绑定清空：直接查绑定表（只 JOIN api_keys 的聚合视图）。
+	boundIDs, err := store.ListServiceModelIDsByOwner(ctx, owner.ID)
+	if err != nil {
+		t.Fatalf("list service model ids by owner: %v", err)
+	}
+	if len(boundIDs) != 0 {
+		t.Errorf("api_key_service_models still references deleted service model: %v", boundIDs)
+	}
+	// 护栏绑定：scope=model 的行被清，site/key 保留。
+	bindings, err := store.ListGuardrailBindings(ctx, guardrail.ID)
+	if err != nil {
+		t.Fatalf("list guardrail bindings: %v", err)
+	}
+	var scopes []string
+	for _, b := range bindings {
+		scopes = append(scopes, b.Scope)
+	}
+	if len(bindings) != 2 {
+		t.Fatalf("guardrail bindings after delete = %v, want only site and key", scopes)
+	}
+	for _, b := range bindings {
+		if b.Scope == model.GuardrailScopeModel {
+			t.Errorf("scope=model binding survived the cascade: %+v", b)
+		}
+	}
+	// 上游模型本身不受影响（它是独立实体，可能服务其它下游名）。
+	if _, err := store.GetAIModel(ctx, up.ID); err != nil {
+		t.Errorf("provider model must survive downstream delete: %v", err)
+	}
+	// 下游模型行已删。
+	if _, err := store.GetServiceModel(ctx, svc.ID); !model.IsNotFound(err) {
+		t.Errorf("service model still present after delete: %v", err)
+	}
+}
+
+// TestDeleteServiceModelUnknownID 覆盖删除不存在的下游模型：返回 ErrServiceModelNotFound。
+func TestDeleteServiceModelUnknownID(t *testing.T) {
+	store := newTestStore(t)
+	err := store.DeleteServiceModel(testCtx(), 999999)
+	if !errors.Is(err, model.ErrServiceModelNotFound) {
+		t.Fatalf("delete unknown = %v, want ErrServiceModelNotFound", err)
+	}
+}
