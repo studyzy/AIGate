@@ -185,8 +185,11 @@ func TestAnthropicIngress_Passthrough(t *testing.T) {
 
 		resp := e.postMessagesAPIKey(t, token, body)
 		assertStatus(t, resp, http.StatusOK)
-		if got := readBody(t, resp); got != okAnthropicMessage {
-			t.Fatalf("passthrough response must be echoed verbatim, got %q", got)
+		// 逐字透传，唯一例外是 model 回显下游名（设计 §7 回显口径）。
+		wantBody := withJSONModel(t, okAnthropicMessage, "claude-x/legacy:beta")
+		if got := readBody(t, resp); got != wantBody {
+			t.Fatalf("passthrough response must be echoed verbatim except the model field, got %q want %q",
+				got, wantBody)
 		}
 
 		up := e.rec.Body()
@@ -239,7 +242,8 @@ func TestAnthropicIngress_Passthrough(t *testing.T) {
 	})
 }
 
-// TestAnthropicIngress_PassthroughStreaming 断言直通路径下上游 Anthropic SSE 事件序列原样回传客户端。
+// TestAnthropicIngress_PassthroughStreaming 断言直通路径下上游 Anthropic SSE 事件序列回传客户端：
+// 除 message_start 的 model 字段回显下游名外逐字一致（设计 §7 回显口径）。
 func TestAnthropicIngress_PassthroughStreaming(t *testing.T) {
 	e := newEnv(t, respondSSE(anthropicSSEChunks))
 	m := mustCreateAIModel(t, e.store, newAnthropicAIModel("mock-claude", e.upstream.URL))
@@ -254,8 +258,12 @@ func TestAnthropicIngress_PassthroughStreaming(t *testing.T) {
 	if got := resp.Header.Get("Content-Type"); got != "text/event-stream" {
 		t.Fatalf("streaming Content-Type = %q, want text/event-stream", got)
 	}
-	if got, want := readStreamBody(t, resp), strings.Join(anthropicSSEChunks, ""); got != want {
-		t.Fatalf("passthrough streaming response must match upstream byte for byte\n got=%q\nwant=%q", got, want)
+	// 回显下游名（请求名 mock-claude），其余字节与上游逐字一致。
+	want := strings.Join(anthropicSSEChunks, "")
+	want = strings.Replace(want, `"model":"mock"`, `"model":"mock-claude"`, 1)
+	if got := readStreamBody(t, resp); got != want {
+		t.Fatalf("passthrough streaming response must match upstream except the echoed model\n got=%q\nwant=%q",
+			got, want)
 	}
 }
 

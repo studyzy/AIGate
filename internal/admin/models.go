@@ -38,8 +38,6 @@ type modelResponse struct {
 	CustomHTTPHeaders map[string]string `json:"custom_http_headers"`
 	QuotaDay          int               `json:"quota_day"`
 	Enabled           bool              `json:"enabled"`
-	// UserKeyRequired 用户自备 Key 模式：不保存共享密钥，转发密钥只取密钥绑定行；创建后不可变更。
-	UserKeyRequired bool `json:"user_key_required"`
 	// Currency 模型计价币种（ISO 4217）；空串表示未配置，不参与金额记账。
 	Currency string `json:"currency"`
 	// EnablePeakPricing 是否启用峰谷定价（时段配置在价目快照里）。
@@ -63,20 +61,21 @@ type modelResponse struct {
 }
 
 // modelCreateRequest 是创建请求；quota_day / enabled 缺省时分别取 -1 / true。
+//
+// 已删除的字段（user_key_required、api_key）不再出现在契约里：上游密钥只经 credential_id
+// 实时解析，模型行不再保存任何密钥。
 // use_upstream_cost 缺省为 true（与列默认值一致），enable_peak_pricing 缺省为 false。
 type modelCreateRequest struct {
 	Provider          string           `json:"provider"`
 	ModelID           string           `json:"model_id"`
 	ModelName         string           `json:"model_name"`
 	URL               string           `json:"url"`
-	APIKey            string           `json:"api_key"`
 	CredentialID      *uint            `json:"credential_id"`
 	ModelType         string           `json:"model_type"`
 	BillingMode       string           `json:"billing_mode"`
 	CustomHTTPHeaders *json.RawMessage `json:"custom_http_headers"`
 	QuotaDay          *int             `json:"quota_day"`
 	Enabled           *bool            `json:"enabled"`
-	UserKeyRequired   *bool            `json:"user_key_required"`
 	Currency          string           `json:"currency"`
 	EnablePeakPricing *bool            `json:"enable_peak_pricing"`
 	UseUpstreamCost   *bool            `json:"use_upstream_cost"`
@@ -93,14 +92,12 @@ type modelUpdateRequest struct {
 	ModelID           *string          `json:"model_id"`
 	ModelName         *string          `json:"model_name"`
 	URL               *string          `json:"url"`
-	APIKey            *string          `json:"api_key"`
 	CredentialID      *uint            `json:"credential_id"`
 	ModelType         *string          `json:"model_type"`
 	BillingMode       *string          `json:"billing_mode"`
 	CustomHTTPHeaders *json.RawMessage `json:"custom_http_headers"`
 	QuotaDay          *int             `json:"quota_day"`
 	Enabled           *bool            `json:"enabled"`
-	UserKeyRequired   *bool            `json:"user_key_required"`
 	Currency          *string          `json:"currency"`
 	EnablePeakPricing *bool            `json:"enable_peak_pricing"`
 	UseUpstreamCost   *bool            `json:"use_upstream_cost"`
@@ -144,9 +141,6 @@ func handleCreateModel(store *model.Store, src *billing.StoreSource) http.Handle
 				return
 			}
 		}
-		// 自备 Key 模式标记（入参校验见 validateModelCreate）。
-		userKeyRequired := req.UserKeyRequired != nil && *req.UserKeyRequired
-
 		currency, ok := normalizeCurrency(req.Currency)
 		if !ok {
 			httpx.WriteError(w, http.StatusBadRequest, "currency must be a 3-letter ISO 4217 code")
@@ -163,7 +157,6 @@ func handleCreateModel(store *model.Store, src *billing.StoreSource) http.Handle
 			ModelID:           req.ModelID,
 			ModelName:         req.ModelName,
 			URL:               req.URL,
-			APIKey:            req.APIKey,
 			ModelType:         req.ModelType,
 			BillingMode:       billingMode,
 			CustomHTTPHeaders: headers,
@@ -184,7 +177,6 @@ func handleCreateModel(store *model.Store, src *billing.StoreSource) http.Handle
 		if req.Enabled != nil {
 			m.Enabled = *req.Enabled
 		}
-		m.UserKeyRequired = userKeyRequired
 		if req.ContextWindow != nil {
 			m.ContextWindow = *req.ContextWindow
 		}
@@ -271,7 +263,7 @@ func handleUpdateModel(store *model.Store, src *billing.StoreSource) http.Handle
 			writeLookupError(w, err, "model")
 			return
 		}
-		if msg := validateModelUpdate(&req, before); msg != "" {
+		if msg := validateModelUpdate(&req); msg != "" {
 			httpx.WriteError(w, http.StatusBadRequest, msg)
 			return
 		}
@@ -353,6 +345,18 @@ func handleDeleteModel(store *model.Store) http.HandlerFunc {
 			writeLookupError(w, err, "model")
 			return
 		}
+		// 引用检查：被下游名的关联边引用的上游删除后，该下游名会在数据面静默变成
+		// 「无可用上游」，必须由管理员先解除引用。
+		targets, err := store.CountProviderModelTargets(r.Context(), id)
+		if err != nil {
+			writeInternalError(w, err)
+			return
+		}
+		if targets > 0 {
+			httpx.WriteError(w, http.StatusConflict,
+				fmt.Sprintf("provider model is referenced by %d service model target(s); detach them before deleting", targets))
+			return
+		}
 		if err := store.DeleteAIModel(r.Context(), id); err != nil {
 			writeInternalError(w, err)
 			return
@@ -375,7 +379,6 @@ func toModelResponse(m *model.AIModel) modelResponse {
 		CustomHTTPHeaders: m.GetCustomHTTPHeaders(),
 		QuotaDay:          m.QuotaDay,
 		Enabled:           m.Enabled,
-		UserKeyRequired:   m.UserKeyRequired,
 		Currency:          m.Currency,
 		EnablePeakPricing: m.EnablePeakPricing,
 		UseUpstreamCost:   m.UseUpstreamCost,
@@ -412,15 +415,6 @@ func validateModelCreate(req *modelCreateRequest) string {
 	if !validModelType(req.ModelType) {
 		return "model_type must be one of: " + modelTypeList()
 	}
-	// 自备 Key 模式：不保存共享密钥（对齐上游平台语义：UserKeyRequired=true 时 api_key 必须为空）。
-	if req.UserKeyRequired != nil && *req.UserKeyRequired {
-		if strings.TrimSpace(req.APIKey) != "" {
-			return "user_key_required models must not carry a shared api_key"
-		}
-		if req.CredentialID != nil && *req.CredentialID > 0 {
-			return "user_key_required models must not reference a credential"
-		}
-	}
 	if req.ContextWindow != nil && *req.ContextWindow < 0 {
 		return "context_window must not be negative"
 	}
@@ -435,21 +429,9 @@ func validateModelCreate(req *modelCreateRequest) string {
 	return ""
 }
 
-// validateModelUpdate 校验模型更新请求中与既有状态相关的纯约束，返回错误消息（空串表示通过）。
-func validateModelUpdate(req *modelUpdateRequest, before *model.AIModel) string {
-	// 自备 Key 模式创建后不可变更（对齐上游平台「创建时确定，编辑时不可转换」）。
-	if req.UserKeyRequired != nil && *req.UserKeyRequired != before.UserKeyRequired {
-		return "user_key_required cannot be changed after creation"
-	}
-	// 自备 Key 模型不保存共享密钥：拒绝携带 api_key 或凭据引用。
-	if before.UserKeyRequired {
-		if req.APIKey != nil && strings.TrimSpace(*req.APIKey) != "" {
-			return "user_key_required models must not carry a shared api_key"
-		}
-		if req.CredentialID != nil && *req.CredentialID > 0 {
-			return "user_key_required models must not reference a credential"
-		}
-	}
+// validateModelUpdate 校验模型更新请求的纯字段约束，返回错误消息（空串表示通过）。
+// 与既有状态相关的约束（跨族变更、凭据存在性）留在 handler 内执行。
+func validateModelUpdate(req *modelUpdateRequest) string {
 	if req.ContextWindow != nil && *req.ContextWindow < 0 {
 		return "context_window must not be negative"
 	}
@@ -496,9 +478,6 @@ func modelUpdateFields(req *modelUpdateRequest) (map[string]any, string) {
 			return nil, "billing_mode must be per_token or input_only"
 		}
 		fields["billing_mode"] = *req.BillingMode
-	}
-	if req.APIKey != nil && *req.APIKey != "" {
-		fields["api_key"] = *req.APIKey
 	}
 	if req.CredentialID != nil {
 		fields["credential_id"] = *req.CredentialID

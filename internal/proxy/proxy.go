@@ -264,7 +264,9 @@ func (h *Handler) forwardChatWithFallback(
 		}
 
 		if isStreaming {
-			outcome, wrote := h.chatStreamAttempt(w, attemptCtx, key, target, p, body, customHeaders, start)
+			outcome, wrote := h.chatStreamAttempt(
+				w, attemptCtx, key, target, primary.ServiceModelName, p, body, customHeaders, start,
+			)
 			if outcome.shouldFallback() {
 				h.observeAttempt(target, outcome)
 				slog.Warn("chat upstream unavailable, falling back",
@@ -310,7 +312,9 @@ func (h *Handler) forwardChatWithFallback(
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(statusCode)
-		_, _ = w.Write(result.Body)
+		// 回显下游名（设计 §7）：模型名换成客户端请求的那个下游名，
+		// 其余字节保持与上游逐字一致。
+		_, _ = w.Write(rewriteJSONModelField(result.Body, primary.ServiceModelName))
 		// 降级循环写出非 2xx 时以错误收尾：Abort 保留内层错误响应、令 Commit 直接放行。
 		if statusCode >= http.StatusBadRequest {
 			abortGuardrailSink(w, nil)
@@ -330,6 +334,7 @@ func (h *Handler) chatStreamAttempt(
 	ctx context.Context,
 	key *model.APIKey,
 	target *model.Resolved,
+	downstreamName string,
 	p provider.Provider,
 	body []byte,
 	customHeaders map[string]string,
@@ -339,10 +344,22 @@ func (h *Handler) chatStreamAttempt(
 	if !ok {
 		return attemptOutcome{err: errStreamNotSupported}, false
 	}
-	sw := &streamWriter{ResponseWriter: w, flusher: flusher}
+	// SSE 的 model 字段同样回显下游名；echo 为 nil 时逐字透传。
+	// flush 必须走 echo：它缓冲未完整的行，先下发残留再刷新底层 writer。
+	var out http.ResponseWriter = w
+	var flush http.Flusher = flusher
+	echo := newSSEModelEchoWriter(w, flusher, downstreamName)
+	if echo != nil {
+		out = echo
+		flush = echo
+	}
+	sw := &streamWriter{ResponseWriter: out, flusher: flush}
 	result, statusCode, err := p.ChatCompletionStream(
-		ctx, target.APIKey, target.URL, target.ModelID, body, sw, flusher, customHeaders,
+		ctx, target.APIKey, target.URL, target.ModelID, body, sw, flush, customHeaders,
 	)
+	if echo != nil {
+		echo.Finish()
+	}
 	if err != nil {
 		failure := classifyUpstreamError(ctx, statusCode, err)
 		if sw.wrote {
@@ -558,6 +575,7 @@ func (h *Handler) resolveAndCheckQuota(
 		return nil, false
 	}
 	res.ServiceModelID = svc.ID
+	res.ServiceModelName = svc.Name
 	res.Candidates = candidates
 
 	slog.Debug("service model routing decision",

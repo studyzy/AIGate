@@ -58,7 +58,7 @@ func createProbeModel(t *testing.T, srv *httptest.Server, adminToken, modelID, m
 	cred := createCredential(t, srv, adminToken, "probe-cred-"+modelID, []map[string]any{
 		headerSecret("Authorization", "sk-upstream-secret"),
 	}, nil)
-	status, body := doRequest(t, srv, http.MethodPost, "/admin/models", adminToken, map[string]any{
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/provider-models", adminToken, map[string]any{
 		"provider":      "mock",
 		"model_id":      modelID,
 		"model_name":    modelID,
@@ -73,7 +73,7 @@ func createProbeModel(t *testing.T, srv *httptest.Server, adminToken, modelID, m
 // probeModel 调用连通性端点并解析响应（状态码单独返回，便于断言 404/400）。
 func probeModel(t *testing.T, srv *httptest.Server, adminToken string, modelID uint) (int, connectivityResp) {
 	t.Helper()
-	status, body := doRequest(t, srv, http.MethodPost, "/admin/models/"+itoa(modelID)+"/connectivity", adminToken, nil)
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/provider-models/"+itoa(modelID)+"/connectivity", adminToken, nil)
 	if status != http.StatusOK {
 		return status, connectivityResp{}
 	}
@@ -264,7 +264,7 @@ func TestModelConnectivity_AnthropicUpstream(t *testing.T) {
 func TestModelConnectivity_ModelNotFound(t *testing.T) {
 	srv, _, adminToken := newAdminServer(t)
 
-	status, body := doRequest(t, srv, http.MethodPost, "/admin/models/999/connectivity", adminToken, nil)
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/provider-models/999/connectivity", adminToken, nil)
 	assertStatus(t, status, http.StatusNotFound, body)
 	if msg := decodeError(t, body).Error.Message; msg != "model not found" {
 		t.Fatalf("message = %q, want model not found", msg)
@@ -287,7 +287,7 @@ func TestModelConnectivity_NoLocalKeyHint(t *testing.T) {
 	defer upstream.Close()
 
 	// 不带 api_key、不引用凭据：模型创建后没有可用的上游密钥。
-	status, body := doRequest(t, srv, http.MethodPost, "/admin/models", adminToken, map[string]any{
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/provider-models", adminToken, map[string]any{
 		"provider":   "mock",
 		"model_id":   "m-nokey",
 		"model_name": "m-nokey",
@@ -313,7 +313,7 @@ func TestModelConnectivity_NoLocalKeyHint(t *testing.T) {
 func TestModelConnectivity_InvalidID(t *testing.T) {
 	srv, _, adminToken := newAdminServer(t)
 
-	status, body := doRequest(t, srv, http.MethodPost, "/admin/models/abc/connectivity", adminToken, nil)
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/provider-models/abc/connectivity", adminToken, nil)
 	assertStatus(t, status, http.StatusBadRequest, body)
 }
 
@@ -321,6 +321,6 @@ func TestModelConnectivity_InvalidID(t *testing.T) {
 func TestModelConnectivity_RequiresAdmin(t *testing.T) {
 	srv, _, _ := newAdminServer(t)
 
-	status, body := doRequest(t, srv, http.MethodPost, "/admin/models/1/connectivity", "", nil)
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/provider-models/1/connectivity", "", nil)
 	assertStatus(t, status, http.StatusUnauthorized, body)
 }

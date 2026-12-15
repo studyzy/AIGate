@@ -82,7 +82,7 @@ func newKeyMCPScopeFixture(t *testing.T) keyMCPScopeFixture {
 	srv, store := newTestServer(t)
 	_, adminToken := seedUser(t, store, "root", model.RoleAdmin, 0, true)
 	uid, userToken := seedUser(t, store, "u1", model.RoleUser, 0, true)
-	modelID := seedAIModelViaAPI(t, srv, adminToken, "uk-mcp-m1")
+	modelID := seedServiceModelViaAPI(t, srv, adminToken, "uk-mcp-m1")
 	seed := seedAdminKeyForUser(t, srv, adminToken, uid, modelID)
 	alpha := seedKeyMCPServer(t, store, "alpha", "al")
 	beta := seedKeyMCPServer(t, store, "beta", "")
@@ -100,7 +100,7 @@ func newKeyMCPScopeFixture(t *testing.T) keyMCPScopeFixture {
 func userKeyBody(f keyMCPScopeFixture, grants []map[string]any) map[string]any {
 	return map[string]any{
 		"name":        "self-key",
-		"bindings":    []map[string]any{{"ai_model_id": f.modelID, "role": model.ModelRolePrimary}},
+		"bindings":    []map[string]any{{"service_model_id": f.modelID}},
 		"mcp_servers": grants,
 	}
 }
@@ -240,20 +240,19 @@ func TestUserKeyMCPGrantScopeUnion(t *testing.T) {
 func TestUserKeyUpdateScopeRejectsWithoutPartialWrite(t *testing.T) {
 	f := newKeyMCPScopeFixture(t)
 	// 第二把已有密钥绑定 m2，使 m2 落在用户的模型范围内，bindings 更新本身合法。
-	model2 := seedAIModelViaAPI(t, f.srv, f.adminToken, "uk-mcp-m2")
+	model2 := seedServiceModelViaAPI(t, f.srv, f.adminToken, "uk-mcp-m2")
 	seedAdminKeyForUser(t, f.srv, f.adminToken, f.userID, model2)
 	detail := "/api/user/keys/" + itoa(f.keyID)
 
 	status, body := doRequest(t, f.srv, http.MethodGet, detail, f.userToken, nil)
 	assertStatus(t, status, http.StatusOK, body)
 	before := mustDecode[userKeyResp](t, body)
-	if len(before.Bindings) != 1 || before.Bindings[0].AIModelID != f.modelID ||
-		before.Bindings[0].Role != model.ModelRolePrimary {
-		t.Fatalf("before bindings = %+v, want single primary on %d", before.Bindings, f.modelID)
+	if len(before.Bindings) != 1 || before.Bindings[0].ServiceModelID != f.modelID {
+		t.Fatalf("before bindings = %+v, want a single downstream binding on %d", before.Bindings, f.modelID)
 	}
 
 	status, body = doRequest(t, f.srv, http.MethodPut, detail, f.userToken, map[string]any{
-		"bindings":    []map[string]any{{"ai_model_id": model2, "role": model.ModelRolePrimary}},
+		"bindings":    []map[string]any{{"service_model_id": model2}},
 		"mcp_servers": []map[string]any{{"server_id": f.beta.ID}},
 	})
 	assertStatus(t, status, http.StatusForbidden, body)

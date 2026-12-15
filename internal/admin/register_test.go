@@ -30,7 +30,7 @@ func TestAdminRoutes_RequireAdminToken(t *testing.T) {
 		method string
 		path   string
 	}{
-		{http.MethodGet, "/admin/models"},
+		{http.MethodGet, "/admin/provider-models"},
 		{http.MethodGet, "/admin/keys"},
 		{http.MethodGet, "/admin/users"},
 		{http.MethodGet, "/admin/user-groups"},

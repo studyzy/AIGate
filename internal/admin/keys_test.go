@@ -27,10 +27,11 @@ import (
 func TestCreateKey_OneTimePlaintextAndListMasked(t *testing.T) {
 	srv, store, adminToken := newAdminServer(t)
 	ownerID := seedOwner(t, store)
-	modelID := createModel(t, srv, adminToken, "gpt-key", model.ModelTypeOpenAI)
+	upstreamID := createModel(t, srv, adminToken, "gpt-key", model.ModelTypeOpenAI)
+	svc := createServiceModel(t, srv, adminToken, "Downstream-Key", upstreamID)
 
 	created := createKey(t, srv, adminToken, ownerID, []map[string]any{
-		{"ai_model_id": modelID, "role": model.ModelRolePrimary, "sort_order": 0},
+		{"service_model_id": svc.ID},
 	})
 	if !strings.HasPrefix(created.Token, model.TokenPrefixKey) {
 		t.Fatalf("create response token should start with %q, got %q", model.TokenPrefixKey, created.Token)
@@ -50,8 +51,8 @@ func TestCreateKey_OneTimePlaintextAndListMasked(t *testing.T) {
 	if len(created.Bindings) != 1 {
 		t.Fatalf("binding view want 1 entry, got %d", len(created.Bindings))
 	}
-	if b := created.Bindings[0]; b.AIModelID != modelID || b.ModelID != "gpt-key" || b.Provider != "mock" ||
-		b.Role != model.ModelRolePrimary {
+	if b := created.Bindings[0]; b.ServiceModelID != svc.ID || b.Name != "Downstream-Key" || b.NameKey != "downstream-key" ||
+		!b.Enabled {
 		t.Errorf("binding view content mismatch: %+v", b)
 	}
 
@@ -83,7 +84,7 @@ func TestCreateKey_OneTimePlaintextAndListMasked(t *testing.T) {
 		if got.Token != "" {
 			t.Errorf("detail should not contain one-time plaintext, got %q", got.Token)
 		}
-		if len(got.Bindings) != 1 || got.Bindings[0].ModelName != "gpt-key" {
+		if len(got.Bindings) != 1 || got.Bindings[0].Name != "Downstream-Key" {
 			t.Errorf("detail binding view mismatch: %+v", got.Bindings)
 		}
 	})
@@ -98,8 +99,10 @@ func TestCreateKey_OneTimePlaintextAndListMasked(t *testing.T) {
 func TestCreateKey_Validation(t *testing.T) {
 	srv, store, adminToken := newAdminServer(t)
 	ownerID := seedOwner(t, store)
-	modelA := createModel(t, srv, adminToken, "gpt-a", model.ModelTypeOpenAI)
-	modelB := createModel(t, srv, adminToken, "gpt-b", model.ModelTypeOpenAI)
+	upstreamA := createModel(t, srv, adminToken, "gpt-a", model.ModelTypeOpenAI)
+	upstreamB := createModel(t, srv, adminToken, "gpt-b", model.ModelTypeOpenAI)
+	svcA := createServiceModel(t, srv, adminToken, "Downstream-A", upstreamA)
+	createServiceModel(t, srv, adminToken, "Downstream-B", upstreamB)
 
 	cases := []struct {
 		name string
@@ -110,33 +113,33 @@ func TestCreateKey_Validation(t *testing.T) {
 			body: map[string]any{"name": "k", "user_id": 999999},
 		},
 		{
-			name: "two primary bindings",
+			name: "duplicate binding",
 			body: map[string]any{
 				"name":    "k",
 				"user_id": ownerID,
 				"bindings": []map[string]any{
-					{"ai_model_id": modelA, "role": model.ModelRolePrimary},
-					{"ai_model_id": modelB, "role": model.ModelRolePrimary},
+					{"service_model_id": svcA.ID},
+					{"service_model_id": svcA.ID},
 				},
 			},
 		},
 		{
-			name: "binding to a missing model",
+			name: "binding to a missing downstream model",
 			body: map[string]any{
 				"name":    "k",
 				"user_id": ownerID,
 				"bindings": []map[string]any{
-					{"ai_model_id": 999999, "role": model.ModelRolePrimary},
+					{"service_model_id": 999999},
 				},
 			},
 		},
 		{
-			name: "invalid binding role",
+			name: "zero service model id",
 			body: map[string]any{
 				"name":    "k",
 				"user_id": ownerID,
 				"bindings": []map[string]any{
-					{"ai_model_id": modelA, "role": "secondary"},
+					{"service_model_id": 0},
 				},
 			},
 		},
@@ -163,11 +166,13 @@ func TestCreateKey_Validation(t *testing.T) {
 func TestUpdateKey_PartialAndBindings(t *testing.T) {
 	srv, store, adminToken := newAdminServer(t)
 	ownerID := seedOwner(t, store)
-	modelA := createModel(t, srv, adminToken, "gpt-a", model.ModelTypeOpenAI)
-	modelB := createModel(t, srv, adminToken, "gpt-b", model.ModelTypeOpenAI)
+	upstreamA := createModel(t, srv, adminToken, "gpt-a", model.ModelTypeOpenAI)
+	upstreamB := createModel(t, srv, adminToken, "gpt-b", model.ModelTypeOpenAI)
+	svcA := createServiceModel(t, srv, adminToken, "Downstream-A", upstreamA)
+	svcB := createServiceModel(t, srv, adminToken, "Downstream-B", upstreamB)
 
 	created := createKey(t, srv, adminToken, ownerID, []map[string]any{
-		{"ai_model_id": modelA, "role": model.ModelRolePrimary, "sort_order": 0},
+		{"service_model_id": svcA.ID},
 	})
 
 	t.Run("scalar-only update keeps bindings unchanged", func(t *testing.T) {
@@ -184,7 +189,7 @@ func TestUpdateKey_PartialAndBindings(t *testing.T) {
 		if got.UserID != ownerID {
 			t.Errorf("user_id should not change, want %d, got %d", ownerID, got.UserID)
 		}
-		if len(got.Bindings) != 1 || got.Bindings[0].AIModelID != modelA {
+		if len(got.Bindings) != 1 || got.Bindings[0].ServiceModelID != svcA.ID {
 			t.Errorf("bindings should not change when not provided, got %+v", got.Bindings)
 		}
 	})
@@ -192,8 +197,8 @@ func TestUpdateKey_PartialAndBindings(t *testing.T) {
 	t.Run("bindings replaced as a whole", func(t *testing.T) {
 		status, body := doRequest(t, srv, http.MethodPut, "/admin/keys/"+itoa(created.ID), adminToken, map[string]any{
 			"bindings": []map[string]any{
-				{"ai_model_id": modelA, "role": model.ModelRolePrimary, "sort_order": 0},
-				{"ai_model_id": modelB, "role": model.ModelRoleFallback, "sort_order": 1},
+				{"service_model_id": svcA.ID},
+				{"service_model_id": svcB.ID},
 			},
 		})
 		assertStatus(t, status, http.StatusOK, body)
@@ -201,16 +206,16 @@ func TestUpdateKey_PartialAndBindings(t *testing.T) {
 		if len(got.Bindings) != 2 {
 			t.Fatalf("bindings want 2 entries, got %+v", got.Bindings)
 		}
-		if got.Bindings[1].AIModelID != modelB || got.Bindings[1].Role != model.ModelRoleFallback {
-			t.Errorf("fallback binding mismatch: %+v", got.Bindings[1])
+		if got.Bindings[0].ServiceModelID != svcA.ID || got.Bindings[1].ServiceModelID != svcB.ID {
+			t.Errorf("binding order mismatch: %+v", got.Bindings)
 		}
 	})
 
 	t.Run("invalid bindings 400 and original bindings unchanged", func(t *testing.T) {
 		status, body := doRequest(t, srv, http.MethodPut, "/admin/keys/"+itoa(created.ID), adminToken, map[string]any{
 			"bindings": []map[string]any{
-				{"ai_model_id": modelA, "role": model.ModelRolePrimary},
-				{"ai_model_id": modelB, "role": model.ModelRolePrimary},
+				{"service_model_id": svcA.ID},
+				{"service_model_id": svcA.ID},
 			},
 		})
 		assertStatus(t, status, http.StatusBadRequest, body)
@@ -239,10 +244,11 @@ func TestUpdateKey_PartialAndBindings(t *testing.T) {
 func TestRotateKey_InvalidatesOldToken(t *testing.T) {
 	srv, store, adminToken := newAdminServer(t)
 	ownerID := seedOwner(t, store)
-	modelID := createModel(t, srv, adminToken, "gpt-rotate", model.ModelTypeOpenAI)
+	upstreamID := createModel(t, srv, adminToken, "gpt-rotate", model.ModelTypeOpenAI)
+	svc := createServiceModel(t, srv, adminToken, "Downstream-Rotate", upstreamID)
 
 	created := createKey(t, srv, adminToken, ownerID, []map[string]any{
-		{"ai_model_id": modelID, "role": model.ModelRolePrimary},
+		{"service_model_id": svc.ID},
 	})
 
 	status, body := doRequest(t, srv, http.MethodPost, "/admin/keys/"+itoa(created.ID)+"/rotate", adminToken, nil)
@@ -278,9 +284,10 @@ func TestRotateKey_InvalidatesOldToken(t *testing.T) {
 func TestDeleteKey(t *testing.T) {
 	srv, store, adminToken := newAdminServer(t)
 	ownerID := seedOwner(t, store)
-	modelID := createModel(t, srv, adminToken, "gpt-del", model.ModelTypeOpenAI)
+	upstreamID := createModel(t, srv, adminToken, "gpt-del", model.ModelTypeOpenAI)
+	svc := createServiceModel(t, srv, adminToken, "Downstream-Del", upstreamID)
 	created := createKey(t, srv, adminToken, ownerID, []map[string]any{
-		{"ai_model_id": modelID, "role": model.ModelRolePrimary},
+		{"service_model_id": svc.ID},
 	})
 
 	status, body := doRequest(t, srv, http.MethodDelete, "/admin/keys/"+itoa(created.ID), adminToken, nil)

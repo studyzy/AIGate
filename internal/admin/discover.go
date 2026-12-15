@@ -42,7 +42,7 @@ type discoverResponse struct {
 	Message   string   `json:"message,omitempty"`
 }
 
-// handleDiscoverModels 实现 `POST /admin/models/discover`：列出上游可用模型 ID。
+// handleDiscoverModels 实现 `POST /admin/provider-models/discover`：列出上游可用模型 ID。
 func handleDiscoverModels(store *model.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req discoverRequest

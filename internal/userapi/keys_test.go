@@ -32,13 +32,13 @@ type idResp struct {
 	ID uint `json:"id"`
 }
 
+// keyBindingResp 是密钥绑定的下游模型视图（只表达可见性）。
 type keyBindingResp struct {
-	AIModelID uint   `json:"ai_model_id"`
-	ModelID   string `json:"model_id"`
-	ModelName string `json:"model_name"`
-	Provider  string `json:"provider"`
-	Role      string `json:"role"`
-	SortOrder int    `json:"sort_order"`
+	ServiceModelID uint   `json:"service_model_id"`
+	Name           string `json:"name"`
+	NameKey        string `json:"name_key"`
+	DisplayName    string `json:"display_name"`
+	Enabled        bool   `json:"enabled"`
 }
 
 type userKeyResp struct {
@@ -73,43 +73,38 @@ type errBodyResp struct {
 // 夹具
 // ---------------------------------------------------------------------------
 
-// seedAIModelViaAPI 经管理面创建模型并返回行 ID。
-func seedAIModelViaAPI(t *testing.T, srv *httptest.Server, adminToken, modelID string) uint {
+// seedServiceModelViaAPI 经管理面创建下游模型（对外名 = 上游 model_id）并返回行 ID。
+// 用户面的模型范围按「下游模型」收敛，因此夹具直接产下游名。
+func seedServiceModelViaAPI(t *testing.T, srv *httptest.Server, adminToken, name string) uint {
 	t.Helper()
-	status, body := doRequest(t, srv, http.MethodPost, "/admin/models", adminToken, map[string]any{
-		"provider":   "mock",
-		"model_id":   modelID,
-		"model_name": modelID,
-		"url":        "https://upstream.example/v1",
-		"api_key":    "sk-upstream",
-		"model_type": model.ModelTypeOpenAI,
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/service-models", adminToken, map[string]any{
+		"name":                  name,
+		"routing_strategy":      "decision",
+		"routing_strategy_args": `{"decision_model_id":1}`,
 	})
 	assertStatus(t, status, http.StatusCreated, body)
 	return mustDecode[idResp](t, body).ID
 }
 
-// seedAdminKeyForUser 经管理面为该用户建一把绑定指定模型的密钥（绕过自助口径，用于准备「已获批模型」）。
-func seedAdminKeyForUser(t *testing.T, srv *httptest.Server, adminToken string, ownerID, modelID uint) userKeyResp {
+// seedAdminKeyForUser 经管理面为该用户建一把绑定指定下游模型的密钥
+// （绕过自助口径，用于准备「已获批模型」）。
+func seedAdminKeyForUser(t *testing.T, srv *httptest.Server, adminToken string, ownerID, serviceModelID uint) userKeyResp {
 	t.Helper()
 	status, body := doRequest(t, srv, http.MethodPost, "/admin/keys", adminToken, map[string]any{
 		"name":     "seed-key",
 		"user_id":  ownerID,
-		"bindings": []map[string]any{{"ai_model_id": modelID, "role": model.ModelRolePrimary}},
+		"bindings": []map[string]any{{"service_model_id": serviceModelID}},
 	})
 	assertStatus(t, status, http.StatusCreated, body)
 	return mustDecode[userKeyResp](t, body)
 }
 
-// createSelfKey 以用户身份创建一把绑定指定模型的密钥。
-func createSelfKey(t *testing.T, srv *httptest.Server, userToken string, modelIDs ...uint) (int, []byte) {
+// createSelfKey 以用户身份创建一把绑定指定下游模型的密钥。
+func createSelfKey(t *testing.T, srv *httptest.Server, userToken string, serviceModelIDs ...uint) (int, []byte) {
 	t.Helper()
-	bindings := make([]map[string]any, 0, len(modelIDs))
-	for i, id := range modelIDs {
-		role := model.ModelRoleFallback
-		if i == 0 {
-			role = model.ModelRolePrimary
-		}
-		bindings = append(bindings, map[string]any{"ai_model_id": id, "role": role, "sort_order": i})
+	bindings := make([]map[string]any, 0, len(serviceModelIDs))
+	for _, id := range serviceModelIDs {
+		bindings = append(bindings, map[string]any{"service_model_id": id})
 	}
 	return doRequest(t, srv, http.MethodPost, "/api/user/keys", userToken, map[string]any{
 		"name":     "self-key",
@@ -135,13 +130,13 @@ func TestUserKeys_CreateAndList(t *testing.T) {
 	srv, store := newTestServer(t)
 	_, adminToken := seedUser(t, store, "root", model.RoleAdmin, 0, true)
 	uid, userToken := seedUser(t, store, "u1", model.RoleUser, 0, true)
-	m1 := seedAIModelViaAPI(t, srv, adminToken, "uk-m1")
+	m1 := seedServiceModelViaAPI(t, srv, adminToken, "uk-m1")
 	seedAdminKeyForUser(t, srv, adminToken, uid, m1)
 
 	status, body := doRequest(t, srv, http.MethodPost, "/api/user/keys", userToken, map[string]any{
 		"name":       "my-key",
 		"max_tokens": 128,
-		"bindings":   []map[string]any{{"ai_model_id": m1, "role": model.ModelRolePrimary}},
+		"bindings":   []map[string]any{{"service_model_id": m1}},
 	})
 	assertStatus(t, status, http.StatusCreated, body)
 	created := mustDecode[userKeyResp](t, body)
@@ -158,8 +153,8 @@ func TestUserKeys_CreateAndList(t *testing.T) {
 	if created.Name != "my-key" || created.MaxTokens != 128 || !created.Enabled {
 		t.Errorf("created response fields mismatch: %+v", created)
 	}
-	if len(created.Bindings) != 1 || created.Bindings[0].AIModelID != m1 ||
-		created.Bindings[0].Role != model.ModelRolePrimary {
+	if len(created.Bindings) != 1 || created.Bindings[0].ServiceModelID != m1 ||
+		created.Bindings[0].Name != "uk-m1" {
 		t.Errorf("binding view mismatch: %+v", created.Bindings)
 	}
 
@@ -193,7 +188,7 @@ func TestUserKeys_CreateAndList(t *testing.T) {
 		if got.Token != "" {
 			t.Errorf("detail should not contain plaintext token, got %q", got.Token)
 		}
-		if got.ID != created.ID || len(got.Bindings) != 1 || got.Bindings[0].AIModelID != m1 {
+		if got.ID != created.ID || len(got.Bindings) != 1 || got.Bindings[0].ServiceModelID != m1 {
 			t.Errorf("detail mismatch: %+v", got)
 		}
 	})
@@ -204,8 +199,8 @@ func TestUserKeys_ModelScopeRejections(t *testing.T) {
 	srv, store := newTestServer(t)
 	_, adminToken := seedUser(t, store, "root", model.RoleAdmin, 0, true)
 	uid, userToken := seedUser(t, store, "u1", model.RoleUser, 0, true)
-	m1 := seedAIModelViaAPI(t, srv, adminToken, "uk-m1")
-	m2 := seedAIModelViaAPI(t, srv, adminToken, "uk-m2")
+	m1 := seedServiceModelViaAPI(t, srv, adminToken, "uk-m1")
+	m2 := seedServiceModelViaAPI(t, srv, adminToken, "uk-m2")
 
 	t.Run("no approved models", func(t *testing.T) {
 		status, body := createSelfKey(t, srv, userToken, m1)
@@ -235,7 +230,7 @@ func TestUserKeys_KeyLimit(t *testing.T) {
 	srv, store := newTestServer(t)
 	_, adminToken := seedUser(t, store, "root", model.RoleAdmin, 0, true)
 	uid, userToken := seedUser(t, store, "u1", model.RoleUser, 0, true)
-	m1 := seedAIModelViaAPI(t, srv, adminToken, "uk-m1")
+	m1 := seedServiceModelViaAPI(t, srv, adminToken, "uk-m1")
 	seedAdminKeyForUser(t, srv, adminToken, uid, m1) // 已有 1 把
 
 	// 默认上限 5：放行（1 → 2）。
@@ -266,7 +261,7 @@ func TestUserKeys_CrossOwnerIsolation(t *testing.T) {
 	_, adminToken := seedUser(t, store, "root", model.RoleAdmin, 0, true)
 	uid1, token1 := seedUser(t, store, "u1", model.RoleUser, 0, true)
 	uid2, token2 := seedUser(t, store, "u2", model.RoleUser, 0, true)
-	m1 := seedAIModelViaAPI(t, srv, adminToken, "uk-m1")
+	m1 := seedServiceModelViaAPI(t, srv, adminToken, "uk-m1")
 	k1 := seedAdminKeyForUser(t, srv, adminToken, uid1, m1)
 
 	path := "/api/user/keys/" + itoa(k1.ID)
@@ -329,9 +324,9 @@ func TestUserKeys_UpdateRotateDelete(t *testing.T) {
 	srv, store := newTestServer(t)
 	_, adminToken := seedUser(t, store, "root", model.RoleAdmin, 0, true)
 	uid, userToken := seedUser(t, store, "u1", model.RoleUser, 0, true)
-	m1 := seedAIModelViaAPI(t, srv, adminToken, "uk-m1")
-	m2 := seedAIModelViaAPI(t, srv, adminToken, "uk-m2")
-	m3 := seedAIModelViaAPI(t, srv, adminToken, "uk-m3")
+	m1 := seedServiceModelViaAPI(t, srv, adminToken, "uk-m1")
+	m2 := seedServiceModelViaAPI(t, srv, adminToken, "uk-m2")
+	m3 := seedServiceModelViaAPI(t, srv, adminToken, "uk-m3")
 	seedAdminKeyForUser(t, srv, adminToken, uid, m1)
 	seedAdminKeyForUser(t, srv, adminToken, uid, m2) // 获批集合 = {m1, m2}
 
@@ -349,31 +344,31 @@ func TestUserKeys_UpdateRotateDelete(t *testing.T) {
 		if got.Name != "renamed" || got.MaxTokens != 512 || got.Enabled {
 			t.Errorf("scalar update mismatch: %+v", got)
 		}
-		if len(got.Bindings) != 1 || got.Bindings[0].AIModelID != m1 {
+		if len(got.Bindings) != 1 || got.Bindings[0].ServiceModelID != m1 {
 			t.Errorf("bindings should not change when bindings omitted: %+v", got.Bindings)
 		}
 	})
 
 	t.Run("bindings fully replaced", func(t *testing.T) {
 		status, body := doRequest(t, srv, http.MethodPut, path, userToken, map[string]any{
-			"bindings": []map[string]any{{"ai_model_id": m2, "role": model.ModelRolePrimary}},
+			"bindings": []map[string]any{{"service_model_id": m2}},
 		})
 		assertStatus(t, status, http.StatusOK, body)
 		got := mustDecode[userKeyResp](t, body)
-		if len(got.Bindings) != 1 || got.Bindings[0].AIModelID != m2 {
+		if len(got.Bindings) != 1 || got.Bindings[0].ServiceModelID != m2 {
 			t.Fatalf("bindings after replace mismatch: %+v", got.Bindings)
 		}
 	})
 
 	t.Run("out-of-scope model binding 400 and original bindings unchanged", func(t *testing.T) {
 		status, body := doRequest(t, srv, http.MethodPut, path, userToken, map[string]any{
-			"bindings": []map[string]any{{"ai_model_id": m3, "role": model.ModelRolePrimary}},
+			"bindings": []map[string]any{{"service_model_id": m3}},
 		})
 		assertStatus(t, status, http.StatusBadRequest, body)
 
 		status, body = doRequest(t, srv, http.MethodGet, path, userToken, nil)
 		assertStatus(t, status, http.StatusOK, body)
-		if got := mustDecode[userKeyResp](t, body); len(got.Bindings) != 1 || got.Bindings[0].AIModelID != m2 {
+		if got := mustDecode[userKeyResp](t, body); len(got.Bindings) != 1 || got.Bindings[0].ServiceModelID != m2 {
 			t.Errorf("rejected replace should not change bindings: %+v", got.Bindings)
 		}
 	})
@@ -418,13 +413,13 @@ func TestUserKeys_AdminTargetsUser(t *testing.T) {
 	srv, store := newTestServer(t)
 	_, adminToken := seedUser(t, store, "root", model.RoleAdmin, 0, true)
 	uid, _ := seedUser(t, store, "u1", model.RoleUser, 0, true)
-	m1 := seedAIModelViaAPI(t, srv, adminToken, "uk-m1")
+	m1 := seedServiceModelViaAPI(t, srv, adminToken, "uk-m1")
 	seedAdminKeyForUser(t, srv, adminToken, uid, m1)
 
 	// admin 指定 user_id 创建。
 	status, body := doRequest(t, srv, http.MethodPost, "/api/user/keys?user_id="+itoa(uid), adminToken, map[string]any{
 		"name":     "admin-made",
-		"bindings": []map[string]any{{"ai_model_id": m1, "role": model.ModelRolePrimary}},
+		"bindings": []map[string]any{{"service_model_id": m1}},
 	})
 	assertStatus(t, status, http.StatusCreated, body)
 	created := mustDecode[userKeyResp](t, body)

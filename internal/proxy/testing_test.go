@@ -32,6 +32,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -294,6 +295,22 @@ func mustBindServiceModelNames(t *testing.T, store *model.Store, keyID uint, nam
 		ids = append(ids, svc.ID)
 	}
 	mustBindServiceModels(t, store, keyID, ids...)
+}
+
+// withJSONModel 返回把 body 顶层 model 字段的值替换为 name 后的字节串。
+// 只用于测试断言：让「除 model 外逐字一致」可以用整串相等来钉住，而不是逐字段抽查。
+func withJSONModel(t *testing.T, body, name string) string {
+	t.Helper()
+	re := regexp.MustCompile(`("model"\s*:\s*)"(?:[^"\\]|\\.)*"`)
+	loc := re.FindStringSubmatchIndex(body)
+	if loc == nil {
+		t.Fatalf("response body has no model field: %s", body)
+	}
+	quoted, err := json.Marshal(name)
+	if err != nil {
+		t.Fatalf("marshal model name: %v", err)
+	}
+	return body[:loc[3]] + string(quoted) + body[loc[1]:]
 }
 
 // ---------------------------------------------------------------------------

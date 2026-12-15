@@ -24,7 +24,7 @@ import (
 func TestModelCompatOptions_RoundTrip(t *testing.T) {
 	srv, store, adminToken := newAdminServer(t)
 
-	status, body := doRequest(t, srv, http.MethodPost, "/admin/models", adminToken, map[string]any{
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/provider-models", adminToken, map[string]any{
 		"model_id":   "claude-compat",
 		"url":        "https://upstream.example",
 		"model_type": "anthropic-messages",
@@ -51,7 +51,7 @@ func TestModelCompatOptions_RoundTrip(t *testing.T) {
 	}
 
 	// 只改其他字段时 compat_options 保持不变。
-	status, body = doRequest(t, srv, http.MethodPut, "/admin/models/"+itoa(got.ID), adminToken, map[string]any{
+	status, body = doRequest(t, srv, http.MethodPut, "/admin/provider-models/"+itoa(got.ID), adminToken, map[string]any{
 		"model_name": "renamed",
 	})
 	assertStatus(t, status, http.StatusOK, body)
@@ -60,7 +60,7 @@ func TestModelCompatOptions_RoundTrip(t *testing.T) {
 	}
 
 	// {} 清空。
-	status, body = doRequest(t, srv, http.MethodPut, "/admin/models/"+itoa(got.ID), adminToken, map[string]any{
+	status, body = doRequest(t, srv, http.MethodPut, "/admin/provider-models/"+itoa(got.ID), adminToken, map[string]any{
 		"compat_options": map[string]any{},
 	})
 	assertStatus(t, status, http.StatusOK, body)
@@ -87,7 +87,7 @@ func TestModelCompatOptions_Rejected(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			status, body := doRequest(t, srv, http.MethodPost, "/admin/models", adminToken, map[string]any{
+			status, body := doRequest(t, srv, http.MethodPost, "/admin/provider-models", adminToken, map[string]any{
 				"model_id":       "bad-" + strings.ReplaceAll(tc.name, " ", "-"),
 				"url":            "https://upstream.example",
 				"model_type":     "anthropic-messages",

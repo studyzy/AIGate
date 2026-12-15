@@ -202,7 +202,6 @@ type modelResp struct {
 	CompatOptions     map[string]any    `json:"compat_options"`
 	QuotaDay          int               `json:"quota_day"`
 	Enabled           bool              `json:"enabled"`
-	UserKeyRequired   bool              `json:"user_key_required"`
 	CreatedAt         string            `json:"created_at"`
 	UpdatedAt         string            `json:"updated_at"`
 }
@@ -211,14 +210,13 @@ type modelListResp struct {
 	Models []modelResp `json:"models"`
 }
 
+// bindingResp 是密钥绑定的下游模型视图（只表达可见性，无 role/sort_order/api_key）。
 type bindingResp struct {
-	AIModelID uint   `json:"ai_model_id"`
-	ModelID   string `json:"model_id"`
-	ModelName string `json:"model_name"`
-	Provider  string `json:"provider"`
-	Role      string `json:"role"`
-	SortOrder int    `json:"sort_order"`
-	HasKey    bool   `json:"has_key"`
+	ServiceModelID uint   `json:"service_model_id"`
+	Name           string `json:"name"`
+	NameKey        string `json:"name_key"`
+	DisplayName    string `json:"display_name"`
+	Enabled        bool   `json:"enabled"`
 }
 
 type keyResp struct {
@@ -340,22 +338,45 @@ type okResp struct {
 // 业务辅助
 // ---------------------------------------------------------------------------
 
-// createModel 经管理面创建模型并返回其 ID。
+// createModel 经管理面创建上游模型并返回其 ID。
 func createModel(t *testing.T, srv *httptest.Server, adminToken, modelID, modelType string) uint {
 	t.Helper()
-	status, body := doRequest(t, srv, http.MethodPost, "/admin/models", adminToken, map[string]any{
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/provider-models", adminToken, map[string]any{
 		"provider":   "mock",
 		"model_id":   modelID,
 		"model_name": modelID,
 		"url":        "https://upstream.example/v1",
-		"api_key":    "sk-upstream-secret",
 		"model_type": modelType,
 	})
 	assertStatus(t, status, http.StatusCreated, body)
 	return mustDecode[modelResp](t, body).ID
 }
 
-// createKey 经管理面创建密钥并返回创建响应。
+// createServiceModel 经管理面创建下游模型（名字默认取上游 model_id），
+// 并按给定顺序把上游模型加成 global 关联边（priority = 下标）。
+func createServiceModel(
+	t *testing.T, srv *httptest.Server, adminToken, name string, providerModelIDs ...uint,
+) serviceModelResp {
+	t.Helper()
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/service-models", adminToken, map[string]any{
+		"name":                  name,
+		"routing_strategy":      "decision",
+		"routing_strategy_args": `{"decision_model_id":1}`,
+	})
+	assertStatus(t, status, http.StatusCreated, body)
+	svc := mustDecode[serviceModelResp](t, body)
+	for i, providerID := range providerModelIDs {
+		status, body = doRequest(t, srv, http.MethodPost,
+			"/admin/service-models/"+itoa(svc.ID)+"/targets", adminToken, map[string]any{
+				"provider_model_id": providerID,
+				"priority":          i,
+			})
+		assertStatus(t, status, http.StatusCreated, body)
+	}
+	return svc
+}
+
+// createKey 经管理面创建密钥并返回创建响应；bindings 里的 service_model_id 是下游模型 ID。
 func createKey(t *testing.T, srv *httptest.Server, adminToken string, ownerID uint, bindings []map[string]any) keyResp {
 	t.Helper()
 	status, body := doRequest(t, srv, http.MethodPost, "/admin/keys", adminToken, map[string]any{

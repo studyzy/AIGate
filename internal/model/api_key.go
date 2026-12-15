@@ -68,7 +68,8 @@ type APIKeyServiceModel struct {
 	CreatedAt      time.Time `gorm:"not null"`
 }
 
-// BindingInfo 是绑定关系的展示视图（含模型基础信息）。
+// BindingInfo 是上游模型绑定关系的展示视图（旧口径，仅保留给尚未迁移的调用方；
+// 管理面与用户面的密钥绑定视图已改走 ServiceModelBindingInfo / service_models）。
 type BindingInfo struct {
 	AIModelID uint   `json:"ai_model_id"`
 	ModelID   string `json:"model_id"`
@@ -76,9 +77,25 @@ type BindingInfo struct {
 	Provider  string `json:"provider"`
 	Role      string `json:"role"`
 	SortOrder int    `json:"sort_order"`
-	HasKey    bool   `json:"has_key"` // 绑定级密钥是否已配置（user_key_required 模型需要）
+	HasKey    bool   `json:"has_key"`
 
-	// 以下四个是纯能力声明：只经 /v1/models 告知调用方，不参与任何网关判定。
+	ContextWindow   int    `json:"context_window"`
+	MaxOutputTokens int    `json:"max_output_tokens"`
+	SupportsImage   bool   `json:"supports_image"`
+	EffortLevels    string `json:"effort_levels"`
+}
+
+// ServiceModelBindingInfo 是密钥绑定的下游模型展示视图：只表达可见性。
+//
+// 能力声明取自下游名（service_models）——它们是「对外承诺」的口径，
+// 与实际路由到哪个上游无关。
+type ServiceModelBindingInfo struct {
+	ServiceModelID  uint   `json:"service_model_id"`
+	Name            string `json:"name"`
+	NameKey         string `json:"name_key"`
+	DisplayName     string `json:"display_name"`
+	Description     string `json:"description"`
+	Enabled         bool   `json:"enabled"`
 	ContextWindow   int    `json:"context_window"`
 	MaxOutputTokens int    `json:"max_output_tokens"`
 	SupportsImage   bool   `json:"supports_image"`
@@ -105,9 +122,12 @@ type Candidate struct {
 
 // Resolved 是一次数据面请求解析出的目标模型。
 type Resolved struct {
-	AIModelID         uint
-	ProviderModelID   uint
-	ServiceModelID    uint
+	AIModelID       uint
+	ProviderModelID uint
+	ServiceModelID  uint
+	// ServiceModelName 是下游对外模型名（service_models.name）：响应体与 /v1/models 回显它，
+	// 与上游 model_id 刻意不同（裁决 38）。
+	ServiceModelName  string
 	ModelID           string
 	ModelName         string
 	Provider          string
@@ -168,6 +188,36 @@ func (s *Store) CreateAPIKey(ctx context.Context, key *APIKey, bindings []APIKey
 			bindings[i].APIKeyID = key.ID
 			if err := tx.Create(&bindings[i]).Error; err != nil {
 				return fmt.Errorf("create key binding: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+// CreateAPIKeyWithServiceModels 创建密钥并在同一事务内写入其下游模型可见性绑定。
+//
+// 单事务的理由：绑定校验失败（未知/重复/零值 ID）必须连同密钥行一起回滚，
+// 否则会留下「没有任何可见模型」的孤儿密钥——它既不能解析任何请求，
+// 又占用用户的密钥名额。
+func (s *Store) CreateAPIKeyWithServiceModels(
+	ctx context.Context,
+	key *APIKey,
+	serviceModelIDs []uint,
+) error {
+	if err := validateKeyServiceModelIDs(serviceModelIDs); err != nil {
+		return err
+	}
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(key).Error; err != nil {
+			return fmt.Errorf("create api key: %w", err)
+		}
+		for _, id := range serviceModelIDs {
+			if err := ensureServiceModelExists(tx, id); err != nil {
+				return err
+			}
+			row := &APIKeyServiceModel{APIKeyID: key.ID, ServiceModelID: id}
+			if err := tx.Create(row).Error; err != nil {
+				return fmt.Errorf("create key service model: %w", err)
 			}
 		}
 		return nil
@@ -300,8 +350,9 @@ func (s *Store) ReplaceBindings(ctx context.Context, keyID uint, bindings []APIK
 	})
 }
 
-// ReplaceKeyServiceModels 整体替换密钥绑定的下游模型（含空切片 → 清空）。
-func (s *Store) ReplaceKeyServiceModels(ctx context.Context, keyID uint, serviceModelIDs []uint) error {
+// validateKeyServiceModelIDs 校验下游模型绑定集合：ID 必须 > 0 且不重复。
+// 创建与整体替换共用同一口径，避免两条写路径的规则漂移。
+func validateKeyServiceModelIDs(serviceModelIDs []uint) error {
 	seen := make(map[uint]struct{}, len(serviceModelIDs))
 	for _, id := range serviceModelIDs {
 		if id == 0 {
@@ -312,11 +363,22 @@ func (s *Store) ReplaceKeyServiceModels(ctx context.Context, keyID uint, service
 		}
 		seen[id] = struct{}{}
 	}
+	return nil
+}
+
+// ReplaceKeyServiceModels 整体替换密钥绑定的下游模型（含空切片 → 清空）。
+func (s *Store) ReplaceKeyServiceModels(ctx context.Context, keyID uint, serviceModelIDs []uint) error {
+	if err := validateKeyServiceModelIDs(serviceModelIDs); err != nil {
+		return err
+	}
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("api_key_id = ?", keyID).Delete(&APIKeyServiceModel{}).Error; err != nil {
 			return fmt.Errorf("clear key service models: %w", err)
 		}
 		for _, id := range serviceModelIDs {
+			if err := ensureServiceModelExists(tx, id); err != nil {
+				return err
+			}
 			if err := tx.Create(&APIKeyServiceModel{APIKeyID: keyID, ServiceModelID: id}).Error; err != nil {
 				return fmt.Errorf("create key service model: %w", err)
 			}
@@ -325,15 +387,15 @@ func (s *Store) ReplaceKeyServiceModels(ctx context.Context, keyID uint, service
 	})
 }
 
-// ListKeyModels 返回密钥的绑定视图；onlyEnabled=true 时只返回已启用模型的绑定。
+// ListKeyModels 返回密钥的上游模型绑定视图；onlyEnabled=true 时只返回已启用模型的绑定。
+// 旧结构的一部分，随 Task 12 一并删除。
 func (s *Store) ListKeyModels(ctx context.Context, keyID uint, onlyEnabled bool) ([]BindingInfo, error) {
 	q := s.db.WithContext(ctx).Model(&AIModel{}).
 		Joins("JOIN api_key_models ON api_key_models.ai_model_id = ai_models.id").
 		Where("api_key_models.api_key_id = ?", keyID)
 	if onlyEnabled {
 		q = q.Where("ai_models.enabled = ?", true).
-			// 数据面列表（/v1/models）：跳过 user_key_required 且缺绑定密钥的模型
-			//（不可解析，对齐上游平台「缺 Key 的绑定被跳过」语义）。
+			// 旧口径保留：跳过 user_key_required 且缺绑定密钥的模型（不可解析）。
 			Where("ai_models.user_key_required = ? OR api_key_models.api_key <> ?", false, "")
 	}
 	var infos []BindingInfo
@@ -347,6 +409,35 @@ func (s *Store) ListKeyModels(ctx context.Context, keyID uint, onlyEnabled bool)
 		Error
 	if err != nil {
 		return nil, fmt.Errorf("list key models: %w", err)
+	}
+	return infos, nil
+}
+
+// ListKeyServiceModelBindings 返回密钥绑定的下游模型展示视图（按下游模型 ID 升序）。
+// onlyEnabled=true 时只返回已启用的下游名（数据面 /v1/models 与用户面范围校验共用）。
+func (s *Store) ListKeyServiceModelBindings(
+	ctx context.Context,
+	keyID uint,
+	onlyEnabled bool,
+) ([]ServiceModelBindingInfo, error) {
+	q := s.db.WithContext(ctx).Model(&ServiceModel{}).
+		Joins("JOIN api_key_service_models ON api_key_service_models.service_model_id = service_models.id").
+		Where("api_key_service_models.api_key_id = ?", keyID)
+	if onlyEnabled {
+		q = q.Where("service_models.enabled = ?", true)
+	}
+	var infos []ServiceModelBindingInfo
+	err := q.Select("service_models.id AS service_model_id, service_models.name AS name," +
+		" service_models.name_key AS name_key, service_models.display_name AS display_name," +
+		" service_models.description AS description, service_models.enabled AS enabled," +
+		" service_models.context_window AS context_window," +
+		" service_models.max_output_tokens AS max_output_tokens," +
+		" service_models.supports_image AS supports_image, service_models.effort_levels AS effort_levels").
+		Order("service_models.id ASC").
+		Scan(&infos).
+		Error
+	if err != nil {
+		return nil, fmt.Errorf("list key service model bindings: %w", err)
 	}
 	return infos, nil
 }
@@ -659,8 +750,7 @@ func ensureAIModelExists(tx *gorm.DB, id uint) error {
 	return nil
 }
 
-// ListKeyModelsByKeyIDs 批量返回多个密钥的绑定视图（keyID → 绑定列表，按 sort_order 升序）。
-// 用于列表接口一次性取回绑定，避免按密钥逐条查询（N+1）。
+// ListKeyModelsByKeyIDs 批量返回多个密钥的上游绑定视图（旧结构，随 Task 12 删除）。
 func (s *Store) ListKeyModelsByKeyIDs(
 	ctx context.Context,
 	keyIDs []uint,
@@ -682,7 +772,8 @@ func (s *Store) ListKeyModelsByKeyIDs(
 	}
 	err := q.Select("api_key_models.api_key_id AS api_key_id, ai_models.id AS ai_model_id," +
 		" ai_models.model_id AS model_id, ai_models.model_name AS model_name, ai_models.provider AS provider," +
-		" api_key_models.role AS role, api_key_models.sort_order AS sort_order, (api_key_models.api_key <> '') AS has_key").
+		" api_key_models.role AS role, api_key_models.sort_order AS sort_order," +
+		" (api_key_models.api_key <> '') AS has_key").
 		Order("api_key_models.api_key_id ASC, api_key_models.sort_order ASC").
 		Scan(&rows).
 		Error
@@ -695,8 +786,47 @@ func (s *Store) ListKeyModelsByKeyIDs(
 	return out, nil
 }
 
-// ListModelIDsByOwner 返回某用户名下所有密钥绑定过的模型 ID（去重）。
-// 用于「用户可绑定模型范围」一次查询取回（避免按密钥逐个查询）。
+// ListKeyServiceModelBindingsByKeyIDs 批量返回多个密钥的下游绑定视图
+// （keyID → 绑定列表，按下游模型 ID 升序）；列表接口据此避免 N+1。
+func (s *Store) ListKeyServiceModelBindingsByKeyIDs(
+	ctx context.Context,
+	keyIDs []uint,
+	onlyEnabled bool,
+) (map[uint][]ServiceModelBindingInfo, error) {
+	out := make(map[uint][]ServiceModelBindingInfo, len(keyIDs))
+	if len(keyIDs) == 0 {
+		return out, nil
+	}
+	q := s.db.WithContext(ctx).Model(&ServiceModel{}).
+		Joins("JOIN api_key_service_models ON api_key_service_models.service_model_id = service_models.id").
+		Where("api_key_service_models.api_key_id IN ?", keyIDs)
+	if onlyEnabled {
+		q = q.Where("service_models.enabled = ?", true)
+	}
+	var rows []struct {
+		ServiceModelBindingInfo
+		APIKeyID uint `gorm:"column:api_key_id"`
+	}
+	err := q.Select("api_key_service_models.api_key_id AS api_key_id," +
+		" service_models.id AS service_model_id, service_models.name AS name," +
+		" service_models.name_key AS name_key, service_models.display_name AS display_name," +
+		" service_models.description AS description, service_models.enabled AS enabled," +
+		" service_models.context_window AS context_window," +
+		" service_models.max_output_tokens AS max_output_tokens," +
+		" service_models.supports_image AS supports_image, service_models.effort_levels AS effort_levels").
+		Order("api_key_service_models.api_key_id ASC, service_models.id ASC").
+		Scan(&rows).
+		Error
+	if err != nil {
+		return nil, fmt.Errorf("list key service model bindings by key ids: %w", err)
+	}
+	for _, r := range rows {
+		out[r.APIKeyID] = append(out[r.APIKeyID], r.ServiceModelBindingInfo)
+	}
+	return out, nil
+}
+
+// ListModelIDsByOwner 返回某用户名下所有密钥绑定过的上游模型 ID（去重）。随 Task 12 删除。
 func (s *Store) ListModelIDsByOwner(ctx context.Context, ownerID uint) ([]uint, error) {
 	var ids []uint
 	err := s.db.WithContext(ctx).Model(&APIKeyModel{}).

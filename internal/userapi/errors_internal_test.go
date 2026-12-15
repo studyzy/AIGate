@@ -52,12 +52,9 @@ func TestWriteMutationError(t *testing.T) {
 	if err := store.AutoMigrate(); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	vErr := store.CreateAPIKey(context.Background(),
+	vErr := store.CreateAPIKeyWithServiceModels(context.Background(),
 		&model.APIKey{Name: "k", ProxyTokenHash: "hash-validation", ProxyTokenPrefix: "sk-v"},
-		[]model.APIKeyModel{
-			{AIModelID: 1, Role: model.ModelRolePrimary},
-			{AIModelID: 2, Role: model.ModelRolePrimary},
-		})
+		[]uint{1, 1})
 	if !model.IsValidationError(vErr) {
 		t.Fatalf("expected a validation error from CreateAPIKey, got %v", vErr)
 	}

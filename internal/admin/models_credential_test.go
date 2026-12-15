@@ -36,7 +36,7 @@ type modelCredResp struct {
 // createModelWithCredential 经管理面创建引用凭据的模型并返回模型 ID（断言响应含 credential_id）。
 func createModelWithCredential(t *testing.T, srv *httptest.Server, adminToken, modelID string, credID uint) uint {
 	t.Helper()
-	status, body := doRequest(t, srv, http.MethodPost, "/admin/models", adminToken, map[string]any{
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/provider-models", adminToken, map[string]any{
 		"provider":      "mock",
 		"model_id":      modelID,
 		"model_name":    modelID,
@@ -56,17 +56,25 @@ func createModelWithCredential(t *testing.T, srv *httptest.Server, adminToken, m
 	return resp.ID
 }
 
-// resolveModelKey 经数据层解析密钥命中的目标模型（走真实解析链）。
-func resolveModelKey(t *testing.T, store *model.Store, keyID uint) *model.Resolved {
+// resolveModelKey 经数据层解析密钥命中的下游模型及其首个候选上游（走真实解析链）。
+// 返回候选目标的解析结果（凭据经 credential_id 实时取用）。
+func resolveModelKey(t *testing.T, store *model.Store, keyID uint, serviceModelName string) *model.Resolved {
 	t.Helper()
 	ctx := context.Background()
 	key, err := store.GetAPIKeyByID(ctx, keyID)
 	if err != nil {
 		t.Fatalf("GetAPIKeyByID: %v", err)
 	}
-	got, err := store.ResolveModelForKey(ctx, key, "")
+	_, candidates, err := store.LookupServiceModel(ctx, key, serviceModelName)
 	if err != nil {
-		t.Fatalf("ResolveModelForKey: %v", err)
+		t.Fatalf("LookupServiceModel(%q): %v", serviceModelName, err)
+	}
+	if len(candidates) == 0 {
+		t.Fatalf("LookupServiceModel(%q): no candidates", serviceModelName)
+	}
+	got, err := store.ResolveProviderModelByID(ctx, candidates[0].ProviderModelID)
+	if err != nil {
+		t.Fatalf("ResolveProviderModelByID: %v", err)
 	}
 	return got
 }
@@ -93,7 +101,7 @@ func TestCreateModel_WithCredentialRef(t *testing.T) {
 		t.Fatalf("persisted credential_id = %d, want %d", got.CredentialID, cred.ID)
 	}
 
-	status, body := doRequest(t, srv, http.MethodGet, "/admin/models/"+itoa(modelID), adminToken, nil)
+	status, body := doRequest(t, srv, http.MethodGet, "/admin/provider-models/"+itoa(modelID), adminToken, nil)
 	assertStatus(t, status, http.StatusOK, body)
 	if resp := mustDecode[modelCredResp](t, body); resp.CredentialID != cred.ID {
 		t.Fatalf("detail response credential_id = %d, want %d", resp.CredentialID, cred.ID)
@@ -103,7 +111,7 @@ func TestCreateModel_WithCredentialRef(t *testing.T) {
 // TestCreateModel_UnknownCredentialRejected 覆盖创建时引用不存在的凭据 → 400。
 func TestCreateModel_UnknownCredentialRejected(t *testing.T) {
 	srv, _, _, adminToken := credServer(t)
-	status, body := doRequest(t, srv, http.MethodPost, "/admin/models", adminToken, map[string]any{
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/provider-models", adminToken, map[string]any{
 		"model_id":      "gpt-bad-cred",
 		"url":           "https://upstream.example/v1",
 		"model_type":    "openai-completions",
@@ -134,7 +142,7 @@ func TestUpdateModel_CredentialRef(t *testing.T) {
 	}
 
 	body := map[string]any{"credential_id": cred.ID}
-	status, raw := doRequest(t, srv, http.MethodPut, "/admin/models/"+itoa(modelID), adminToken, body)
+	status, raw := doRequest(t, srv, http.MethodPut, "/admin/provider-models/"+itoa(modelID), adminToken, body)
 	assertStatus(t, status, http.StatusOK, raw)
 	if resp := mustDecode[modelCredResp](t, raw); resp.CredentialID != cred.ID {
 		t.Fatalf("update response credential_id = %d, want %d", resp.CredentialID, cred.ID)
@@ -148,7 +156,7 @@ func TestUpdateModel_CredentialRef(t *testing.T) {
 		t,
 		srv,
 		http.MethodPut,
-		"/admin/models/"+itoa(modelID),
+		"/admin/provider-models/"+itoa(modelID),
 		adminToken,
 		map[string]any{"credential_id": 999999},
 	)
@@ -162,7 +170,7 @@ func TestUpdateModel_CredentialRef(t *testing.T) {
 		t,
 		srv,
 		http.MethodPut,
-		"/admin/models/"+itoa(modelID),
+		"/admin/provider-models/"+itoa(modelID),
 		adminToken,
 		map[string]any{"credential_id": 0},
 	)
@@ -180,12 +188,13 @@ func TestModelCredential_ResolveLiveAndNoFallback(t *testing.T) {
 		headerSecret("Authorization", "sk-from-credential"),
 	}, nil)
 	modelID := createModelWithCredential(t, srv, adminToken, "gpt-live", cred.ID)
+	svc := createServiceModel(t, srv, adminToken, "Downstream-Live", modelID)
 	key := createKey(t, srv, adminToken, ownerID, []map[string]any{
-		{"ai_model_id": modelID, "role": model.ModelRolePrimary, "sort_order": 0},
+		{"service_model_id": svc.ID},
 	})
 
 	// 凭据优先。
-	if got := resolveModelKey(t, store, key.ID); got.APIKey != "sk-from-credential" {
+	if got := resolveModelKey(t, store, key.ID, "Downstream-Live"); got.APIKey != "sk-from-credential" {
 		t.Fatalf("resolved key = %q, want credential value", got.APIKey)
 	}
 
@@ -194,7 +203,7 @@ func TestModelCredential_ResolveLiveAndNoFallback(t *testing.T) {
 		"secrets": []map[string]any{headerSecret("Authorization", "sk-credential-v2")},
 	})
 	assertStatus(t, status, http.StatusOK, raw)
-	if got := resolveModelKey(t, store, key.ID); got.APIKey != "sk-credential-v2" {
+	if got := resolveModelKey(t, store, key.ID, "Downstream-Live"); got.APIKey != "sk-credential-v2" {
 		t.Fatalf("resolved key = %q, want updated credential value", got.APIKey)
 	}
 
@@ -212,8 +221,12 @@ func TestModelCredential_ResolveLiveAndNoFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetAPIKeyByID: %v", err)
 	}
-	if got, err := store.ResolveModelForKey(context.Background(), entity, ""); err == nil {
-		t.Fatalf("disabled credential: want error and no model api_key fallback, got %+v", got)
+	_, candidates, err := store.LookupServiceModel(context.Background(), entity, "Downstream-Live")
+	if err != nil {
+		t.Fatalf("LookupServiceModel: %v", err)
+	}
+	if got, err := store.ResolveProviderModelByID(context.Background(), candidates[0].ProviderModelID); err == nil {
+		t.Fatalf("disabled credential: want error and no fallback key, got %+v", got)
 	}
 
 	// 重新启用 → 回到凭据值。
@@ -226,7 +239,7 @@ func TestModelCredential_ResolveLiveAndNoFallback(t *testing.T) {
 		map[string]any{"enabled": true},
 	)
 	assertStatus(t, status, http.StatusOK, raw)
-	if got := resolveModelKey(t, store, key.ID); got.APIKey != "sk-credential-v2" {
+	if got := resolveModelKey(t, store, key.ID, "Downstream-Live"); got.APIKey != "sk-credential-v2" {
 		t.Fatalf("resolved key after re-enable = %q, want credential value", got.APIKey)
 	}
 }
@@ -240,10 +253,11 @@ func TestModelCredential_DecryptFailureFailsRequest(t *testing.T) {
 		headerSecret("Authorization", "sk-encrypted-cred"),
 	}, nil)
 	modelID := createModelWithCredential(t, srv, adminToken, "gpt-enc", cred.ID)
+	svc := createServiceModel(t, srv, adminToken, "Downstream-Enc", modelID)
 	key := createKey(t, srv, adminToken, ownerID, []map[string]any{
-		{"ai_model_id": modelID, "role": model.ModelRolePrimary, "sort_order": 0},
+		{"service_model_id": svc.ID},
 	})
-	if got := resolveModelKey(t, store, key.ID); got.APIKey != "sk-encrypted-cred" {
+	if got := resolveModelKey(t, store, key.ID, "Downstream-Enc"); got.APIKey != "sk-encrypted-cred" {
 		t.Fatalf("resolved key = %q, want decrypted credential value", got.APIKey)
 	}
 
@@ -255,13 +269,18 @@ func TestModelCredential_DecryptFailureFailsRequest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetAPIKeyByID: %v", err)
 	}
-	if got, err := store.ResolveModelForKey(context.Background(), entity, ""); err == nil {
+	_, candidates, err := store.LookupServiceModel(context.Background(), entity, "Downstream-Enc")
+	if err != nil {
+		t.Fatalf("LookupServiceModel: %v", err)
+	}
+	if got, err := store.ResolveProviderModelByID(context.Background(), candidates[0].ProviderModelID); err == nil {
 		t.Fatalf("resolve after key rotation want error, got success: %+v", got)
 	}
 }
 
-// TestCreateModel_APIKeyEncryptedAtRest 覆盖模型 api_key 的落库密文（直读原始列）。
-func TestCreateModel_APIKeyEncryptedAtRest(t *testing.T) {
+// TestCreateModel_StoresNoAPIKey 覆盖模型行不再保存任何上游密钥（BYOK 与模型自带 key 均已删除）：
+// 直读原始列必须为空串，上游密钥只经 credential_id 引用。
+func TestCreateModel_StoresNoAPIKey(t *testing.T) {
 	srv, _, dsn, adminToken := credServer(t)
 	withTestMasterKey(t, testMasterKey)
 
@@ -272,10 +291,7 @@ func TestCreateModel_APIKeyEncryptedAtRest(t *testing.T) {
 	if err := db.First(&row, modelID).Error; err != nil {
 		t.Fatalf("read raw model row: %v", err)
 	}
-	if !strings.HasPrefix(row.APIKey, crypto.CiphertextPrefix) {
-		t.Fatalf("persisted api_key not ciphertext: %q", row.APIKey)
-	}
-	if strings.Contains(row.APIKey, upstreamPlainKey) {
-		t.Fatalf("plaintext found in persisted ciphertext: %q", row.APIKey)
+	if row.APIKey != "" {
+		t.Fatalf("model row must not persist an api_key, got %q", row.APIKey)
 	}
 }

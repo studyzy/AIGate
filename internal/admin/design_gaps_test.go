@@ -123,13 +123,15 @@ func TestGroupGlobalQuotaRules_API(t *testing.T) {
 	}
 }
 
-// ---------- userkey 模式 ----------
+// ---------- BYOK 退役 ----------
 
+// BYOK（user_key_required / 绑定级 api_key / 模型自带 api_key）已在模型侧整体删除：
+// 契约不再暴露这两个字段，传入也被忽略；上游密钥只经 credential_id 解析。
 func TestUserKeyModel_API(t *testing.T) {
 	srv, store, admin := newAdminServer(t)
 
-	// 合法创建：无共享密钥。
-	status, body := doRequest(t, srv, http.MethodPost, "/admin/models", admin, map[string]any{
+	// 已退役字段被忽略：既不出现在响应里，也不影响创建结果。
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/provider-models", admin, map[string]any{
 		"provider":          "byok",
 		"model_id":          "byok-model",
 		"model_name":        "BYOK",
@@ -138,41 +140,35 @@ func TestUserKeyModel_API(t *testing.T) {
 		"user_key_required": true,
 	})
 	assertStatus(t, status, http.StatusCreated, body)
+	if strings.Contains(string(body), "user_key_required") {
+		t.Fatalf("retired BYOK flag must not appear in the response: %s", body)
+	}
 	m := mustDecode[modelResp](t, body)
-	if !m.UserKeyRequired {
-		t.Fatal("user_key_required should be true in response")
+
+	// 模型侧明文 api_key 入参同样被忽略，且绝不回显。
+	status, body = doRequest(t, srv, http.MethodPost, "/admin/provider-models", admin, map[string]any{
+		"provider": "byok", "model_id": "byok-bad", "url": "https://u.example/v1",
+		"model_type": "openai-completions", "api_key": "sk-shared",
+	})
+	assertStatus(t, status, http.StatusCreated, body)
+	if strings.Contains(string(body), "sk-shared") {
+		t.Fatalf("model api_key plaintext echoed back: %s", body)
 	}
 
-	// 自备模型不得携带共享 api_key。
-	status, body = doRequest(t, srv, http.MethodPost, "/admin/models", admin, map[string]any{
-		"provider": "byok", "model_id": "byok-bad", "url": "https://u.example/v1",
-		"model_type": "openai-completions", "user_key_required": true, "api_key": "sk-shared",
-	})
-	assertStatus(t, status, http.StatusBadRequest, body)
-
-	// 自备模型不得引用凭据。
-	cred := createCredential(t, srv, admin, "c1", []map[string]any{headerSecret("Authorization", "Bearer x")}, nil)
-	status, body = doRequest(t, srv, http.MethodPost, "/admin/models", admin, map[string]any{
-		"provider": "byok", "model_id": "byok-bad2", "url": "https://u.example/v1",
-		"model_type": "openai-completions", "user_key_required": true, "credential_id": cred.ID,
-	})
-	assertStatus(t, status, http.StatusBadRequest, body)
-
-	// 模式不可变更。
-	status, body = doRequest(t, srv, http.MethodPut, "/admin/models/"+itoa(m.ID), admin, map[string]any{
+	// 更新路径同样不再接受/回显这两个字段。
+	status, body = doRequest(t, srv, http.MethodPut, "/admin/provider-models/"+itoa(m.ID), admin, map[string]any{
 		"user_key_required": false,
+		"api_key":           "[REDACTED]",
 	})
-	assertStatus(t, status, http.StatusBadRequest, body)
+	assertStatus(t, status, http.StatusOK, body)
+	if strings.Contains(string(body), "user_key_required") || strings.Contains(string(body), "[REDACTED]") {
+		t.Fatalf("retired BYOK fields still visible after update: %s", body)
+	}
 
-	// 自备模型不得经更新写入共享密钥。
-	status, body = doRequest(t, srv, http.MethodPut, "/admin/models/"+itoa(m.ID), admin, map[string]any{
-		"api_key": "sk-shared-2",
-	})
-	assertStatus(t, status, http.StatusBadRequest, body)
-
-	// BYOK 退役后连通性探测不再按 user_key_required 专门拒绝：未引用凭据的模型照常探测，
+	// 连通性探测不再按 BYOK 分支拒绝：未引用凭据的模型照常探测，
 	// 上游不可达时以 200 + ok=false 返回探测结果。
-	status, body = doRequest(t, srv, http.MethodPost, "/admin/models/"+itoa(m.ID)+"/connectivity", admin, nil)
+	status, body = doRequest(t, srv, http.MethodPost,
+		"/admin/provider-models/"+itoa(m.ID)+"/connectivity", admin, nil)
 	assertStatus(t, status, http.StatusOK, body)
 	if strings.Contains(strings.ToLower(string(body)), "user_key_required") {
 		t.Fatalf("connectivity response should not mention the retired BYOK mode, got %s", body)
@@ -181,44 +177,13 @@ func TestUserKeyModel_API(t *testing.T) {
 		t.Fatalf("upstream is unreachable, want ok=false, got %+v", got)
 	}
 
-	_ = store
-}
-
-// ---------- 绑定级密钥（只写不读回） ----------
-
-func TestBindingKey_API_WriteOnlyAndHasKey(t *testing.T) {
-	srv, store, admin := newAdminServer(t)
-	owner := seedOwner(t, store)
-
-	// 建一个自备模型。
-	status, body := doRequest(t, srv, http.MethodPost, "/admin/models", admin, map[string]any{
-		"provider": "byok", "model_id": "bk-model", "url": "https://u.example/v1",
-		"model_type": "openai-completions", "user_key_required": true,
-	})
-	assertStatus(t, status, http.StatusCreated, body)
-	modelID := mustDecode[modelResp](t, body).ID
-
-	// 创建密钥并携带绑定密钥：响应中不出现明文，仅 has_key=true。
-	status, body = doRequest(t, srv, http.MethodPost, "/admin/keys", admin, map[string]any{
-		"name": "bk-key", "user_id": owner,
-		"bindings": []map[string]any{{"ai_model_id": modelID, "role": "primary", "api_key": "sk-user-owned-secret"}},
-	})
-	assertStatus(t, status, http.StatusCreated, body)
-	if strings.Contains(string(body), "sk-user-owned-secret") {
-		t.Fatal("binding key plaintext must never be echoed")
+	// 库侧也已无该列：直接按 id 读回不含 BYOK 语义（Enabled 等常规字段仍可用）。
+	stored, err := store.GetAIModel(context.Background(), m.ID)
+	if err != nil {
+		t.Fatalf("GetAIModel: %v", err)
 	}
-	created := mustDecode[keyResp](t, body)
-	if len(created.Bindings) != 1 || !created.Bindings[0].HasKey {
-		t.Fatalf("bindings = %+v, want has_key=true", created.Bindings)
-	}
-
-	// 整体替换且未携带密钥 → has_key=false（从库中复查）。
-	status, body = doRequest(t, srv, http.MethodPut, "/admin/keys/"+itoa(created.ID), admin, map[string]any{
-		"bindings": []map[string]any{{"ai_model_id": modelID, "role": "primary"}},
-	})
-	assertStatus(t, status, http.StatusOK, body)
-	if got := mustDecode[keyResp](t, body).Bindings; len(got) != 1 || got[0].HasKey {
-		t.Fatalf("bindings after replace = %+v, want has_key=false", got)
+	if stored.ModelID != "byok-model" {
+		t.Fatalf("stored model_id = %q", stored.ModelID)
 	}
 }
 

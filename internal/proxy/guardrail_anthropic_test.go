@@ -340,7 +340,9 @@ func TestAnthropicStreamingWithEngine(t *testing.T) {
 		t.Fatalf("X-AIGate-Guardrails = %q, want anth-stream-log", got)
 	}
 	assertOutcome(t, resp, "")
-	if got, want := readStreamBody(t, resp), strings.Join(anthropicSSEChunks, ""); got != want {
+	// 逐字透传，唯一例外是 message_start 里的 model 回显下游名（设计 §7）。
+	want := strings.Replace(strings.Join(anthropicSSEChunks, ""), `"model":"mock"`, `"model":"mock-claude"`, 1)
+	if got := readStreamBody(t, resp); got != want {
 		t.Fatalf("流式响应体 = %q, want %q", got, want)
 	}
 }

@@ -449,15 +449,32 @@ func TestChatCompletions_CustomHeaderPassthrough(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestChatCompletions_NonStreamingPassthrough(t *testing.T) {
-	t.Run("200 body is echoed verbatim", func(t *testing.T) {
+	// 逐字透传的唯一例外是 model 字段：它必须回显客户端请求的下游名（设计 §7 回显口径），
+	// 其余每个字节（含字段顺序与空白）都必须与上游完全一致。
+	t.Run("200 body is echoed verbatim except the model field", func(t *testing.T) {
 		e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
 		m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
-		_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
+		svc := mustCreateServiceModel(t, e.store, "Downstream-A")
+		mustAddTarget(t, e.store, svc.ID, m.ID, 0)
+		key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+		mustBindServiceModels(t, e.store, key.ID, svc.ID)
 
-		resp := e.postChat(t, token, reqWithModel("mock-a"), nil)
+		resp := e.postChat(t, token, reqWithModel("Downstream-A"), nil)
 		assertStatus(t, resp, http.StatusOK)
-		if body := readBody(t, resp); body != okChatBody {
-			t.Fatalf("client body = %q, want verbatim upstream body %q", body, okChatBody)
+		body := readBody(t, resp)
+		want := withJSONModel(t, okChatBody, "Downstream-A")
+		if body != want {
+			t.Fatalf("client body = %q, want verbatim upstream body with model rewritten %q", body, want)
+		}
+		// 显式钉住 model 字段值，避免 helper 掩盖「没改写」。
+		var decoded struct {
+			Model string `json:"model"`
+		}
+		if err := json.Unmarshal([]byte(body), &decoded); err != nil {
+			t.Fatalf("decode body: %v", err)
+		}
+		if decoded.Model != "Downstream-A" {
+			t.Fatalf("body.model = %q, want the downstream name Downstream-A", decoded.Model)
 		}
 	})
 

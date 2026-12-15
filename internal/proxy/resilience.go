@@ -302,6 +302,7 @@ func (h *Handler) resolveFallbacks(ctx context.Context, primary *model.Resolved)
 			continue
 		}
 		res.ServiceModelID = primary.ServiceModelID
+		res.ServiceModelName = primary.ServiceModelName
 		out = append(out, res)
 	}
 	return out

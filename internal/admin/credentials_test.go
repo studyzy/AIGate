@@ -355,16 +355,12 @@ func TestCredentials_EmptySecrets(t *testing.T) {
 
 // TestCredentials_DeleteReferencedConflict 覆盖被模型引用时删除返回 409。
 func TestCredentials_DeleteReferencedConflict(t *testing.T) {
-	srv, store, _, adminToken := credServer(t)
-	ownerID := seedOwner(t, store)
+	srv, _, _, adminToken := credServer(t)
 	created := createCredential(t, srv, adminToken, "referenced", []map[string]any{
 		headerSecret("Authorization", "sk-ref"),
 	}, nil)
 
 	modelID := createModelWithCredential(t, srv, adminToken, "gpt-ref", created.ID)
-	_ = createKey(t, srv, adminToken, ownerID, []map[string]any{
-		{"ai_model_id": modelID, "role": model.ModelRolePrimary, "sort_order": 0},
-	})
 
 	status, raw := doRequest(t, srv, http.MethodDelete, "/admin/credentials/"+itoa(created.ID), adminToken, nil)
 	assertStatus(t, status, http.StatusConflict, raw)
@@ -377,7 +373,7 @@ func TestCredentials_DeleteReferencedConflict(t *testing.T) {
 		t,
 		srv,
 		http.MethodPut,
-		"/admin/models/"+itoa(modelID),
+		"/admin/provider-models/"+itoa(modelID),
 		adminToken,
 		map[string]any{"credential_id": 0},
 	)

@@ -598,7 +598,7 @@ func (h *Handler) forwardAnthropicWithFallback(
 		var outcome attemptOutcome
 		if target.ModelType == model.ModelTypeAnthropic {
 			outcome = h.anthropicPassthroughAttempt(w, attemptCtx, key, target, rawBody,
-				isStream, start, inboundHeaders)
+				primary.ServiceModelName, isStream, start, inboundHeaders)
 		} else {
 			// 换模型时按目标模型重新收敛输出预算：不同模型的窗口与上限不同。
 			// 主模型被熔断跳过时第一次尝试就是兜底模型，所以判据是「是不是主模型」而不是循环次数。
@@ -645,6 +645,7 @@ func (h *Handler) anthropicPassthroughAttempt(
 	key *model.APIKey,
 	target *model.Resolved,
 	inboundBody []byte,
+	downstreamName string,
 	isStream bool,
 	start time.Time,
 	inboundHeaders map[string]string,
@@ -705,7 +706,8 @@ func (h *Handler) anthropicPassthroughAttempt(
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(resp.StatusCode)
-		_, _ = w.Write(respBody)
+		// 回显下游名（设计 §7）：只换 model 字段，其余字节与上游逐字一致。
+		_, _ = w.Write(rewriteJSONModelField(respBody, downstreamName))
 		h.logUsageDeferred(ctx, w, key, target, anthropicUsageFromBody(respBody), resp.StatusCode, start)
 		return attemptOutcome{committed: true}
 	}
@@ -722,21 +724,34 @@ func (h *Handler) anthropicPassthroughAttempt(
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(resp.StatusCode)
 
+	// SSE 事件的 model 字段（message_start 里的 message.model）同样回显下游名。
+	var out http.ResponseWriter = w
+	echo := newSSEModelEchoWriter(w, flusher, downstreamName)
+	if echo != nil {
+		out = echo
+	}
 	usage := &anthropicStreamUsage{}
 	buf := make([]byte, anthropicStreamCopyBuffer)
 	for {
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
 			chunk := buf[:n]
-			if _, writeErr := w.Write(chunk); writeErr != nil {
+			if _, writeErr := out.Write(chunk); writeErr != nil {
 				break
 			}
-			flusher.Flush()
+			if echo != nil {
+				echo.Flush()
+			} else {
+				flusher.Flush()
+			}
 			usage.observe(chunk)
 		}
 		if readErr != nil {
 			break
 		}
+	}
+	if echo != nil {
+		echo.Finish()
 	}
 	h.logUsageDeferred(ctx, w, key, target, usage.usage(), resp.StatusCode, start)
 	return attemptOutcome{committed: true}

@@ -35,15 +35,15 @@ type KeyResponse struct {
 	ProxyTokenPrefix string `json:"proxy_token_prefix"`
 	MaxTokens        int    `json:"max_tokens"`
 	// TokenQuotaRules 密钥级周期配额（空串 = 未配置/不限制）；仅管理面可写，用户面只读。
-	TokenQuotaRules string              `json:"token_quota_rules"`
-	Enabled         bool                `json:"enabled"`
-	ExpiresAt       *time.Time          `json:"expires_at"` // 可选有效期（UTC）；null = 永不过期（仅管理面可写，用户面只读）
-	ExpiredAt       *time.Time          `json:"expired_at"` // 首次因过期被拒绝的观测时间；null = 未发生
-	CreatedAt       time.Time           `json:"created_at"`
-	UpdatedAt       time.Time           `json:"updated_at"`
-	Bindings        []model.BindingInfo `json:"bindings"`
-	MCPServers      []KeyMCPServerGrant `json:"mcp_servers"`
-	Token           string              `json:"token,omitempty"`
+	TokenQuotaRules string                          `json:"token_quota_rules"`
+	Enabled         bool                            `json:"enabled"`
+	ExpiresAt       *time.Time                      `json:"expires_at"` // 可选有效期（UTC）；null = 永不过期（仅管理面可写，用户面只读）
+	ExpiredAt       *time.Time                      `json:"expired_at"` // 首次因过期被拒绝的观测时间；null = 未发生
+	CreatedAt       time.Time                       `json:"created_at"`
+	UpdatedAt       time.Time                       `json:"updated_at"`
+	Bindings        []model.ServiceModelBindingInfo `json:"bindings"`
+	MCPServers      []KeyMCPServerGrant             `json:"mcp_servers"`
+	Token           string                          `json:"token,omitempty"`
 }
 
 // KeyMCPServerGrant 是密钥级 MCP 服务器授权的对外表示，也用作请求项：
@@ -56,20 +56,19 @@ type KeyMCPServerGrant struct {
 	AllowedTools []string `json:"allowed_tools"`
 }
 
-// BindingRequest 是绑定关系请求体（恰好一个 primary 由 model 层校验）。
-// APIKey 为可选绑定级上游密钥（仅 user_key_required 模型生效；加密落库、不回显）。
+// BindingRequest 是密钥绑定请求体的一项：只表达「该密钥可见哪个下游模型」。
+//
+// 下游模型（service_models）是稳定的对外名；具体路由到哪个上游由该下游名的
+// 关联边与策略决定，与密钥绑定无关。因此这里没有 role/sort_order/api_key。
 type BindingRequest struct {
-	AIModelID uint   `json:"ai_model_id"`
-	Role      string `json:"role"`
-	SortOrder int    `json:"sort_order"`
-	APIKey    string `json:"api_key"`
+	ServiceModelID uint `json:"service_model_id"`
 }
 
 // NewKeyResponse 由实体与绑定/授权视图组装响应（列表路径批量取回视图后复用）；
 // 绑定与授权为空时返回空数组（不是 null）。
-func NewKeyResponse(k *model.APIKey, bindings []model.BindingInfo, grants []KeyMCPServerGrant) KeyResponse {
+func NewKeyResponse(k *model.APIKey, bindings []model.ServiceModelBindingInfo, grants []KeyMCPServerGrant) KeyResponse {
 	if bindings == nil {
-		bindings = []model.BindingInfo{}
+		bindings = []model.ServiceModelBindingInfo{}
 	}
 	if grants == nil {
 		grants = []KeyMCPServerGrant{}
@@ -94,7 +93,7 @@ func NewKeyResponse(k *model.APIKey, bindings []model.BindingInfo, grants []KeyM
 
 // BuildKeyResponse 组装密钥对外表示（含绑定与 MCP 授权视图；查询失败返回错误）。
 func BuildKeyResponse(ctx context.Context, store *model.Store, k *model.APIKey) (KeyResponse, error) {
-	bindings, err := store.ListKeyModels(ctx, k.ID, false)
+	bindings, err := store.ListKeyServiceModelBindings(ctx, k.ID, false)
 	if err != nil {
 		return KeyResponse{}, err
 	}
@@ -116,7 +115,7 @@ func ListKeyResponses(ctx context.Context, store *model.Store, keys []model.APIK
 	for i := range keys {
 		ids = append(ids, keys[i].ID)
 	}
-	bindingsByKey, err := store.ListKeyModelsByKeyIDs(ctx, ids, false)
+	bindingsByKey, err := store.ListKeyServiceModelBindingsByKeyIDs(ctx, ids, false)
 	if err != nil {
 		return nil, err
 	}
@@ -179,16 +178,11 @@ func keyMCPGrants(
 	return out, nil
 }
 
-// ToAPIKeyModels 将请求绑定转为存储层实体。
-func ToAPIKeyModels(reqs []BindingRequest) []model.APIKeyModel {
-	out := make([]model.APIKeyModel, 0, len(reqs))
+// ToServiceModelIDs 把请求绑定提取为下游模型 ID 列表（保持请求顺序）。
+func ToServiceModelIDs(reqs []BindingRequest) []uint {
+	out := make([]uint, 0, len(reqs))
 	for _, b := range reqs {
-		out = append(out, model.APIKeyModel{
-			AIModelID: b.AIModelID,
-			Role:      b.Role,
-			SortOrder: b.SortOrder,
-			APIKey:    b.APIKey,
-		})
+		out = append(out, b.ServiceModelID)
 	}
 	return out
 }

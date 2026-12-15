@@ -173,6 +173,55 @@ func (s *Store) UpdateAIModel(ctx context.Context, id uint, fields map[string]an
 	return s.GetAIModel(ctx, id)
 }
 
+// CountProviderModelTargets 返回引用该上游模型的关联边数量（删除前的引用保护）。
+//
+// 只要有一条 service_model_targets 指向它就必须拒绝删除：被引用的上游是某个下游名的
+// 路由候选，删掉会让该下游名在数据面静默变成「无可用上游」。
+func (s *Store) CountProviderModelTargets(ctx context.Context, id uint) (int64, error) {
+	var n int64
+	if err := s.db.WithContext(ctx).Model(&ServiceModelTarget{}).
+		Where("provider_model_id = ?", id).Count(&n).Error; err != nil {
+		return 0, fmt.Errorf("count provider model targets: %w", err)
+	}
+	return n, nil
+}
+
+// ErrServiceModelNotFound 表示下游模型不存在。
+var ErrServiceModelNotFound = errors.New("service model not found")
+
+// DeleteServiceModel 删除下游模型并在**同一事务**内级联清理它引用的三类关联行：
+// service_model_targets、api_key_service_models 与 guardrail_bindings（scope=model）。
+//
+// 为什么级联而不是拒绝：这三类行都是「从属于该下游名」的附属数据（候选边、可见性、
+// 护栏作用域），下游名消失后它们没有任何独立意义，留着只会变成幽灵引用。
+// 反过来，上游模型（provider model）被删除时必须拒绝（见 CountProviderModelTargets），
+// 因为上游是独立实体、可能同时服务多个下游名。
+//
+// 历史用量行（llm_usage_logs / daily_usage_summaries）刻意保留：它们是账，不随配置删除。
+func (s *Store) DeleteServiceModel(ctx context.Context, id uint) error {
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("service_model_id = ?", id).Delete(&ServiceModelTarget{}).Error; err != nil {
+			return fmt.Errorf("delete service model targets: %w", err)
+		}
+		if err := tx.Where("service_model_id = ?", id).Delete(&APIKeyServiceModel{}).Error; err != nil {
+			return fmt.Errorf("delete key service model bindings: %w", err)
+		}
+		// scope=model 的 target_id 指下游模型 ID（裁决 37）。
+		if err := tx.Where("scope = ? AND target_id = ?", GuardrailScopeModel, id).
+			Delete(&GuardrailBinding{}).Error; err != nil {
+			return fmt.Errorf("delete guardrail bindings: %w", err)
+		}
+		res := tx.Delete(&ServiceModel{}, id)
+		if res.Error != nil {
+			return fmt.Errorf("delete service model: %w", res.Error)
+		}
+		if res.RowsAffected == 0 {
+			return ErrServiceModelNotFound
+		}
+		return nil
+	})
+}
+
 // DeleteAIModel 删除模型并清理其密钥绑定与价目快照（单事务）。
 // 与来源仓库语义一致：若被删模型是某密钥的 primary 且该密钥仍绑定其他模型，
 // 先把剩余绑定中 sort_order 最小（并列取 id 最小）者提升为 primary，再清理绑定。

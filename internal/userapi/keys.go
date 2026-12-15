@@ -116,8 +116,10 @@ func handleCreateUserKey(store *model.Store) http.HandlerFunc {
 			MaxTokens:        req.MaxTokens,
 			Enabled:          true,
 		}
-		// 绑定结构校验（恰好一个 primary、模型存在）交由 model 层：参数错误 400，内部错误 500。
-		if err := store.CreateAPIKey(r.Context(), key, dto.ToAPIKeyModels(req.Bindings)); err != nil {
+		// 绑定与密钥行在同一事务：绑定非法（未知/重复/零值）不得留下孤儿密钥。
+		if err := store.CreateAPIKeyWithServiceModels(
+			r.Context(), key, dto.ToServiceModelIDs(req.Bindings),
+		); err != nil {
 			writeMutationError(w, err)
 			return
 		}
@@ -217,7 +219,9 @@ func handleUpdateUserKey(store *model.Store) http.HandlerFunc {
 			}
 		}
 		if req.Bindings != nil {
-			if err := store.ReplaceBindings(r.Context(), key.ID, dto.ToAPIKeyModels(*req.Bindings)); err != nil {
+			if err := store.ReplaceKeyServiceModels(
+				r.Context(), key.ID, dto.ToServiceModelIDs(*req.Bindings),
+			); err != nil {
 				writeMutationError(w, err)
 				return
 			}
@@ -363,7 +367,7 @@ func enforceKeyLimit(ctx context.Context, store *model.Store, ownerID uint) (int
 	return 0, "", nil
 }
 
-// validateModelScope 校验请求绑定均落在「该用户名下任意已有密钥的绑定模型集合」内。
+// validateModelScope 校验请求绑定均落在「该用户名下任意已有密钥绑定的下游模型集合」内。
 // 返回 (是否通过, 提示文案, error)。
 func validateModelScope(
 	ctx context.Context,
@@ -379,17 +383,17 @@ func validateModelScope(
 		return false, msgNoAvailableModels, nil
 	}
 	for _, b := range bindings {
-		if _, ok := allowed[b.AIModelID]; !ok {
+		if _, ok := allowed[b.ServiceModelID]; !ok {
 			return false, msgModelNotAvailable, nil
 		}
 	}
 	return true, "", nil
 }
 
-// allowedModelIDs 计算用户可绑定的模型集合：该用户名下所有已有密钥的绑定模型并集
+// allowedModelIDs 计算用户可绑定的下游模型集合：该用户名下所有已有密钥的绑定并集
 // （一次 JOIN 查询取回，避免按密钥逐条查询）。
 func allowedModelIDs(ctx context.Context, store *model.Store, ownerID uint) (map[uint]struct{}, error) {
-	ids, err := store.ListModelIDsByOwner(ctx, ownerID)
+	ids, err := store.ListServiceModelIDsByOwner(ctx, ownerID)
 	if err != nil {
 		return nil, err
 	}

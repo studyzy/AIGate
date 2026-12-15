@@ -42,7 +42,7 @@ func TestDiscoverModels_WithInlineKey(t *testing.T) {
 	t.Cleanup(upstream.Close)
 
 	srv, _, adminToken := newAdminServer(t)
-	status, body := doRequest(t, srv, http.MethodPost, "/admin/models/discover", adminToken, map[string]any{
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/provider-models/discover", adminToken, map[string]any{
 		"model_type": "openai-completions",
 		"url":        upstream.URL + "/v1",
 		"api_key":    "sk-inline",
@@ -81,7 +81,7 @@ func TestDiscoverModels_WithCredential(t *testing.T) {
 		ID uint `json:"id"`
 	}](t, body)
 
-	status, body = doRequest(t, srv, http.MethodPost, "/admin/models/discover", adminToken, map[string]any{
+	status, body = doRequest(t, srv, http.MethodPost, "/admin/provider-models/discover", adminToken, map[string]any{
 		"model_type":    "anthropic-messages",
 		"url":           upstream.URL,
 		"credential_id": cred.ID,
@@ -103,7 +103,7 @@ func TestDiscoverModels_UpstreamRejectsKey(t *testing.T) {
 	t.Cleanup(upstream.Close)
 
 	srv, _, adminToken := newAdminServer(t)
-	status, body := doRequest(t, srv, http.MethodPost, "/admin/models/discover", adminToken, map[string]any{
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/provider-models/discover", adminToken, map[string]any{
 		"model_type": "openai-completions",
 		"url":        upstream.URL + "/v1",
 		"api_key":    "sk-bad",
@@ -118,7 +118,7 @@ func TestDiscoverModels_UpstreamRejectsKey(t *testing.T) {
 // TestDiscoverModels_RequiresKey 覆盖 api_key 与 credential_id 都没给时返回 400。
 func TestDiscoverModels_RequiresKey(t *testing.T) {
 	srv, _, adminToken := newAdminServer(t)
-	status, body := doRequest(t, srv, http.MethodPost, "/admin/models/discover", adminToken, map[string]any{
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/provider-models/discover", adminToken, map[string]any{
 		"model_type": "openai-completions",
 		"url":        "http://127.0.0.1:9/v1",
 	})
@@ -133,7 +133,7 @@ func TestDiscoverModels_BlocksPrivateUpstream(t *testing.T) {
 	t.Cleanup(upstream.Close)
 
 	srv, _, adminToken := newAdminServer(t)
-	status, body := doRequest(t, srv, http.MethodPost, "/admin/models/discover", adminToken, map[string]any{
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/provider-models/discover", adminToken, map[string]any{
 		"model_type": "openai-completions",
 		"url":        upstream.URL + "/v1",
 		"api_key":    "sk-x",

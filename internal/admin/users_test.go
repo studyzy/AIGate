@@ -184,9 +184,10 @@ func TestRotateUser_InvalidatesOldToken(t *testing.T) {
 func TestDeleteUser_CascadesKeys(t *testing.T) {
 	srv, store, adminToken := newAdminServer(t)
 	ownerID, _ := seedUser(t, store, "victim", model.RoleUser, true)
-	modelID := createModel(t, srv, adminToken, "gpt-cascade-user", model.ModelTypeOpenAI)
+	upstreamID := createModel(t, srv, adminToken, "gpt-cascade-user", model.ModelTypeOpenAI)
+	svc := createServiceModel(t, srv, adminToken, "Downstream-User", upstreamID)
 	created := createKey(t, srv, adminToken, ownerID, []map[string]any{
-		{"ai_model_id": modelID, "role": model.ModelRolePrimary},
+		{"service_model_id": svc.ID},
 	})
 
 	status, body := doRequest(t, srv, http.MethodDelete, "/admin/users/"+itoa(ownerID), adminToken, nil)

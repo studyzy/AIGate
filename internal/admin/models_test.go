@@ -22,16 +22,15 @@ import (
 	"aigate/internal/model"
 )
 
-// TestCreateModel_DefaultsAndNoKeyEcho 覆盖创建默认值（quota_day=-1、enabled=true）与不回显 api_key。
+// TestCreateModel_DefaultsAndNoKeyEcho 覆盖创建默认值（quota_day=-1、enabled=true）与不回显任何密钥。
 func TestCreateModel_DefaultsAndNoKeyEcho(t *testing.T) {
 	srv, _, adminToken := newAdminServer(t)
 
-	status, body := doRequest(t, srv, http.MethodPost, "/admin/models", adminToken, map[string]any{
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/provider-models", adminToken, map[string]any{
 		"provider":   "mock",
 		"model_id":   "gpt-test",
 		"model_name": "GPT Test",
 		"url":        "https://upstream.example/v1",
-		"api_key":    "sk-upstream-secret",
 		"model_type": "openai-completions",
 	})
 	assertStatus(t, status, http.StatusCreated, body)
@@ -49,8 +48,8 @@ func TestCreateModel_DefaultsAndNoKeyEcho(t *testing.T) {
 	if got.CustomHTTPHeaders != nil {
 		t.Errorf("custom_http_headers default want null, got %v", got.CustomHTTPHeaders)
 	}
-	if bytes.Contains(body, []byte("sk-upstream-secret")) {
-		t.Errorf("create response echoed api_key plaintext, body: %s", body)
+	if bytes.Contains(body, []byte("api_key")) || bytes.Contains(body, []byte("user_key_required")) {
+		t.Errorf("create response must not carry retired key fields, body: %s", body)
 	}
 	if len(got.CreatedAt) == 0 || len(got.UpdatedAt) == 0 {
 		t.Errorf("response should contain created_at/updated_at, body: %s", body)
@@ -61,7 +60,7 @@ func TestCreateModel_DefaultsAndNoKeyEcho(t *testing.T) {
 func TestCreateModel_OpenAIResponsesType(t *testing.T) {
 	srv, _, adminToken := newAdminServer(t)
 
-	status, body := doRequest(t, srv, http.MethodPost, "/admin/models", adminToken, map[string]any{
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/provider-models", adminToken, map[string]any{
 		"provider":   "openai",
 		"model_id":   "gpt-5-responses",
 		"url":        "https://upstream.example/v1",
@@ -79,7 +78,7 @@ func TestCreateModel_OpenAIResponsesType(t *testing.T) {
 func TestCreateModel_GeminiType(t *testing.T) {
 	srv, _, adminToken := newAdminServer(t)
 
-	status, body := doRequest(t, srv, http.MethodPost, "/admin/models", adminToken, map[string]any{
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/provider-models", adminToken, map[string]any{
 		"provider":   "google",
 		"model_id":   "gemini-2.5-flash",
 		"url":        "https://generativelanguage.googleapis.com/v1beta",
@@ -97,7 +96,7 @@ func TestCreateModel_GeminiType(t *testing.T) {
 func TestCreateModel_CustomHeaders(t *testing.T) {
 	srv, _, adminToken := newAdminServer(t)
 
-	status, body := doRequest(t, srv, http.MethodPost, "/admin/models", adminToken, map[string]any{
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/provider-models", adminToken, map[string]any{
 		"model_id":            "gpt-headers",
 		"url":                 "https://upstream.example/v1",
 		"model_type":          "openai-completions",
@@ -115,7 +114,7 @@ func TestCreateModel_CustomHeaders(t *testing.T) {
 func TestCreateModel_ExplicitZeroValues(t *testing.T) {
 	srv, store, adminToken := newAdminServer(t)
 
-	status, body := doRequest(t, srv, http.MethodPost, "/admin/models", adminToken, map[string]any{
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/provider-models", adminToken, map[string]any{
 		"model_id":   "gpt-zero",
 		"url":        "https://upstream.example/v1",
 		"model_type": "openai-completions",
@@ -168,13 +167,13 @@ func TestCreateModel_RequiredFields(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, _, adminToken := newAdminServer(t)
-			status, body := doRequest(t, srv, http.MethodPost, "/admin/models", adminToken, tc.body)
+			status, body := doRequest(t, srv, http.MethodPost, "/admin/provider-models", adminToken, tc.body)
 			assertStatus(t, status, http.StatusBadRequest, body)
 			if eb := decodeError(t, body); eb.Error.Message == "" {
 				t.Errorf("error response missing message, body: %s", body)
 			}
 
-			status, body = doRequest(t, srv, http.MethodGet, "/admin/models", adminToken, nil)
+			status, body = doRequest(t, srv, http.MethodGet, "/admin/provider-models", adminToken, nil)
 			assertStatus(t, status, http.StatusOK, body)
 			if list := mustDecode[modelListResp](t, body); len(list.Models) != 0 {
 				t.Errorf("validation failure should not persist, got list %v", list.Models)
@@ -189,34 +188,33 @@ func TestListAndGetModel(t *testing.T) {
 	firstID := createModel(t, srv, adminToken, "gpt-a", model.ModelTypeOpenAI)
 	secondID := createModel(t, srv, adminToken, "claude-b", model.ModelTypeAnthropic)
 
-	status, body := doRequest(t, srv, http.MethodGet, "/admin/models", adminToken, nil)
+	status, body := doRequest(t, srv, http.MethodGet, "/admin/provider-models", adminToken, nil)
 	assertStatus(t, status, http.StatusOK, body)
 	list := mustDecode[modelListResp](t, body)
 	if len(list.Models) != 2 {
 		t.Fatalf("list want 2 entries, got %d, body: %s", len(list.Models), body)
 	}
 
-	status, body = doRequest(t, srv, http.MethodGet, "/admin/models/"+itoa(secondID), adminToken, nil)
+	status, body = doRequest(t, srv, http.MethodGet, "/admin/provider-models/"+itoa(secondID), adminToken, nil)
 	assertStatus(t, status, http.StatusOK, body)
 	got := mustDecode[modelResp](t, body)
 	if got.ID != secondID || got.ModelID != "claude-b" || got.ModelType != model.ModelTypeAnthropic {
 		t.Errorf("detail mismatch with create: %+v", got)
 	}
 
-	status, body = doRequest(t, srv, http.MethodGet, "/admin/models/"+itoa(firstID+secondID+999), adminToken, nil)
+	status, body = doRequest(t, srv, http.MethodGet, "/admin/provider-models/"+itoa(firstID+secondID+999), adminToken, nil)
 	assertStatus(t, status, http.StatusNotFound, body)
 }
 
-// TestUpdateModel_PartialUpdate 覆盖局部更新：未出现的字段不变、api_key 空串视为不变、零值可写。
+// TestUpdateModel_PartialUpdate 覆盖局部更新：未出现的字段不变、零值可写。
 func TestUpdateModel_PartialUpdate(t *testing.T) {
-	srv, store, adminToken := newAdminServer(t)
+	srv, _, adminToken := newAdminServer(t)
 
-	status, body := doRequest(t, srv, http.MethodPost, "/admin/models", adminToken, map[string]any{
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/provider-models", adminToken, map[string]any{
 		"provider":   "mock",
 		"model_id":   "gpt-original",
 		"model_name": "Original",
 		"url":        "https://upstream.example/v1",
-		"api_key":    "sk-original",
 		"model_type": "openai-completions",
 		"quota_day":  100,
 	})
@@ -224,7 +222,7 @@ func TestUpdateModel_PartialUpdate(t *testing.T) {
 	id := mustDecode[modelResp](t, body).ID
 
 	t.Run("rename only, rest unchanged", func(t *testing.T) {
-		status, body := doRequest(t, srv, http.MethodPut, "/admin/models/"+itoa(id), adminToken, map[string]any{
+		status, body := doRequest(t, srv, http.MethodPut, "/admin/provider-models/"+itoa(id), adminToken, map[string]any{
 			"model_name": "Renamed",
 		})
 		assertStatus(t, status, http.StatusOK, body)
@@ -240,38 +238,8 @@ func TestUpdateModel_PartialUpdate(t *testing.T) {
 		}
 	})
 
-	t.Run("api_key empty string means unchanged", func(t *testing.T) {
-		status, body := doRequest(t, srv, http.MethodPut, "/admin/models/"+itoa(id), adminToken, map[string]any{
-			"api_key": "",
-		})
-		assertStatus(t, status, http.StatusOK, body)
-
-		stored, err := store.GetAIModel(context.Background(), id)
-		if err != nil {
-			t.Fatalf("get model: %v", err)
-		}
-		if stored.APIKey != "sk-original" {
-			t.Errorf("api_key empty string should not overwrite, got %q", stored.APIKey)
-		}
-	})
-
-	t.Run("api_key non-empty can be updated", func(t *testing.T) {
-		status, body := doRequest(t, srv, http.MethodPut, "/admin/models/"+itoa(id), adminToken, map[string]any{
-			"api_key": "sk-updated",
-		})
-		assertStatus(t, status, http.StatusOK, body)
-
-		stored, err := store.GetAIModel(context.Background(), id)
-		if err != nil {
-			t.Fatalf("get model: %v", err)
-		}
-		if stored.APIKey != "sk-updated" {
-			t.Errorf("api_key want updated to sk-updated, got %q", stored.APIKey)
-		}
-	})
-
 	t.Run("zero values can be written", func(t *testing.T) {
-		status, body := doRequest(t, srv, http.MethodPut, "/admin/models/"+itoa(id), adminToken, map[string]any{
+		status, body := doRequest(t, srv, http.MethodPut, "/admin/provider-models/"+itoa(id), adminToken, map[string]any{
 			"enabled":   false,
 			"quota_day": 0,
 		})
@@ -286,48 +254,69 @@ func TestUpdateModel_PartialUpdate(t *testing.T) {
 	})
 
 	t.Run("invalid model_type 400", func(t *testing.T) {
-		status, body := doRequest(t, srv, http.MethodPut, "/admin/models/"+itoa(id), adminToken, map[string]any{
+		status, body := doRequest(t, srv, http.MethodPut, "/admin/provider-models/"+itoa(id), adminToken, map[string]any{
 			"model_type": "gemini",
 		})
 		assertStatus(t, status, http.StatusBadRequest, body)
 	})
 
 	t.Run("unknown id 404", func(t *testing.T) {
-		status, body := doRequest(t, srv, http.MethodPut, "/admin/models/999999", adminToken, map[string]any{
+		status, body := doRequest(t, srv, http.MethodPut, "/admin/provider-models/999999", adminToken, map[string]any{
 			"model_name": "nope",
 		})
 		assertStatus(t, status, http.StatusNotFound, body)
 	})
 }
 
-// TestDeleteModel_CascadesBindings 覆盖删除模型返回 ok 并级联清理密钥绑定。
+// TestDeleteModel_CascadesBindings 覆盖删除上游模型返回 ok，且下游名与密钥绑定不受影响
+// （上游与下游是两个独立实体：删上游不得动下游的可见性）。
 func TestDeleteModel_CascadesBindings(t *testing.T) {
 	srv, store, adminToken := newAdminServer(t)
 	ownerID := seedOwner(t, store)
-	modelID := createModel(t, srv, adminToken, "gpt-cascade", model.ModelTypeOpenAI)
+	upstreamID := createModel(t, srv, adminToken, "gpt-cascade", model.ModelTypeOpenAI)
+	svc := createServiceModel(t, srv, adminToken, "Downstream-Cascade", upstreamID)
 
 	created := createKey(t, srv, adminToken, ownerID, []map[string]any{
-		{"ai_model_id": modelID, "role": model.ModelRolePrimary, "sort_order": 0},
+		{"service_model_id": svc.ID},
 	})
 	if len(created.Bindings) != 1 {
 		t.Fatalf("bindings want 1 entry, got %d", len(created.Bindings))
 	}
 
-	status, body := doRequest(t, srv, http.MethodDelete, "/admin/models/"+itoa(modelID), adminToken, nil)
+	// 上游仍被关联边引用 → 409；先解边再删。
+	status, targetsBody := doRequest(t, srv, http.MethodGet,
+		"/admin/service-models/"+itoa(svc.ID)+"/targets", adminToken, nil)
+	assertStatus(t, status, http.StatusOK, targetsBody)
+	if rows := mustDecode[serviceModelTargetsResp](t, targetsBody).Targets; len(rows) != 1 {
+		t.Fatalf("targets = %+v, want 1", rows)
+	}
+	status, body := doRequest(t, srv, http.MethodDelete, "/admin/provider-models/"+itoa(upstreamID), adminToken, nil)
+	if status != http.StatusConflict {
+		t.Fatalf("delete referenced provider model = %d, want 409 (body=%s)", status, body)
+	}
+	targets := mustDecode[serviceModelTargetsResp](t, targetsBody).Targets
+	status, body = doRequest(t, srv, http.MethodDelete,
+		"/admin/service-models/"+itoa(svc.ID)+"/targets/"+itoa(targets[0].ID), adminToken, nil)
+	if status != http.StatusNoContent {
+		t.Fatalf("delete target = %d (body=%s)", status, body)
+	}
+
+	status, body = doRequest(t, srv, http.MethodDelete, "/admin/provider-models/"+itoa(upstreamID), adminToken, nil)
 	assertStatus(t, status, http.StatusOK, body)
 	if !mustDecode[okResp](t, body).OK {
 		t.Errorf("delete response want ok=true, body: %s", body)
 	}
 
+	// 下游名的密钥可见性不因删上游而改变。
 	status, body = doRequest(t, srv, http.MethodGet, "/admin/keys/"+itoa(created.ID), adminToken, nil)
 	assertStatus(t, status, http.StatusOK, body)
-	if got := mustDecode[keyResp](t, body); len(got.Bindings) != 0 {
-		t.Errorf("bindings should be cleaned up after model delete, got %v", got.Bindings)
+	if got := mustDecode[keyResp](t, body); len(got.Bindings) != 1 || got.Bindings[0].ServiceModelID != svc.ID {
+		t.Errorf("key bindings must survive provider model delete, got %v", got.Bindings)
 	}
 
-	status, body = doRequest(t, srv, http.MethodGet, "/admin/models/"+itoa(modelID), adminToken, nil)
+	status, body = doRequest(t, srv, http.MethodGet, "/admin/provider-models/"+itoa(upstreamID), adminToken, nil)
 	assertStatus(t, status, http.StatusNotFound, body)
 
-	status, body = doRequest(t, srv, http.MethodDelete, "/admin/models/"+itoa(modelID), adminToken, nil)
+	status, body = doRequest(t, srv, http.MethodDelete, "/admin/provider-models/"+itoa(upstreamID), adminToken, nil)
 	assertStatus(t, status, http.StatusNotFound, body)
 }

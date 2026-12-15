@@ -102,7 +102,7 @@ func createBillingModel(t *testing.T, srv *httptest.Server, adminToken string, e
 	for k, v := range extra {
 		body[k] = v
 	}
-	status, raw := doRequest(t, srv, http.MethodPost, "/admin/models", adminToken, body)
+	status, raw := doRequest(t, srv, http.MethodPost, "/admin/provider-models", adminToken, body)
 	assertStatus(t, status, http.StatusCreated, raw)
 	return mustDecode[billingModelResp](t, raw).ID
 }
@@ -130,7 +130,7 @@ func TestAdminBilling_PriceCRUD(t *testing.T) {
 	srv, store, src := newTestBillingServer(t)
 	_, adminToken := seedAdmin(t, store)
 	modelID := createBillingModel(t, srv, adminToken, map[string]any{"currency": "CNY"})
-	pricesPath := fmt.Sprintf("/admin/models/%d/prices", modelID)
+	pricesPath := fmt.Sprintf("/admin/provider-models/%d/prices", modelID)
 
 	body := priceBody(map[string]any{
 		"peak_hours": `{"timezone":"Asia/Shanghai","windows":[{"days":[1],"start":"09:00","end":"12:00"}]}`,
@@ -187,7 +187,7 @@ func TestAdminBilling_PriceCRUD(t *testing.T) {
 	})
 
 	t.Run("unknown model is 404", func(t *testing.T) {
-		status, raw := doRequest(t, srv, http.MethodGet, "/admin/models/999/prices", adminToken, nil)
+		status, raw := doRequest(t, srv, http.MethodGet, "/admin/provider-models/999/prices", adminToken, nil)
 		assertStatus(t, status, http.StatusNotFound, raw)
 	})
 
@@ -202,7 +202,7 @@ func TestAdminBilling_RejectsBadPeakHours(t *testing.T) {
 	srv, store, _ := newTestBillingServer(t)
 	_, adminToken := seedAdmin(t, store)
 	modelID := createBillingModel(t, srv, adminToken, map[string]any{"currency": "CNY"})
-	pricesPath := fmt.Sprintf("/admin/models/%d/prices", modelID)
+	pricesPath := fmt.Sprintf("/admin/provider-models/%d/prices", modelID)
 
 	cases := []struct {
 		name      string
@@ -258,11 +258,11 @@ func TestAdminBilling_RejectsBadPeakHours(t *testing.T) {
 	t.Run("model without currency requires one", func(t *testing.T) {
 		bare := createBillingModel(t, srv, adminToken, nil)
 		status, raw := doRequest(t, srv, http.MethodPost,
-			fmt.Sprintf("/admin/models/%d/prices", bare), adminToken, priceBody(nil))
+			fmt.Sprintf("/admin/provider-models/%d/prices", bare), adminToken, priceBody(nil))
 		assertStatus(t, status, http.StatusBadRequest, raw)
 		// 显式给出币种即可写入。
 		status, raw = doRequest(t, srv, http.MethodPost,
-			fmt.Sprintf("/admin/models/%d/prices", bare), adminToken,
+			fmt.Sprintf("/admin/provider-models/%d/prices", bare), adminToken,
 			priceBody(map[string]any{"currency": "usd"}))
 		assertStatus(t, status, http.StatusCreated, raw)
 		if got := mustDecode[priceResp](t, raw); got.Currency != "USD" {
@@ -286,7 +286,7 @@ func TestAdminBilling_ModelCarriesPricingFields(t *testing.T) {
 		"use_upstream_cost":   false,
 		"enable_peak_pricing": true,
 	}
-	status, raw := doRequest(t, srv, http.MethodPost, "/admin/models", adminToken, body)
+	status, raw := doRequest(t, srv, http.MethodPost, "/admin/provider-models", adminToken, body)
 	assertStatus(t, status, http.StatusCreated, raw)
 	created := mustDecode[billingModelResp](t, raw)
 	if created.Currency != "CNY" || !created.EnablePeakPricing || created.UseUpstreamCost {
@@ -295,10 +295,10 @@ func TestAdminBilling_ModelCarriesPricingFields(t *testing.T) {
 	if created.CurrentPrice != nil {
 		t.Fatalf("current_price = %+v, want null without prices", created.CurrentPrice)
 	}
-	modelPath := fmt.Sprintf("/admin/models/%d", created.ID)
+	modelPath := fmt.Sprintf("/admin/provider-models/%d", created.ID)
 
 	// 默认值口径：不传时时 currency 为空、峰谷关闭、采信上游成本开启。
-	status, raw = doRequest(t, srv, http.MethodPost, "/admin/models", adminToken, map[string]any{
+	status, raw = doRequest(t, srv, http.MethodPost, "/admin/provider-models", adminToken, map[string]any{
 		"provider": "mock", "model_id": "d", "url": "https://x", "model_type": "openai-completions",
 	})
 	assertStatus(t, status, http.StatusCreated, raw)
@@ -307,7 +307,7 @@ func TestAdminBilling_ModelCarriesPricingFields(t *testing.T) {
 	}
 
 	status, raw = doRequest(t, srv, http.MethodPost,
-		fmt.Sprintf("/admin/models/%d/prices", created.ID), adminToken,
+		fmt.Sprintf("/admin/provider-models/%d/prices", created.ID), adminToken,
 		priceBody(map[string]any{"effective_at": "2020-01-01T00:00:00Z"}))
 	assertStatus(t, status, http.StatusCreated, raw)
 
@@ -342,7 +342,7 @@ func TestAdminBilling_PriceWritesInvalidateCache(t *testing.T) {
 	_, adminToken := seedAdmin(t, store)
 	ctx := context.Background()
 	modelID := createBillingModel(t, srv, adminToken, map[string]any{"currency": "CNY"})
-	pricesPath := fmt.Sprintf("/admin/models/%d/prices", modelID)
+	pricesPath := fmt.Sprintf("/admin/provider-models/%d/prices", modelID)
 
 	// 预热缓存：此时数据面已知的是「1 条价目、币种 CNY、峰谷关闭」。
 	if _, err := src.Model(ctx, modelID); err != nil {
@@ -365,7 +365,7 @@ func TestAdminBilling_PriceWritesInvalidateCache(t *testing.T) {
 	}
 
 	// 2) 改模型行的币种与峰谷开关 → 立刻可见。
-	status, raw = doRequest(t, srv, http.MethodPut, fmt.Sprintf("/admin/models/%d", modelID), adminToken,
+	status, raw = doRequest(t, srv, http.MethodPut, fmt.Sprintf("/admin/provider-models/%d", modelID), adminToken,
 		map[string]any{"currency": "USD", "enable_peak_pricing": true, "use_upstream_cost": false})
 	assertStatus(t, status, http.StatusOK, raw)
 	info, err := src.Model(ctx, modelID)
@@ -689,7 +689,7 @@ func TestAdminBilling_ModelCapabilityFields(t *testing.T) {
 	srv, store, _ := newTestBillingServer(t)
 	_, adminToken := seedAdmin(t, store)
 
-	status, raw := doRequest(t, srv, http.MethodPost, "/admin/models", adminToken, map[string]any{
+	status, raw := doRequest(t, srv, http.MethodPost, "/admin/provider-models", adminToken, map[string]any{
 		"provider": "mock", "model_id": "m", "url": "https://x", "model_type": "openai-completions",
 	})
 	assertStatus(t, status, http.StatusCreated, raw)
@@ -705,7 +705,7 @@ func TestAdminBilling_ModelCapabilityFields(t *testing.T) {
 		// 故意乱序 + 大写：落库前按阶梯归一化，而不是照抄入参顺序。
 		"effort_levels": []string{"HIGH", "low", "medium"},
 	})
-	modelPath := fmt.Sprintf("/admin/models/%d", id)
+	modelPath := fmt.Sprintf("/admin/provider-models/%d", id)
 
 	status, raw = doRequest(t, srv, http.MethodGet, modelPath, adminToken, nil)
 	assertStatus(t, status, http.StatusOK, raw)
@@ -747,7 +747,7 @@ func TestAdminBilling_ModelCapabilityFields(t *testing.T) {
 		status, raw = doRequest(t, srv, http.MethodPut, modelPath, adminToken, bad)
 		assertStatus(t, status, http.StatusBadRequest, raw)
 	}
-	status, raw = doRequest(t, srv, http.MethodPost, "/admin/models", adminToken, map[string]any{
+	status, raw = doRequest(t, srv, http.MethodPost, "/admin/provider-models", adminToken, map[string]any{
 		"provider": "mock", "model_id": "bad", "url": "https://x", "model_type": "openai-completions",
 		"effort_levels": []string{"extreme"},
 	})

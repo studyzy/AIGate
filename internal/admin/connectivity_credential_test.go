@@ -38,7 +38,7 @@ func TestModelConnectivity_UsesCredentialSecret(t *testing.T) {
 		headerSecret("Authorization", "sk-cred-probe"),
 	}, nil)
 
-	status, body := doRequest(t, srv, http.MethodPost, "/admin/models", adminToken, map[string]any{
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/provider-models", adminToken, map[string]any{
 		"provider":      "mock",
 		"model_id":      "m-cred-probe",
 		"model_name":    "m-cred-probe",
@@ -79,7 +79,7 @@ func TestModelConnectivity_DisabledCredentialFailsWithoutFallback(t *testing.T) 
 	cred := createCredential(t, srv, adminToken, "probe-disabled-cred", []map[string]any{
 		headerSecret("Authorization", "sk-cred-probe"),
 	}, nil)
-	status, body := doRequest(t, srv, http.MethodPost, "/admin/models", adminToken, map[string]any{
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/provider-models", adminToken, map[string]any{
 		"provider":      "mock",
 		"model_id":      "m-disabled-cred",
 		"model_name":    "m-disabled-cred",

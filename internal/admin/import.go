@@ -72,7 +72,7 @@ type importModel struct {
 	ModelType string `json:"model_type"`
 	QuotaDay  *int   `json:"quota_day"`
 	Enabled   *bool  `json:"enabled"`
-	// CompatOptions 模型级兼容选项（与 POST /admin/models 同一校验口径）；省略表示不配置。
+	// CompatOptions 模型级兼容选项（与 POST /admin/provider-models 同一校验口径）；省略表示不配置。
 	CompatOptions *json.RawMessage `json:"compat_options"`
 }
 

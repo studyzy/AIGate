@@ -50,7 +50,7 @@ type connectivityFailure struct {
 	Message   string `json:"message"`
 }
 
-// handleModelConnectivity 实现 `POST /admin/models/{id}/connectivity`：
+// handleModelConnectivity 实现 `POST /admin/provider-models/{id}/connectivity`：
 // 以最小对话请求（要求模型只回一个 hello，max_tokens=8）探测模型配置是否可用。
 //
 // 口径说明：

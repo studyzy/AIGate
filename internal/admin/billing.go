@@ -103,7 +103,7 @@ type priceCreateRequest struct {
 	OffpeakOutputMicros    int64  `json:"offpeak_output_micros"`
 }
 
-// handleListModelPrices 实现 `GET /admin/models/{id}/prices`：列出全部价目快照（新快照在前）。
+// handleListModelPrices 实现 `GET /admin/provider-models/{id}/prices`：列出全部价目快照（新快照在前）。
 func handleListModelPrices(store *model.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := httpx.ParseUintID(r, "id")
@@ -128,7 +128,7 @@ func handleListModelPrices(store *model.Store) http.HandlerFunc {
 	}
 }
 
-// handleCreateModelPrice 实现 `POST /admin/models/{id}/prices`：追加一份价目快照。
+// handleCreateModelPrice 实现 `POST /admin/provider-models/{id}/prices`：追加一份价目快照。
 // 同一模型同一 effective_at 重复追加返回 409。
 func handleCreateModelPrice(store *model.Store, src *billing.StoreSource) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

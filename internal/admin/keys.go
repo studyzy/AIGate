@@ -109,8 +109,10 @@ func handleCreateKey(store *model.Store) http.HandlerFunc {
 			Enabled:          true,
 			ExpiresAt:        expiresAt,
 		}
-		// 绑定校验（恰好一个 primary、模型存在）交由 model 层：参数错误 400，内部错误 500。
-		if err := store.CreateAPIKey(r.Context(), key, dto.ToAPIKeyModels(req.Bindings)); err != nil {
+		// 绑定与密钥行在同一事务：绑定非法（未知/重复/零值）不得留下孤儿密钥。
+		if err := store.CreateAPIKeyWithServiceModels(
+			r.Context(), key, dto.ToServiceModelIDs(req.Bindings),
+		); err != nil {
 			writeMutationError(w, err)
 			return
 		}
@@ -231,7 +233,9 @@ func handleUpdateKey(store *model.Store) http.HandlerFunc {
 		}
 		// 绑定与 MCP 授权各自单事务，最后更新标量字段。
 		if req.Bindings != nil {
-			if err := store.ReplaceBindings(r.Context(), id, dto.ToAPIKeyModels(*req.Bindings)); err != nil {
+			if err := store.ReplaceKeyServiceModels(
+				r.Context(), id, dto.ToServiceModelIDs(*req.Bindings),
+			); err != nil {
 				writeMutationError(w, err)
 				return
 			}

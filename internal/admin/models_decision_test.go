@@ -58,7 +58,7 @@ func startDecisionProbeUpstream(t *testing.T) (*httptest.Server, *decisionProbeU
 func TestCreateModel_DecisionTypeDefaultsInputOnly(t *testing.T) {
 	srv, _, token := newAdminServer(t)
 
-	status, body := doRequest(t, srv, http.MethodPost, "/admin/models", token, map[string]any{
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/provider-models", token, map[string]any{
 		"provider": "typesafe", "model_id": "jev-latest", "model_name": "Jev",
 		"url": "https://api.typesafe.ai/v1", "api_key": "ts-key", "model_type": "systemone",
 	})
@@ -80,7 +80,7 @@ func TestCreateModel_DecisionTypeDefaultsInputOnly(t *testing.T) {
 func TestCreateModel_ChatTypeDefaultsPerToken(t *testing.T) {
 	srv, _, token := newAdminServer(t)
 
-	status, body := doRequest(t, srv, http.MethodPost, "/admin/models", token, map[string]any{
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/provider-models", token, map[string]any{
 		"model_id": "gpt-x", "url": "https://api.example.com/v1", "api_key": "k",
 		"model_type": "openai-completions",
 	})
@@ -99,7 +99,7 @@ func TestCreateModel_ChatTypeDefaultsPerToken(t *testing.T) {
 func TestCreateModel_InvalidBillingMode(t *testing.T) {
 	srv, _, token := newAdminServer(t)
 
-	status, body := doRequest(t, srv, http.MethodPost, "/admin/models", token, map[string]any{
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/provider-models", token, map[string]any{
 		"model_id": "m", "url": "https://api.example.com/v1", "api_key": "k",
 		"model_type": "systemone", "billing_mode": "tokens",
 	})
@@ -114,7 +114,7 @@ func TestCreateModel_InvalidBillingMode(t *testing.T) {
 func TestCreateModel_AliasTypeRejected(t *testing.T) {
 	srv, _, token := newAdminServer(t)
 
-	status, body := doRequest(t, srv, http.MethodPost, "/admin/models", token, map[string]any{
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/provider-models", token, map[string]any{
 		"model_id": "m", "url": "https://api.example.com/v1", "api_key": "k",
 		"model_type": "openai-decisions-alias",
 	})
@@ -143,7 +143,7 @@ func TestUpdateModel_CrossFamilyRejectedWhenBound(t *testing.T) {
 		t.Fatalf("bind key: %v", err)
 	}
 
-	status, body := doRequest(t, srv, http.MethodPut, "/admin/models/"+itoa(m.ID), token,
+	status, body := doRequest(t, srv, http.MethodPut, "/admin/provider-models/"+itoa(m.ID), token,
 		map[string]any{"model_type": "openai-completions"})
 	if status != http.StatusBadRequest {
 		t.Fatalf("status = %d body=%s", status, body)
@@ -182,7 +182,7 @@ func TestConnectivity_DecisionModel(t *testing.T) {
 		t.Fatalf("create model: %v", err)
 	}
 
-	status, body := doRequest(t, srv, http.MethodPost, "/admin/models/"+itoa(m.ID)+"/connectivity", token, nil)
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/provider-models/"+itoa(m.ID)+"/connectivity", token, nil)
 	if status != http.StatusOK {
 		t.Fatalf("status = %d body=%s", status, body)
 	}
