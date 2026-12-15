@@ -20,10 +20,11 @@ import (
 )
 
 type discoverResp struct {
-	OK        bool     `json:"ok"`
-	Models    []string `json:"models"`
-	ErrorKind string   `json:"error_kind"`
-	Message   string   `json:"message"`
+	OK        bool             `json:"ok"`
+	Models    []string         `json:"models"`
+	ModelInfo []map[string]any `json:"model_info"`
+	ErrorKind string           `json:"error_kind"`
+	Message   string           `json:"message"`
 }
 
 // TestDiscoverModels_WithInlineKey 覆盖用请求里的 api_key 向上游拉取模型列表。
@@ -142,5 +143,71 @@ func TestDiscoverModels_BlocksPrivateUpstream(t *testing.T) {
 	got := mustDecode[discoverResp](t, body)
 	if got.OK || got.ErrorKind != "network_unreachable" {
 		t.Fatalf("ok=%v kind=%q, want ok=false kind=network_unreachable", got.OK, got.ErrorKind)
+	}
+}
+
+// TestDiscoverModels_ModelInfo 覆盖 DeepSeek 标准形状解析出的能力参数随响应下发。
+func TestDiscoverModels_ModelInfo(t *testing.T) {
+	allowPrivateUpstreamsForTest(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"object":"list","data":[` +
+			`{"id":"deepseek-flash","name":"DeepSeek-V4.1-Flash","context_window":1048576,` +
+			`"max_output_tokens":393216,"input_modalities":["text","image"],` +
+			`"effort":{"supported_levels":["low","high","max"]}},` +
+			`{"id":"deepseek-v4-pro"}]}`))
+	}))
+	t.Cleanup(upstream.Close)
+
+	srv, _, adminToken := newAdminServer(t)
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/models/discover", adminToken, map[string]any{
+		"model_type": "openai-completions",
+		"url":        upstream.URL + "/v1",
+		"api_key":    "sk-inline",
+	})
+	assertStatus(t, status, http.StatusOK, body)
+	got := mustDecode[discoverResp](t, body)
+	if !got.OK || len(got.Models) != 2 || got.Models[0] != "deepseek-flash" || got.Models[1] != "deepseek-v4-pro" {
+		t.Fatalf("unexpected result: %+v", got)
+	}
+	if len(got.ModelInfo) != 2 {
+		t.Fatalf("model_info len = %d, want 2: %+v", len(got.ModelInfo), got.ModelInfo)
+	}
+	rich := got.ModelInfo[0]
+	if rich["id"] != "deepseek-flash" || rich["name"] != "DeepSeek-V4.1-Flash" ||
+		rich["context_window"] != float64(1048576) || rich["max_output_tokens"] != float64(393216) ||
+		rich["supports_image"] != true {
+		t.Fatalf("model_info[0] = %+v", rich)
+	}
+	levels, ok := rich["effort_levels"].([]any)
+	if !ok || len(levels) != 3 || levels[0] != "low" || levels[1] != "high" || levels[2] != "max" {
+		t.Fatalf("effort_levels = %v", rich["effort_levels"])
+	}
+	if len(got.ModelInfo[1]) != 1 || got.ModelInfo[1]["id"] != "deepseek-v4-pro" {
+		t.Fatalf("model_info[1] = %+v, want only id", got.ModelInfo[1])
+	}
+}
+
+// TestDiscoverModels_ModelInfoOmittedForOldShape 覆盖老形状下 model_info 只带 id。
+func TestDiscoverModels_ModelInfoOmittedForOldShape(t *testing.T) {
+	allowPrivateUpstreamsForTest(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"data":[{"id":"gpt-a"}]}`))
+	}))
+	t.Cleanup(upstream.Close)
+
+	srv, _, adminToken := newAdminServer(t)
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/models/discover", adminToken, map[string]any{
+		"model_type": "openai-completions",
+		"url":        upstream.URL + "/v1",
+		"api_key":    "sk-inline",
+	})
+	assertStatus(t, status, http.StatusOK, body)
+	got := mustDecode[discoverResp](t, body)
+	if !got.OK || len(got.Models) != 1 || got.Models[0] != "gpt-a" {
+		t.Fatalf("unexpected result: %+v", got)
+	}
+	if len(got.ModelInfo) != 1 || len(got.ModelInfo[0]) != 1 || got.ModelInfo[0]["id"] != "gpt-a" {
+		t.Fatalf("model_info = %+v, want only id", got.ModelInfo)
 	}
 }
