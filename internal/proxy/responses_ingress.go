@@ -51,6 +51,8 @@ import (
 	"strings"
 	"time"
 
+	"aigate/internal/event"
+	"aigate/internal/guardrail"
 	"aigate/internal/httpx"
 	"aigate/internal/model"
 	"aigate/internal/provider"
@@ -62,6 +64,9 @@ const (
 
 	// responsesIDPrefix 是网关生成的响应 ID 前缀；随机部分为 32 位十六进制。
 	responsesIDPrefix = "resp_"
+
+	// responsesRoute 是 Responses 入口的护栏路由标识（设计 §5.3）。
+	responsesRoute = "responses"
 )
 
 // Responses 入口专用错误文案（恒英文）。
@@ -159,6 +164,13 @@ func (h *Handler) handleResponses(w http.ResponseWriter, r *http.Request) {
 	// 原样下发会被上游 400。这里按模型声明再收敛一次，只收紧、不放大。
 	capOutputBudgetByModel(reqBody, resolved)
 
+	// 护栏 pre_call（设计 §5.3）：必须在 background 分支**之前**，且排在
+	//    prepareResponsesState 之后（扫描的 input 已含拼好的历史）。mask 只原地改写 reqBody，
+	//    三条转发路径各自从 reqBody 派生 body，入口胶水不再调任何转换器（否则双重转换）。
+	if !h.runResponsesPreCall(w, r, key, resolved, reqBody, isStream) {
+		return
+	}
+
 	// 7. background:true：落 queued 行 → 立即返回 → goroutine 后台执行（design §5.6）。
 	//    必须排在 §5.4.1 第 4/5 步**之后**：模型解析与配额拒绝属于「请求未被受理」，
 	//    先建行会让被拒请求在表里留下永远 queued 的孤儿行。
@@ -171,6 +183,124 @@ func (h *Handler) handleResponses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.forwardResponsesWithFallback(w, r, key, resolved, reqBody, requestedModel, isStream, start, state)
+}
+
+// runResponsesPreCall 在 Responses 原生 body 上执行 pre_call 护栏。
+//
+// 返回 false 表示已写出响应、调用方必须 return。引擎为 nil 时全部跳过（连
+// metadata.guardrails 都不读不剥离），未启用护栏的部署行为完全不变。
+//
+// 与 chat 入口的差别只有两处：Surface 用 NewResponsesRequestSurface；mask 命中后
+// 只调 ApplyDecision 原地改写 reqBody，不重新生成转发字节——直通/转换/messages 三条
+// 路径都在各自函数内部从 reqBody 派生 body，再调一次转换器就是双重转换。
+func (h *Handler) runResponsesPreCall(
+	w http.ResponseWriter,
+	r *http.Request,
+	key *model.APIKey,
+	resolved *model.Resolved,
+	reqBody map[string]any,
+	isStream bool,
+) bool {
+	if h.guardrails == nil {
+		return true
+	}
+	// 1. 读取 metadata 点名的护栏（只点名启用，无关闭键），读后剥离控制键。
+	named := namedGuardrailsFromBody(reqBody)
+	guardrail.StripGuardrailMetadata(reqBody)
+
+	meta := guardrail.Meta{
+		RequestID:  guardrailRequestID(w),
+		Route:      responsesRoute,
+		Event:      guardrail.EventPreCall,
+		InputType:  "request",
+		Stream:     isStream,
+		APIKeyID:   key.ID,
+		UserID:     key.UserID,
+		GroupID:    key.GroupID,
+		Model:      resolved.ModelID,
+		AIModelID:  resolved.AIModelID,
+		Guardrails: named,
+	}
+	surface := guardrail.NewResponsesRequestSurface(reqBody)
+	// 流式结论要到流结束才产生，首字节前只写 X-AIGate-Guardrails（§5.6）。
+	writeOutcome := !isStream
+	dec, err := h.guardrails.Before(r.Context(), surface, meta)
+	if err != nil {
+		status, typ, message := guardrailErrorResponse(err)
+		slog.Warn("guardrail pre_call failed",
+			"error", err, "request_id", meta.RequestID, "route", meta.Route, "status", status)
+		emitGuardrailEngineError(meta, err)
+		if writeOutcome {
+			setGuardrailOutcomeHeader(w.Header(), guardrail.ActionError)
+		}
+		writeGuardrailError(w, status, guardrailErrorDetail{
+			Type: typ, Message: message, Stage: string(guardrail.EventPreCall),
+		})
+		// 被 pre_call 拦截的请求不记主请求用量（§5.7）：未产生上游调用。
+		return false
+	}
+
+	setGuardrailNamesHeader(w.Header(), dec)
+	emitGuardrailDecisionEvents(meta, dec)
+	if writeOutcome && dec != nil {
+		setGuardrailOutcomeHeader(w.Header(), dec.Action)
+	}
+
+	if dec != nil && dec.Action == guardrail.ActionBlock {
+		writeGuardrailError(w, http.StatusBadRequest, guardrailErrorDetail{
+			Type:          guardrailViolationType,
+			Message:       guardrailBlockedMessage(dec),
+			GuardrailName: firstGuardrailName(dec),
+			GuardrailKind: firstGuardrailKind(dec),
+			Stage:         string(guardrail.EventPreCall),
+			Categories:    decisionCategories(dec),
+		})
+		return false
+	}
+
+	// fail_closed 的护栏运行期失败被引擎聚合成 ActionError（不是 error 返回）。
+	// 必须按 §5.6 回 503 guardrail_unavailable，绝不能落到末尾按 allow 放行。
+	if dec != nil && dec.Action == guardrail.ActionError {
+		slog.Warn("guardrail pre_call unavailable, failing closed",
+			"request_id", meta.RequestID, "route", meta.Route,
+			"guardrail", firstGuardrailName(dec))
+		emitGuardrailEvent(event.TypeGuardrailError, guardrailEventFields{
+			requestID:     meta.RequestID,
+			guardrailName: firstGuardrailName(dec),
+			kind:          firstGuardrailKind(dec),
+			stage:         string(guardrail.EventPreCall),
+			model:         meta.Model,
+			errorType:     errorTypeEvaluateFailed,
+		})
+		writeGuardrailError(w, http.StatusServiceUnavailable, guardrailErrorDetail{
+			Type:          guardrailUnavailableType,
+			Message:       msgGuardrailUnavailable,
+			GuardrailName: firstGuardrailName(dec),
+			GuardrailKind: firstGuardrailKind(dec),
+			Stage:         string(guardrail.EventPreCall),
+		})
+		return false
+	}
+
+	if dec != nil && dec.Action == guardrail.ActionMask {
+		if err := guardrail.ApplyDecision(surface, dec); err != nil {
+			slog.Error("guardrail pre_call rewrite rejected",
+				"error", err, "request_id", meta.RequestID)
+			emitGuardrailEvent(event.TypeGuardrailError, guardrailEventFields{
+				requestID: meta.RequestID, stage: string(guardrail.EventPreCall),
+				model: meta.Model, errorType: errorTypeRewriteFailed,
+			})
+			if writeOutcome {
+				setGuardrailOutcomeHeader(w.Header(), guardrail.ActionError)
+			}
+			writeGuardrailError(w, http.StatusInternalServerError, guardrailErrorDetail{
+				Type: "error", Message: msgGuardrailRewriteError, Stage: string(guardrail.EventPreCall),
+			})
+			return false
+		}
+		// 没有 body 重建：mask 已经原地改写 reqBody，转发路径各自从它派生字节。
+	}
+	return true
 }
 
 // forwardResponsesWithFallback 在 Responses 入口按 L1 重试 → L3 fallback 的顺序尝试候选模型。
