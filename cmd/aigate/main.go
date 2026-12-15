@@ -262,9 +262,12 @@ func run() error {
 		}
 	}()
 
+	// 监听失败也要走同一条停机序列：否则 eng.Stop 被跳过，运行记录写入器不排空，
+	// 尾部审计静默丢失。错误在序列跑完后原样返回。
+	var runErr error
 	select {
 	case err := <-errCh:
-		return err
+		runErr = err
 	case <-ctx.Done():
 	}
 
@@ -292,14 +295,20 @@ func run() error {
 		"webhook_dropped", dispatcher.Dropped(),
 		"request_log_dropped", writer.Dropped(),
 	)
-	return nil
+	return runErr
 }
 
 // guardrailRunPruneInterval 是护栏运行记录的清理周期（与 webhook 投递记录清理一致，每小时一次）。
 const guardrailRunPruneInterval = time.Hour
 
+// guardrailRunPruneStopTimeout 是清理循环退出等待的兜底上界：
+// 这个 defer 在 10s 停机预算之外执行，不能让底层驱动忽略 cancel 时无限挂住 run()。
+const guardrailRunPruneStopTimeout = 5 * time.Second
+
 // startGuardrailRunRetention 在 retention > 0 时启动过期运行记录清理循环。
-// 返回停用函数（cancel + 等待 goroutine 退出），由调用方 defer；≤ 0 时不启动任何 goroutine。
+// 返回停用函数（cancel + 有界等待 goroutine 退出），由调用方 defer；≤ 0 时不启动任何 goroutine。
+// 清理 DB 调用必须带可取消的 ctx：cancel 能中止在途 DELETE，循环才会及时退出
+// （既有 prune 循环用 Background 但不等待 goroutine，等待方不能照抄）。
 func startGuardrailRunRetention(store *model.Store, retention time.Duration) func() {
 	if retention <= 0 {
 		return func() {}
@@ -308,7 +317,7 @@ func startGuardrailRunRetention(store *model.Store, retention time.Duration) fun
 	done := make(chan struct{})
 	// 启动即清一次（覆盖停机期间累积的旧记录），不依赖 goroutine 的调度时序；
 	// 形态照 event/dispatcher.go 的 pruneLoop（周期清理 + 失败只 slog.Warn）。
-	pruneGuardrailRuns(store, retention)
+	pruneGuardrailRuns(ctx, store, retention)
 	go func() {
 		defer close(done)
 		ticker := time.NewTicker(guardrailRunPruneInterval)
@@ -316,7 +325,7 @@ func startGuardrailRunRetention(store *model.Store, retention time.Duration) fun
 		for {
 			select {
 			case <-ticker.C:
-				pruneGuardrailRuns(store, retention)
+				pruneGuardrailRuns(ctx, store, retention)
 			case <-ctx.Done():
 				return
 			}
@@ -324,14 +333,18 @@ func startGuardrailRunRetention(store *model.Store, retention time.Duration) fun
 	}()
 	return func() {
 		cancel()
-		<-done
+		select {
+		case <-done:
+		case <-time.After(guardrailRunPruneStopTimeout):
+			slog.Warn("guardrail run retention loop did not stop in time")
+		}
 	}
 }
 
 // pruneGuardrailRuns 删除创建时间早于「现在 − 保留期」的运行记录；失败只记 Warn（不中断循环）。
-func pruneGuardrailRuns(store *model.Store, retention time.Duration) {
+func pruneGuardrailRuns(ctx context.Context, store *model.Store, retention time.Duration) {
 	before := time.Now().UTC().Add(-retention)
-	n, err := store.DeleteGuardrailRunsBefore(context.Background(), before)
+	n, err := store.DeleteGuardrailRunsBefore(ctx, before)
 	if err != nil {
 		slog.Warn("prune guardrail runs failed", "error", err)
 		return
