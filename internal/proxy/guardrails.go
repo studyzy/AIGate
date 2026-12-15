@@ -45,7 +45,7 @@ import (
 const (
 	// guardrailNamesHeader 列出本次 pre_call 执行过的护栏名，逗号分隔、按护栏 ID 升序。
 	guardrailNamesHeader = "X-AIGate-Guardrails"
-	// guardrailOutcomeHeader 是结论确定时写出的最终裁决，取值与内部 Action 逐字一致。
+	// guardrailOutcomeHeader 是结论确定时写出的最终裁决，取值与内部 Action 原样一致。
 	guardrailOutcomeHeader = "X-AIGate-Guardrail-Outcome"
 )
 
@@ -55,6 +55,17 @@ const (
 	guardrailUnavailableType = "guardrail_unavailable"
 	unknownGuardrailType     = "unknown_guardrail"
 )
+
+// init 装配响应侧日志副本的投递点（设计 §5.5 的「一次日志回调里扫描两侧」）。
+//
+// 调用时机约定（与 guardrailSink 的分工）：
+//   - 请求侧：runChatPreCall 在 pre_call 之后投递，含被 pre_call 拒绝的请求；
+//   - 响应侧非流式：logUsageDeferred 在上游响应写出完成后投递，累积文本传 nil；
+//   - 响应侧流式：guardrailSink.commitStream 在流结束后经 responseLogCopyHook 投递，
+//     累积文本传 s.streamTexts()（对齐 complete_streaming_response 优先）。
+//
+// 用钩子装配而不是直接调函数，是为了让两个并行改动的文件互不产生编译期依赖。
+func init() { responseLogCopyHook = deliverGuardrailResponseLogCopy }
 
 // 护栏对外错误文案（恒英文）。
 const (
@@ -93,8 +104,6 @@ type guardrailErrorBody = httpx.ErrorBody
 // 它保留调用方传入的 Type（不强制成 "error"）。
 func writeGuardrailError(w http.ResponseWriter, status int, d guardrailErrorDetail) {
 	httpx.WriteGuardrailError(w, status, d)
-	// post_call 的错误写回也经过这里（guardrailSink 不在本文件），补发对应事件。
-	emitGuardrailResponseEvents(w, d)
 }
 
 // guardrailErrorResponse 把引擎返回的错误折成 §5.6 的状态码与错误体文案。
@@ -203,7 +212,7 @@ func setGuardrailNamesHeader(h http.Header, dec *guardrail.Decision) {
 	h.Set(guardrailNamesHeader, strings.Join(names, ","))
 }
 
-// setGuardrailOutcomeHeader 写 X-AIGate-Guardrail-Outcome；取值与内部 Action 逐字一致（§5.6）。
+// setGuardrailOutcomeHeader 写 X-AIGate-Guardrail-Outcome；取值与内部 Action 原样一致（§5.6）。
 func setGuardrailOutcomeHeader(h http.Header, action guardrail.Action) {
 	h.Set(guardrailOutcomeHeader, string(action))
 }
@@ -301,38 +310,9 @@ func emitGuardrailEngineError(meta guardrail.Meta, err error) {
 	})
 }
 
-// emitGuardrailResponseEvents 补发响应侧错误写回的事件：guardrailSink 的 block/fail
-// 都经 writeGuardrailError 写错误体，那里拿不到 Meta，只能从响应头与错误体取字段。
-// pre_call 已在裁决处发过（Stage=pre_call），此处跳过以免重复。
-func emitGuardrailResponseEvents(w http.ResponseWriter, d guardrailErrorDetail) {
-	if d.Stage == string(guardrail.EventPreCall) {
-		return
-	}
-	var typ, errorType string
-	switch d.Type {
-	case guardrailViolationType:
-		typ = event.TypeGuardrailBlocked
-	case guardrailUnavailableType:
-		typ, errorType = event.TypeGuardrailError, errorTypeUnavailable
-	case "error":
-		typ, errorType = event.TypeGuardrailError, errorTypeInternal
-	default:
-		// unknown_guardrail 是调用方点名错误，不是护栏失败。
-		return
-	}
-	stage := d.Stage
-	if stage == "" {
-		stage = string(guardrail.EventPostCall)
-	}
-	emitGuardrailEvent(typ, guardrailEventFields{
-		requestID:     w.Header().Get(requestlog.RequestIDHeader),
-		guardrailName: d.GuardrailName,
-		kind:          d.GuardrailKind,
-		stage:         stage,
-		categories:    d.Categories,
-		errorType:     errorType,
-	})
-}
+// 响应侧事件不再从错误体/响应头反推：guardrailSink.Commit 拿到 After/Observe 的
+// Decision 后统一调 emitGuardrailDecisionEvents，引擎错误调 emitGuardrailEngineError，
+// 载荷里的 kind / model / request_id 天然齐全，也不会与错误写回双发。
 
 // newGuardrailRequestID 生成 32 位十六进制请求 ID（请求日志未启用时由护栏生成，§5.6）。
 func newGuardrailRequestID() string {
@@ -419,6 +399,59 @@ func namedGuardrailsFromBody(body map[string]any) []string {
 	}
 }
 
+// chatRequestLogSnapshot 从日志事件的请求数据里抽出值类型副本（§5.5 的 copy.deepcopy）。
+// 只读 map 里的字符串，绝不把 reqBody、pre_call 的 Surface 或其中的 map/[]any
+// 交给异步任务；多模态 content 数组等非字符串形态按不可扫描文本跳过。
+func chatRequestLogSnapshot(body map[string]any) guardrail.RequestSnapshot {
+	var snap guardrail.RequestSnapshot
+	rows, _ := body["messages"].([]any)
+	for _, row := range rows {
+		m, ok := row.(map[string]any)
+		if !ok {
+			continue
+		}
+		role, _ := m["role"].(string)
+		text, _ := m["content"].(string)
+		snap.Messages = append(snap.Messages, guardrail.Message{Role: role, Content: text})
+		if text != "" {
+			snap.Texts = append(snap.Texts, text)
+		}
+	}
+	tools, _ := body["tools"].([]any)
+	for _, row := range tools {
+		m, ok := row.(map[string]any)
+		if !ok {
+			continue
+		}
+		fn, _ := m["function"].(map[string]any)
+		name, _ := fn["name"].(string)
+		desc, _ := fn["description"].(string)
+		switch {
+		case name != "" && desc != "":
+			snap.Tools = append(snap.Tools, name+": "+desc)
+		case name != "":
+			snap.Tools = append(snap.Tools, name)
+		case desc != "":
+			snap.Tools = append(snap.Tools, desc)
+		}
+	}
+	return snap
+}
+
+// submitGuardrailRequestLogCopy 投递请求侧日志副本：Meta 只在此处改写为 logging_only，
+// 数据面原有的 pre_call Meta 不受影响。
+func submitGuardrailRequestLogCopy(eng *guardrail.Engine, meta guardrail.Meta, reqBody map[string]any) {
+	if eng == nil {
+		return
+	}
+	m := meta
+	m.Event = guardrail.EventLoggingOnly
+	m.InputType = "request"
+	if d := eng.LoggingDispatcher(); d != nil {
+		d.SubmitRequest(chatRequestLogSnapshot(reqBody), m)
+	}
+}
+
 // chatPreCallResult 是 chat 入口 pre_call 的结论。
 type chatPreCallResult struct {
 	// body 是最终要转发的请求体字节（可能被 mask 或 metadata 剥离改写）。
@@ -465,9 +498,12 @@ func (h *Handler) runChatPreCall(
 
 	meta := guardrailMetaForChat(w, key, resolved, isStreaming, named)
 	surface := guardrail.NewChatRequestSurface(reqBody)
-	// 结论确定时（非流式，或流式 buffer 模式）才写 Outcome：当前流式一律 observe
-	// （Task 20 接 stream_mode 时把判据换成「入口是否 buffer」，不是 Observe 的 Decision）。
-	writeOutcome := !isStreaming
+	// logging_only 的请求副本在 pre_call 之后投递（§5.5）：defer 覆盖 block/error 等
+	// 全部提前返回，被拒绝的请求也只跑请求侧；副本只含字符串，不持有 Surface 引用。
+	defer submitGuardrailRequestLogCopy(h.guardrails, meta, reqBody)
+	// 结论确定时（非流式，或流式 buffer 模式）才写 Outcome；判据是入口是否 buffer，
+	// 不是 Observe 返回的 Decision。流式 observe 下结论只在流结束后产生，不写。
+	writeOutcome := !isStreaming || h.guardrails.StreamModeFor(meta) == guardrail.StreamModeBuffer
 	dec, err := h.guardrails.Before(ctx, surface, meta)
 	if err != nil {
 		status, typ, message := guardrailErrorResponse(err)
@@ -584,11 +620,55 @@ func newChatResponseSurface(body []byte) (guardrail.Surface, error) {
 	return guardrail.NewChatResponseSurface(parsed), nil
 }
 
+// chatResponseLogTexts 从日志事件的非流式响应 body 里抽出文本副本（result）。
+// 流式响应只读这里会拿到空文本，因此取数顺序由 deliverGuardrailResponseLogCopy 裁决。
+func chatResponseLogTexts(body []byte) []string {
+	var parsed map[string]any
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil
+	}
+	choices, _ := parsed["choices"].([]any)
+	var texts []string
+	for _, row := range choices {
+		choice, _ := row.(map[string]any)
+		msg, _ := choice["message"].(map[string]any)
+		if text, ok := msg["content"].(string); ok && text != "" {
+			texts = append(texts, text)
+		}
+	}
+	return texts
+}
+
+// deliverGuardrailResponseLogCopy 在响应侧结束后投递 logging_only 响应副本。
+//
+// 响应文本的固定取数顺序：优先 complete_streaming_response /
+// async_complete_streaming_response（流结束后的累积文本），其次 result（非流式
+// 响应 body）；流式只读 result 会拿到空文本。两侧各写一行 stage=logging_only 的
+// 运行记录，detail.input_type 分别为 request / response。
+func deliverGuardrailResponseLogCopy(s *guardrailSink, completeStreaming []string) {
+	if s == nil || s.eng == nil {
+		return
+	}
+	texts := guardrail.ResponseTextsFromLogEvent(completeStreaming, chatResponseLogTexts(s.buf.Bytes()))
+	if len(texts) == 0 {
+		return // 没有响应文本：pre_call 拒绝的请求只跑请求侧（§5.5）。
+	}
+	meta := s.meta
+	meta.Event = guardrail.EventLoggingOnly
+	meta.InputType = "response"
+	if d := s.eng.LoggingDispatcher(); d != nil {
+		d.SubmitResponse(guardrail.ResponseSnapshot{
+			Texts:    texts,
+			Messages: []guardrail.Message{{Role: "assistant", Content: strings.Join(texts, "\n")}},
+		}, meta)
+	}
+}
+
 // logUsageDeferred 把一次用量记账推迟到 sink.Commit 之后提交，使最终状态码
 // （post_call block 时为 400）进入用量行。
 //
 // 只有装配了护栏引擎、且当前 writer 是 guardrailSink 时才推迟；其余情形立即提交，
-// 与未接入护栏时逐字一致。
+// 与未接入护栏时原样一致。
 func (h *Handler) logUsageDeferred(
 	w http.ResponseWriter,
 	key *model.APIKey,
@@ -597,6 +677,11 @@ func (h *Handler) logUsageDeferred(
 	statusCode int,
 	start time.Time,
 ) {
+	// 非流式：上游响应 body 已写进 sink 缓冲，此处投递响应侧日志副本（§5.5）。
+	// 流式由 commitStream 经 responseLogCopyHook 在流结束后投递，不在这里。
+	if s, ok := w.(*guardrailSink); ok {
+		deliverGuardrailResponseLogCopy(s, nil)
+	}
 	if sink, ok := w.(*guardrailSink); ok && sink.eng != nil {
 		// 复制入参，避免闭包捕获调用方后续可能改写的变量。
 		keyCopy, resolvedCopy, usageCopy := key, resolved, usage
