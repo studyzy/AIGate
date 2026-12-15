@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `max_input_tokens` is a derived input ceiling (`context_window - max_output_tokens`), never a
   pass-through of an upstream value; non-positive results are omitted. Capability-derived aliases
   are omitted when unconfigured, identity/constant aliases are always present. No schema change.
-  See `docs/API.md` §3 / §4.
+  See `docs/API.md` §2 (`GET /v1/models`) and §3.1 (`POST /admin/models/discover`).
 - **MCP gateway (M1).** An opt-in `-mcp-enabled` / `AIGATE_MCP_ENABLED` switch (default `false`)
   registers `/mcp`, `/mcp/{name}`, `/mcp/sse` and `/mcp/enabled`, aggregating registered upstream
   MCP servers behind `sk-` key authentication with per-key server/tool grants, server-prefixed
