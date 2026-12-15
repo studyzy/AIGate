@@ -98,11 +98,15 @@ func (l *wordLists) forPlaceholder(placeholder string) ([]wordRule, bool) {
 }
 
 // competitorChatRequest 是两次创建期 LLM 调用的 OpenAI 兼容请求体。
-// temperature=0.3 与 drop_params=True 两次都带；模型名由 provider 注入。
+// 两次都带 temperature=0.3；模型名由 provider 注入。
+//
+// drop_params=True 是客户端侧 kwarg（让调用方自行
+// 丢弃上游不支持的参数），永远不发给出站上游；AIGate 没有这套 kwarg 机制，
+// 参数收敛由 guardrail.ResolveChatModel 选定 chat 模型承担，因此这里不发
+// drop_params，也不把它编进出站 JSON：严格 OpenAI 兼容上游会对未知字段返回 400。
 type competitorChatRequest struct {
 	Messages    []competitorMessage `json:"messages"`
 	Temperature float64             `json:"temperature"`
-	DropParams  bool                `json:"drop_params"`
 }
 
 type competitorMessage struct {
@@ -146,7 +150,6 @@ func chatCall(ctx context.Context, resolved *model.Resolved, prompt string) (str
 	body, err := json.Marshal(competitorChatRequest{
 		Messages:    []competitorMessage{{Role: "user", Content: prompt}},
 		Temperature: competitorLLMTemperature,
-		DropParams:  true,
 	})
 	if err != nil {
 		return "", fmt.Errorf("encode enrichment request: %w", err)

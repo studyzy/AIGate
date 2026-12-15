@@ -815,7 +815,14 @@ type templateInstantiateRequest struct {
 // handleGuardrailTemplates 列出 16 个内嵌模板的展示信息与可用性。
 func handleGuardrailTemplates() http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": template.List()})
+		items := template.List()
+		if items == nil {
+			// 内嵌数据不可解析时不能用 200 {"items":null} 假装「没有模板」。
+			slog.Error("guardrail policy templates are unavailable")
+			httpx.WriteError(w, http.StatusServiceUnavailable, "policy templates are unavailable")
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
 	}
 }
 

@@ -55,10 +55,11 @@ func newTemplateStore(t *testing.T) *model.Store {
 
 // enrichmentUpstream 记录两次调用的请求体，按 call 返回 message.content。
 type enrichmentUpstream struct {
-	mu     sync.Mutex
-	bodies []map[string]any
-	reply  func(call int) (int, string)
-	server *httptest.Server
+	mu            sync.Mutex
+	bodies        []map[string]any
+	reply         func(call int) (int, string)
+	rejectUnknown bool
+	server        *httptest.Server
 }
 
 func (u *enrichmentUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -66,9 +67,22 @@ func (u *enrichmentUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	u.mu.Lock()
 	u.bodies = append(u.bodies, body)
-	call, reply := len(u.bodies), u.reply
+	call, reply, rejectUnknown := len(u.bodies), u.reply, u.rejectUnknown
 	u.mu.Unlock()
 
+	// 严格上游：只接受 OpenAI 兼容的标准字段，未知参数一律 400。
+	if rejectUnknown {
+		for key := range body {
+			switch key {
+			case "model", "messages", "temperature":
+			default:
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"message":"unsupported parameter ` + key + `"}}`))
+				return
+			}
+		}
+	}
 	status, content := http.StatusOK, ""
 	if reply != nil {
 		status, content = reply(call)
@@ -89,6 +103,12 @@ func (u *enrichmentUpstream) setReply(reply func(int) (int, string)) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.reply = reply
+}
+
+func (u *enrichmentUpstream) setStrict(strict bool) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.rejectUnknown = strict
 }
 
 func (u *enrichmentUpstream) callBodies() []map[string]any {
@@ -632,8 +652,12 @@ func TestEnrichmentTwoCalls(t *testing.T) {
 		t.Fatalf("upstream calls = %d, want 2", len(bodies))
 	}
 	for i, body := range bodies {
-		if fmt.Sprint(body["temperature"]) != "0.3" || body["drop_params"] != true {
-			t.Errorf("call %d: temperature=%v drop_params=%v", i+1, body["temperature"], body["drop_params"])
+		if fmt.Sprint(body["temperature"]) != "0.3" {
+			t.Errorf("call %d: temperature=%v, want 0.3", i+1, body["temperature"])
+		}
+		// drop_params 是客户端侧 kwarg，不是上游请求体字段。
+		if _, exists := body["drop_params"]; exists {
+			t.Errorf("call %d: drop_params must not be sent upstream", i+1)
 		}
 	}
 	first := promptOf(t, bodies[0])
@@ -966,6 +990,38 @@ func TestAllTemplatesInstantiate(t *testing.T) {
 			all, err := store.ListAllGuardrailBindings(context.Background())
 			if err != nil || len(all) != 0 {
 				t.Errorf("all bindings=%d err=%v", len(all), err)
+			}
+		})
+	}
+}
+
+// TestEnrichmentStrictUpstream 用「未知参数即 400」的严格上游跑两个参数模板，
+// 钉死 drop_params 不出现在出站请求体（客户端侧 kwarg 语义）。
+func TestEnrichmentStrictUpstream(t *testing.T) {
+	for _, id := range []string{"aviation-operations-security", "competitor-mention-detection"} {
+		t.Run(id, func(t *testing.T) {
+			store, modelID, upstream := newEnrichmentFixture(t)
+			upstream.setStrict(true)
+			result, err := Instantiate(context.Background(), store, id,
+				map[string]string{"brand_name": testBrand}, modelID, "")
+			if err != nil {
+				t.Fatalf("strict upstream rejected the enrichment request: %v", err)
+			}
+			if len(result.Created) == 0 {
+				t.Fatalf("result = %+v", result)
+			}
+			bodies := upstream.callBodies()
+			if len(bodies) != 2 {
+				t.Fatalf("upstream calls = %d, want 2", len(bodies))
+			}
+			for i, body := range bodies {
+				for key := range body {
+					switch key {
+					case "model", "messages", "temperature":
+					default:
+						t.Errorf("call %d: unsupported upstream parameter %q", i+1, key)
+					}
+				}
 			}
 		})
 	}
