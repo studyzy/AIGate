@@ -1978,6 +1978,206 @@ JSON 对象。凭据类头一律不入库。
 错误码：`400`（id 为空）、`401`（凭据缺失或无效）、`403`（非管理员）、
 `404`（`request log not found`）、`500`（存储错误）。
 
+### 3.13 护栏 Guardrails
+
+护栏在 `pre_call`、`post_call` 与 `logging_only` 三个阶段扫描请求与响应文本。配置落在三张
+MySQL 表（`guardrails`、`guardrail_bindings`、`guardrail_runs`）；部署与运维说明见
+[docs/guardrail.zh-CN.md](guardrail.zh-CN.md)。以下路由统一经 `auth.RequireAdmin`，写操作
+「先落库、再由当前实例同步 Reload 引擎快照」，其余实例在 30 秒快照 TTL 内收敛。
+
+四个已注册类型：`keyword`（本地关键词/正则）、`llm_judge`（LLM 裁判）、
+`decision_model`（决策模型）、`http`（通用远程 HTTP 护栏）。
+
+**护栏对象**（列表、详情、创建与更新的响应）：
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `id` | integer | 服务端分配。 |
+| `name` | string | 唯一，1–128 字符。 |
+| `kind` | string | 已注册的类型之一。 |
+| `enabled` | bool | 只有管理员能停用护栏。 |
+| `event_hooks` | array | `pre_call` / `post_call` / `logging_only` 的非空子集。 |
+| `action` | string | 默认处置（省略为 `block`）；`action_effective=false` 表示该类型只用其作展示。 |
+| `action_effective` | bool | 仅 `llm_judge` 的顶层 action 才是动作来源。 |
+| `failure_mode` | string | `fail_open` / `fail_closed`，由管理面显式落值；`keyword` 恒 `fail_closed`，`llm_judge` 恒 `fail_open`。 |
+| `stream_mode` | string | `off` / `observe` / `buffer`（存储态）。 |
+| `timeout_ms` | integer | 100–60000，默认 5000。 |
+| `config` | object | 类型专属 JSON，经 `DisallowUnknownFields` 校验；读接口对密钥类值脱敏。 |
+| `bindings` | array | 绑定对象；未绑定时为 `[]`。 |
+| `runtime` | object | **本实例**运行态：`invalid`、`last_error`（可选）、`effective_stream_mode`、`downgrade_reason`（可选）。不是数据库字段。 |
+| `created_at` / `updated_at` | string | RFC 3339 时间戳。 |
+
+**绑定对象**：`id`、`guardrail_id`、`scope`（`site` / `model` / `key`）、`target_id`
+（`site` 时为 `0`）、`enabled`、`created_at`。删除模型或密钥时同步清理其绑定。
+
+**运行记录对象**（`guardrail_runs`）：`id`、`request_id`、`api_key_id`、`user_id`、
+`group_id`、`model`、`guardrail_id`、`guardrail_name`、`kind`、`stage`、`action`、
+`latency_ms`、`score`（可空）、`detail`（结构化 JSON，**绝不含原文**）、`created_at`。
+
+#### GET /admin/guardrails
+
+```json
+{"items": [ /* 带 bindings 与 runtime 的护栏对象 */ ]}
+```
+
+`items` 恒为 `[]`（不是 `null`）。`runtime` 是进程内状态，多实例部署下此处看到的降级
+不是全集群事实。
+
+#### POST /admin/guardrails
+
+| 字段 | 类型 | 必填 | 默认 | 说明 |
+|------|------|------|------|------|
+| `name` | string | **是** | — | 唯一，1–128 字符。 |
+| `kind` | string | **是** | — | 必须是已注册类型。 |
+| `enabled` | bool | 否 | `true` | |
+| `event_hooks` | array | **是** | — | 非空，只含三个阶段，重复项被拒。 |
+| `action` | string | 否 | `block` | `llm_judge` / `decision_model` 只接受 `block` / `log`；`keyword` / `decision_model` 拒绝 `mask`；`http` **写了即拒绝**。 |
+| `failure_mode` | string | 否 | 按类型默认值 | `keyword` 只接受 `fail_closed`；`decision_model` / `http` 接受 `fail_open` / `fail_closed`；`llm_judge` **写了即拒绝**（恒 fail-open）。 |
+| `stream_mode` | string | 否 | `observe` | `off` / `observe` / `buffer`。 |
+| `timeout_ms` | integer | 否 | `5000` | 100–60000；类型自带的 `config.timeout` 优先。 |
+| `config` | object | **是** | — | 由对应 Kind 校验，未知键被拒。`http` 额外拒绝指向 `/v1/*` 的 `url` 与不存在的 `credential_id`。 |
+| `bindings` | array | 否 | — | 整体替换绑定；每项 `{scope, target_id, enabled}`。 |
+
+```bash
+curl -X POST http://127.0.0.1:8080/admin/guardrails \
+  -H "Authorization: Bearer <ADMIN_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "prompt-injection-filter", "kind": "keyword",
+       "event_hooks": ["pre_call"], "failure_mode": "fail_closed",
+       "config": {"words": [{"value": "ignore previous instructions", "action": "block"}]},
+       "bindings": [{"scope": "site", "target_id": 0, "enabled": true}]}'
+```
+
+响应 `201 Created` —— 护栏对象。状态码：`400`（JSON 非法、未知字段、校验失败、重名、
+绑定非法）、`401`、`403`、`500`（存储错误或 `guardrail_reload_failed`）。
+
+#### GET /admin/guardrails/{id}
+
+响应 `200 OK` —— 单个护栏对象，含完整（脱敏后）配置与绑定。
+`400`（路径 id 非法）、`401`、`403`、`404`（`guardrail not found`）、`500`。
+
+#### PUT /admin/guardrails/{id}
+
+局部更新；创建请求体的任一字段都可出现。指针字段区分「未传」与「显式零值」，因此
+`enabled: false`、`config: {}`、`bindings: []` 都会生效。出现 `bindings` 时整体替换；
+若护栏行已落库、绑定替换失败，则先 Reload 再返回 `400`/`500`，文案为
+`guardrail saved, but bindings were not replaced: …`。响应 `200 OK` —— 更新后的护栏对象。
+
+#### DELETE /admin/guardrails/{id}
+
+删除护栏及其绑定，返回 `200 OK` `{"ok": true}`；错误码同上。
+
+#### GET /admin/guardrails/kinds
+
+```json
+{"items": [{"name": "keyword", "actions": ["allow", "flag", "mask", "block"],
+            "supports_mask": true,
+            "events": ["pre_call", "post_call", "logging_only"],
+            "failure_modes": ["fail_closed"], "default_failure_mode": "fail_closed",
+            "buffer_ok": false}]}
+```
+
+每个已注册类型一项（有序）：支持的 `actions`、`supports_mask`、支持的 `events`、
+允许的 `failure_modes`、`default_failure_mode`，以及能否用于 `stream_mode=buffer`
+（`buffer_ok`）。
+
+#### GET /admin/guardrails/presets
+
+```json
+{"items": [{"name": "us_ssn", "category": "PII", "description": "…",
+            "embedded": true, "contextual": false, "default_action": "block"}]}
+```
+
+内嵌预置模式库；`embedded` 表示网关内嵌实现，`contextual` 表示带邻近关键词约束，
+`default_action` 是预置自带的默认动作（9 条自带）。
+
+#### GET /admin/guardrails/templates
+
+```json
+{"items": [ /* 模板摘要：id、title、description、complexity、tags、定义条数、参数、是否可用 */ ]}
+```
+
+列出 16 个内嵌策略模板。
+
+#### POST /admin/guardrails/templates/{id}/instantiate
+
+单事务实例化一个模板。请求体字段均可省略：`parameters`（字符串 map）、`model_id`
+（`llm_enrichment` 使用的 chat 模型）、`name_prefix`。
+
+```json
+{"created": [ /* 新建护栏的名字列表 */ ],
+ "skipped": [{"name": "…", "reason": "name already exists"}],
+ "note": "created guardrails are disabled and unbound; review and enable them individually; …"}
+```
+
+产出的护栏**恒 `enabled=false` 且不绑定**。`llm_enrichment` 模板会发起两次真实上游调用，
+失败即整次实例化回滚。状态码：`400`（请求体/参数非法）、`401`、`403`、
+`404`（未知模板）、`500`、`502`（`llm_enrichment` 失败）、`503`（依赖不可用）。
+
+#### GET /admin/guardrails/{id}/bindings
+
+```json
+{"bindings": [ /* 绑定对象 */ ]}
+```
+
+`400`、`401`、`403`、`404`（`guardrail not found`）、`500`。
+
+#### PUT /admin/guardrails/{id}/bindings
+
+整体替换；`bindings` 必填，传 `[]` 即清空。`scope` ∈ `site|model|key`；
+`scope=site` 要求 `target_id=0`，`model`/`key` 的目标必须存在，同一护栏内
+`(scope,target_id)` 不可重复。响应 `200 OK` —— `{"bindings": [...]}`（落库后的行）。
+
+#### POST /admin/guardrails/{id}/test
+
+```json
+{"texts": ["用户提示词"], "metadata": {"model": "gpt-4o", "stage": "pre_call"}}
+```
+
+`texts` 必填且非空；`metadata` 可带 `model`、`stage`（默认 `pre_call`）、`route`、
+`input_type`、`request_id`、`stream`。测试使用护栏**当前**配置，即使 `enabled=false`
+也可测试，且不受 `event_hooks` 限制；**不写 `guardrail_runs`、不发 webhook**，但
+`llm_judge`、`decision_model`、`http` 三类**会真实调用并消耗上游**。
+
+```json
+{"action": "block",
+ "results": [{"guardrail_name": "pii", "kind": "keyword", "action": "block",
+              "event": "pre_call", "reason": "…", "categories": ["secret"],
+              "score": null, "latency_ms": 2}],
+ "note": "test is not restricted by event_hooks; …"}
+```
+
+状态码：`400`（请求体非法、未知护栏或非法配置）、`401`、`403`、`500`、
+`429`（按管理员维度的限流：每分钟 20 次）、`503`（护栏不可用 / 未装配引擎）。
+
+#### GET /admin/guardrail-runs
+
+运行记录分页查询，按时间倒序。可选参数：`request_id`、`guardrail_id`、`action`、
+`start` / `end`（`YYYY-MM-DD` 或 RFC3339，归一为半开 UTC 区间 `[start, end)`）、
+`page`（默认 `1`）、`page_size`（默认 `50`，上限 `500`）。
+
+```json
+{"runs": [ /* 运行记录；detail 为结构化 JSON，绝不含原文 */ ],
+ "total": 42, "page": 1, "page_size": 50}
+```
+
+状态码：`400`（过滤参数非法）、`401`、`403`、`500`。
+
+#### GET /admin/guardrail-runs/{id}
+
+响应 `200 OK` —— 单条运行记录（含 `detail`）。`400`、`401`、`403`、
+`404`（`guardrail run not found`）、`500`。
+
+**数据面契约。** 护栏新增三个增量响应头：`X-AIGate-Request-Id`（32 位十六进制，与
+`guardrail_runs.request_id` 及请求日志一致）、`X-AIGate-Guardrails`（本次 `pre_call`
+执行过的护栏名，逗号分隔、按 ID 序）、`X-AIGate-Guardrail-Outcome`（结论确定时为
+`allow` / `flag` / `mask` / `block` / `error`）。错误仍用 `{"error": {...}}` 信封，
+`type` 可为 `guardrail_violation`（命中 block，`400`）、`guardrail_unavailable`
+（`fail_closed` 下护栏失败，`503`）、`unknown_guardrail`（`400`）；管理面快照 Reload
+失败用 `guardrail_reload_failed`（`500`）。错误详情可补 `guardrail_name`、
+`guardrail_kind`、`stage`、`categories`。请求体 `metadata.guardrails` 只能**点名启用**
+护栏，不提供任何关闭键，且转发前会被剥离。
+
 ## 4. 用户面
 
 前缀 `/api/user/*`。任意启用用户 token（`user` 或 `admin`）均可访问。`user` 角色 token
@@ -2185,6 +2385,7 @@ curl -X POST http://127.0.0.1:8080/api/user/keys \
 | 409 | 管理面 | 凭据仍被模型引用，无法删除；同一 `effective_at` 的价目或汇率已存在。 |
 | 429 / 403 | 数据面 | 配额超限；确切状态码由 `-quota-exceeded-status` 决定（默认 `429`），并带 `Retry-After` 头。响应体带 `unit`（`token` / `cost`），金额规则另带 `currency`（§3.10）。 |
 | 500 | 全部层面 | 内部错误。 |
+| 503 | 数据面 / 护栏测试接口 | `fail_closed` 护栏失败（`guardrail_unavailable`），或护栏引擎不可用。 |
 | 502 | 数据面 | 上游连接失败，或上游响应无法转换。 |
 
 ### 鉴权失败语义：401 vs 403
@@ -2246,6 +2447,9 @@ curl -X POST http://127.0.0.1:8080/api/user/keys \
 | `quota.exceeded` | 请求因配额校验被拒绝。 | `api_key_id`、`user_id`、`group_id`、`model`、`kind`（`global` / `model` / `user` / `key`）、`limit`、`used` |
 | `key.disabled` | 管理员禁用或删除密钥。 | `key_id`、`name`、`user_id`、`reason`（`disabled` / `deleted`） |
 | `key.expired` | 密钥在 `expires_at` 之后被使用（首次拒绝时发出，同一有效期内只发一次）。 | `key_id`、`name`、`user_id` |
+| `guardrail.blocked` | `pre_call` 或 `post_call` 护栏拒绝内容。 | `request_id`、`guardrail`、`kind`、`stage`、`model`、`categories` |
+| `guardrail.flagged` | 护栏命中但只记录（`log` / `flag`）。 | `request_id`、`guardrail`、`kind`、`stage`、`model`、`categories` |
+| `guardrail.error` | 护栏自身失败（含 `fail_closed` 不可用）。 | `request_id`、`guardrail`、`kind`、`stage`、`model`、`categories`、`error_type` |
 
 只有 `enabled=true` 且 `event_types` 为空或包含该类型的订阅才会收到。
 
