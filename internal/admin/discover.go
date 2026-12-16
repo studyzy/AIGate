@@ -63,11 +63,7 @@ func handleDiscoverModels(store *model.Store) http.HandlerFunc {
 		}
 
 		apiKey := strings.TrimSpace(req.APIKey)
-		if apiKey == "" {
-			if req.CredentialID == 0 {
-				httpx.WriteError(w, http.StatusBadRequest, "api_key or credential_id is required")
-				return
-			}
+		if apiKey == "" && req.CredentialID > 0 {
 			cred, err := store.GetCredentialByID(r.Context(), req.CredentialID)
 			if err != nil {
 				writeLookupError(w, err, "credential")
