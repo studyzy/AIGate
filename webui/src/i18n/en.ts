@@ -32,6 +32,8 @@ export const en = {
   "provider.selectCredentialRequired": "Select at least one credential (or No credential)",
   "provider.variantCount": "{count} variant(s)",
   "provider.addVariant": "Add credential variant",
+  "provider.enableAll": "Enable all",
+  "provider.disableAll": "Disable all",
   "provider.name": "Provider",
   "provider.models": "Models",
   "provider.credentials": "Credential",

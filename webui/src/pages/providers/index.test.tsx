@@ -60,7 +60,7 @@ const baseModels: ProviderModel[] = [
   row({ id: 12, model_id: "gpt-mini", model_name: "GPT Mini", credential_id: 1 }),
 ];
 
-type InstallApiOptions = { failCreateGroup?: string };
+type InstallApiOptions = { failCreateGroup?: string; failModelPut?: Record<number, string> };
 
 function installApi(
   models: ProviderModel[] = baseModels,
@@ -89,6 +89,8 @@ function installApi(
     if (modelMatch) {
       const id = Number(modelMatch[1]);
       if (method === "PUT" && body) {
+        const failure = options.failModelPut?.[id];
+        if (failure) return Promise.reject(new Error(failure));
         const patch = body as Partial<ProviderModel>;
         currentModels = currentModels.map((m) => (m.id === id ? { ...m, ...patch } : m));
         return Promise.resolve({});
@@ -194,6 +196,76 @@ describe("ProvidersPage", () => {
     });
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "Edit model" })).toBeNull();
+    });
+  });
+
+  it("toggles enabled state for all variants in a model group from the model row", async () => {
+    renderPage();
+    await expandProvider();
+    const modelRow = await screen.findByTestId("model-row-gpt-4o");
+    expect(within(modelRow).getByTestId("model-enabled-summary").textContent).toBe("2/2");
+
+    fireEvent.click(within(modelRow).getByRole("button", { name: "Disable all" }));
+    await waitFor(() => {
+      expect(apiCalls("/admin/provider-models/10", "PUT")).toEqual([{ enabled: false }]);
+      expect(apiCalls("/admin/provider-models/11", "PUT")).toEqual([{ enabled: false }]);
+    });
+    expect(apiCalls("/admin/provider-models/12", "PUT")).toHaveLength(0);
+    await waitFor(() => {
+      expect(within(screen.getByTestId("model-row-gpt-4o")).getByTestId("model-enabled-summary").textContent).toBe("0/2");
+    });
+    expect(within(screen.getByTestId("model-row-gpt-4o")).getByRole("button", { name: "Enable all" })).toBeTruthy();
+
+    fireEvent.click(within(screen.getByTestId("model-row-gpt-4o")).getByRole("button", { name: "Enable all" }));
+    await waitFor(() => {
+      expect(apiCalls("/admin/provider-models/10", "PUT")).toEqual([{ enabled: false }, { enabled: true }]);
+      expect(apiCalls("/admin/provider-models/11", "PUT")).toEqual([{ enabled: false }, { enabled: true }]);
+    });
+    await waitFor(() => {
+      expect(within(screen.getByTestId("model-row-gpt-4o")).getByTestId("model-enabled-summary").textContent).toBe("2/2");
+    });
+  });
+
+  it("reports partial failures when batch toggling a model group", async () => {
+    installApi(baseModels, [], { failModelPut: { 11: "row locked" } });
+    renderPage();
+    await expandProvider();
+    const modelRow = await screen.findByTestId("model-row-gpt-4o");
+    fireEvent.click(within(modelRow).getByRole("button", { name: "Disable all" }));
+    const message = "1 of 2 operations failed: row locked";
+    await waitFor(() => {
+      expect(screen.getAllByText(message).length).toBeGreaterThan(0);
+    });
+    await waitFor(() => {
+      expect(within(screen.getByTestId("model-row-gpt-4o")).getByTestId("model-enabled-summary").textContent).toBe("1/2");
+    });
+    expect(apiCalls("/admin/provider-models/10", "PUT")).toEqual([{ enabled: false }]);
+    expect(apiCalls("/admin/provider-models/11", "PUT")).toEqual([{ enabled: false }]);
+  });
+
+  it("batches enable and disable for all variants in the model drawer", async () => {
+    renderPage();
+    await expandProvider();
+    const modelRow = await screen.findByTestId("model-row-gpt-4o");
+    fireEvent.click(within(modelRow).getByRole("button", { name: "Edit" }));
+    const drawer = await screen.findByRole("dialog", { name: "Edit model" });
+
+    fireEvent.click(within(drawer).getByRole("button", { name: "Disable all" }));
+    await waitFor(() => {
+      expect(apiCalls("/admin/provider-models/10", "PUT")).toEqual([{ enabled: false }]);
+      expect(apiCalls("/admin/provider-models/11", "PUT")).toEqual([{ enabled: false }]);
+    });
+    await waitFor(() => {
+      expect(within(within(drawer).getByTestId("variant-row-10")).getByText("Disabled")).toBeTruthy();
+    });
+
+    fireEvent.click(within(drawer).getByRole("button", { name: "Enable all" }));
+    await waitFor(() => {
+      expect(apiCalls("/admin/provider-models/10", "PUT")).toEqual([{ enabled: false }, { enabled: true }]);
+      expect(apiCalls("/admin/provider-models/11", "PUT")).toEqual([{ enabled: false }, { enabled: true }]);
+    });
+    await waitFor(() => {
+      expect(within(within(drawer).getByTestId("variant-row-10")).getByText("Enabled")).toBeTruthy();
     });
   });
 

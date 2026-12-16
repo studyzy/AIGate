@@ -214,6 +214,8 @@ export function ProvidersPage() {
                         const price = priceStatus(mg.rows);
                         const variantsOpen = expandedVariants.has(mg.key);
                         const rep = mg.rep;
+                        const enabledCount = mg.rows.filter((r) => r.enabled).length;
+                        const allEnabled = enabledCount === mg.rows.length;
                         return (
                           <div key={mg.key}>
                             <div
@@ -236,8 +238,11 @@ export function ProvidersPage() {
                                   })}
                                 </div>
                               </div>
-                              <div>
+                              <div className="flex items-center gap-1">
                                 <Badge>{t("provider.variantCount", { count: mg.rows.length })}</Badge>
+                                <Badge tone={allEnabled ? "green" : "amber"}>
+                                  <span data-testid="model-enabled-summary">{enabledCount + "/" + mg.rows.length}</span>
+                                </Badge>
                               </div>
                               <div className="truncate text-xs" data-testid="model-price-status">
                                 {price.kind === "ok" ? (
@@ -252,6 +257,12 @@ export function ProvidersPage() {
                                 {rep.url}
                               </div>
                               <div className="flex justify-end gap-1">
+                                <Button
+                                  variant="ghost"
+                                  onClick={() => void setEnabledAll(mg.rows.map((r) => r.id), !allEnabled)}
+                                >
+                                  {allEnabled ? t("provider.disableAll") : t("provider.enableAll")}
+                                </Button>
                                 <Button
                                   variant="ghost"
                                   aria-expanded={variantsOpen}

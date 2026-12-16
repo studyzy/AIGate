@@ -33,6 +33,8 @@ export const zhCN: Record<MessageKey, string> = {
   "provider.selectCredentialRequired": "请至少选择一个凭据，或选择「无凭据（本地内网免认证）」",
   "provider.variantCount": "{count} 个变体",
   "provider.addVariant": "添加凭据变体",
+  "provider.enableAll": "全部启用",
+  "provider.disableAll": "全部停用",
   "provider.name": "供应商",
   "provider.models": "模型",
   "provider.credentials": "凭据",

@@ -9,6 +9,7 @@ import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import { parseTokenCount } from "@/lib/tokens";
 
+import { runBatch } from "./batch";
 import { CapabilityFields, type CapabilityValues } from "./capabilities";
 import { modelConfigInconsistent, type ModelGroup } from "./groups";
 import { VariantDrawer } from "./VariantDrawer";
@@ -42,6 +43,17 @@ export function ModelVariants({ group, credentials }: { group: ModelGroup; crede
       }
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function setAllEnabled(enabled: boolean) {
+    const ids = group.rows.map((r) => r.id);
+    const { failed, firstError } = await runBatch(ids, (id) =>
+      api("/admin/provider-models/" + id, { method: "PUT", body: JSON.stringify({ enabled }) }),
+    );
+    await client.invalidateQueries({ queryKey: ["provider-models"] });
+    if (failed > 0) {
+      toast(t("provider.batchFailed", { failed, total: ids.length }) + (firstError ? `: ${firstError}` : ""));
     }
   }
 
@@ -119,7 +131,9 @@ export function ModelVariants({ group, credentials }: { group: ModelGroup; crede
         ))}
       </div>
 
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <Button variant="ghost" onClick={() => void setAllEnabled(true)}>{t("provider.enableAll")}</Button>
+        <Button variant="ghost" onClick={() => void setAllEnabled(false)}>{t("provider.disableAll")}</Button>
         <Select
           aria-label={t("provider.selectCredential")}
           value={selectedAdd === null ? "" : String(selectedAdd)}
