@@ -83,6 +83,9 @@ vi.mock("@/lib/api", () => ({
     }
     if (url === "/admin/service-models/strategies") return Promise.resolve({ strategies: STRATEGIES });
     if (url === "/admin/provider-models") return Promise.resolve({ models: [UPSTREAM] });
+    if (url === "/admin/credentials") {
+      return Promise.resolve({ credentials: [{ id: 1, name: "cred-one" }] });
+    }
     if (url === "/admin/service-models/5/targets" && !init?.method) {
       return Promise.resolve({ targets: TARGETS });
     }
@@ -205,6 +208,16 @@ describe("service model page", () => {
     fireEvent.change(within(dialog).getByTestId("service-model-context-window"), { target: { value: "abc" } });
     expect(within(dialog).getByText(/Enter a non-negative integer/)).toBeTruthy();
     expect(save.disabled).toBe(true);
+  });
+
+  it("shows the credential name on upstream candidates and target rows", async () => {
+    renderPage();
+    const dialog = await openTargets();
+    const select = (await within(dialog).findByTestId("new-target-provider")) as HTMLSelectElement;
+    await waitFor(() => {
+      expect(select.querySelector('option[value="9"]')?.textContent).toBe("GPT-4o snapshot · cred-one (#9)");
+    });
+    expect(dialog.textContent).toContain("GPT-4o snapshot · cred-one");
   });
 
   it("does not narrow a global edge until a scope id is supplied", async () => {
