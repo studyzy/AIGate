@@ -27,6 +27,8 @@ type PendingModel = {
 type ExistingModelDraft = {
   modelName: string;
   quotaDay: number;
+  rpmLimit: number;
+  tpmLimit: number;
   enabled: boolean;
   capabilities: CapabilityValues;
 };
@@ -35,6 +37,8 @@ function draftFromModel(model: ProviderModel): ExistingModelDraft {
   return {
     modelName: model.model_name,
     quotaDay: model.quota_day,
+    rpmLimit: model.rpm_limit,
+    tpmLimit: model.tpm_limit,
     enabled: model.enabled,
     capabilities: {
       contextWindow: model.context_window > 0 ? String(model.context_window) : "",
@@ -54,6 +58,8 @@ function draftEqualsModel(draft: ExistingModelDraft, model: ProviderModel): bool
   return (
     draft.modelName === base.modelName &&
     draft.quotaDay === base.quotaDay &&
+    draft.rpmLimit === base.rpmLimit &&
+    draft.tpmLimit === base.tpmLimit &&
     draft.enabled === base.enabled &&
     draft.capabilities.contextWindow === base.capabilities.contextWindow &&
     draft.capabilities.maxOutputTokens === base.capabilities.maxOutputTokens &&
@@ -542,6 +548,8 @@ function ProviderDrawer({ group, onClose }: { group: ProviderGroup | null; onClo
           // 已在上面统一校验，这里的 ?? 0 只是兜底。
           body.model_name = draft.modelName;
           body.quota_day = draft.quotaDay;
+          body.rpm_limit = draft.rpmLimit;
+          body.tpm_limit = draft.tpmLimit;
           body.enabled = draft.enabled;
           body.context_window = parseTokenCount(draft.capabilities.contextWindow) ?? 0;
           body.max_output_tokens = parseTokenCount(draft.capabilities.maxOutputTokens) ?? 0;
@@ -566,6 +574,8 @@ function ProviderDrawer({ group, onClose }: { group: ProviderGroup | null; onClo
               enabled: true,
               context_window: meta?.context_window ?? 0,
               max_output_tokens: meta?.max_output_tokens ?? 0,
+              rpm_limit: 0,
+              tpm_limit: 0,
               supports_image: meta?.supports_image ?? false,
               effort_levels: meta?.effort_levels ?? [],
             };
@@ -579,6 +589,8 @@ function ProviderDrawer({ group, onClose }: { group: ProviderGroup | null; onClo
           enabled: true,
           context_window: p.contextWindow,
           max_output_tokens: p.maxOutputTokens,
+          rpm_limit: 0,
+          tpm_limit: 0,
           supports_image: p.supportsImage,
           effort_levels: p.effortLevels,
         })),
@@ -769,6 +781,30 @@ function ProviderDrawer({ group, onClose }: { group: ProviderGroup | null; onClo
                             />
                             {t("common.enabled")}
                           </label>
+                        </div>
+                        <div className="flex items-end gap-3">
+                          <div className="flex-1">
+                            <Field label={t("model.rpm")} hint={t("model.rpmHint")}>
+                              <Input
+                                type="number"
+                                min={0}
+                                value={draft.rpmLimit}
+                                onChange={(e) => setDraft(model.id, { ...draft, rpmLimit: Number(e.target.value) })}
+                                data-testid={"existing-" + model.model_id + "-rpm"}
+                              />
+                            </Field>
+                          </div>
+                          <div className="flex-1">
+                            <Field label={t("model.tpm")}>
+                              <Input
+                                type="number"
+                                min={0}
+                                value={draft.tpmLimit}
+                                onChange={(e) => setDraft(model.id, { ...draft, tpmLimit: Number(e.target.value) })}
+                                data-testid={"existing-" + model.model_id + "-tpm"}
+                              />
+                            </Field>
+                          </div>
                         </div>
                         <CapabilityFields
                           value={draft.capabilities}
@@ -986,7 +1022,7 @@ function CapabilityFields({
 }
 
 /**
- * ModelDrawer 只编辑模型自身的能力与身份：显示名、配额、启停，以及上下文窗口、
+ * ModelDrawer 只编辑模型自身的能力与身份：显示名、配额、限流、启停，以及上下文窗口、
  * 输出上限、图片支持、effort 等级。计价相关的配置（币种、峰谷开关、采信上游成本）
  * 属于价目，统一在价目抽屉里改。
  */
@@ -995,6 +1031,8 @@ function ModelDrawer({ model, onClose }: { model: ProviderModel; onClose: () => 
   const client = useQueryClient();
   const [modelName, setModelName] = useState(model.model_name);
   const [quotaDay, setQuotaDay] = useState(model.quota_day);
+  const [rpmLimit, setRpmLimit] = useState(model.rpm_limit);
+  const [tpmLimit, setTpmLimit] = useState(model.tpm_limit);
   const [enabled, setEnabled] = useState(model.enabled);
   // 空输入用空串承接（不能塞进 number，否则用户删空就变成 0 而无法区分「未配置」）。
   const [capabilities, setCapabilities] = useState<CapabilityValues>({
@@ -1021,6 +1059,8 @@ function ModelDrawer({ model, onClose }: { model: ProviderModel; onClose: () => 
         body: JSON.stringify({
           model_name: modelName,
           quota_day: quotaDay,
+          rpm_limit: rpmLimit,
+          tpm_limit: tpmLimit,
           enabled,
           context_window: context,
           max_output_tokens: output,
@@ -1055,6 +1095,18 @@ function ModelDrawer({ model, onClose }: { model: ProviderModel; onClose: () => 
         <Field label={t("model.quotaDay")}>
           <Input type="number" min={0} value={quotaDay} onChange={(e) => setQuotaDay(Number(e.target.value))} />
         </Field>
+        <div className="flex items-end gap-3">
+          <div className="flex-1">
+            <Field label={t("model.rpm")} hint={t("model.rpmHint")}>
+              <Input type="number" min={0} value={rpmLimit} onChange={(e) => setRpmLimit(Number(e.target.value))} />
+            </Field>
+          </div>
+          <div className="flex-1">
+            <Field label={t("model.tpm")}>
+              <Input type="number" min={0} value={tpmLimit} onChange={(e) => setTpmLimit(Number(e.target.value))} />
+            </Field>
+          </div>
+        </div>
         <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
           {t("common.enabled")}

@@ -52,6 +52,8 @@ const UPSTREAM: ProviderModel = {
   use_upstream_cost: false,
   context_window: 0,
   max_output_tokens: 0,
+  rpm_limit: 0,
+  tpm_limit: 0,
   supports_image: false,
   effort_levels: [],
   current_price: null,
