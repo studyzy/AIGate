@@ -205,8 +205,9 @@ func TestE2E_Webhook_Delivery(t *testing.T) {
 		if env.Type != "request.completed" || env.ID != got.DeliveryID || env.CreatedAt == "" {
 			t.Errorf("unexpected envelope fields: %+v (delivery ID header=%q)", env, got.DeliveryID)
 		}
-		if env.Data["model"] != openAIModelID {
-			t.Errorf("data.model expected %q, got %v", openAIModelID, env.Data["model"])
+		// webhook 事件按回显口径用下游名（裁决 38），上游 model_id 只留给响应头与回调。
+		if env.Data["model"] != downstreamName {
+			t.Errorf("data.model expected %q, got %v", downstreamName, env.Data["model"])
 		}
 		usage, ok := env.Data["usage"].(map[string]any)
 		if !ok {
@@ -275,8 +276,9 @@ func TestE2E_Webhook_Delivery(t *testing.T) {
 		if id, _ := env.Data["api_key_id"].(float64); int64(id) != limitedKeyID {
 			t.Errorf("data.api_key_id expected %d, got %v", limitedKeyID, env.Data["api_key_id"])
 		}
-		if env.Data["model"] != openAIModelID {
-			t.Errorf("data.model expected %q, got %v", openAIModelID, env.Data["model"])
+		// webhook 事件按回显口径用下游名（裁决 38），上游 model_id 只留给响应头与回调。
+		if env.Data["model"] != downstreamName {
+			t.Errorf("data.model expected %q, got %v", downstreamName, env.Data["model"])
 		}
 		if limit, _ := env.Data["limit"].(float64); limit <= 0 {
 			t.Errorf("data.limit should be > 0, got %v", env.Data["limit"])
