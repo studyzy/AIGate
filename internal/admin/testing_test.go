@@ -289,16 +289,16 @@ type usageSummaryRowResp struct {
 	PromptCacheWriteTokens int64  `json:"prompt_cache_write_tokens"`
 	RequestCount           int64  `json:"request_count"`
 	Currency               string `json:"currency"`
-	CostVendorMicros       int64  `json:"cost_vendor_micros"`
-	CostPlatformMicros     int64  `json:"cost_platform_micros"`
+	CostVendorNanos        string `json:"cost_vendor_nanos"`
+	CostPlatformNanos      string `json:"cost_platform_nanos"`
 	MixedCurrency          bool   `json:"mixed_currency"`
 }
 
 type usageSummaryResp struct {
-	GroupBy                 string                `json:"group_by"`
-	Rows                    []usageSummaryRowResp `json:"rows"`
-	TotalCostPlatformMicros int64                 `json:"total_cost_platform_micros"`
-	PlatformCurrency        string                `json:"platform_currency"`
+	GroupBy                string                `json:"group_by"`
+	Rows                   []usageSummaryRowResp `json:"rows"`
+	TotalCostPlatformNanos string                `json:"total_cost_platform_nanos"`
+	PlatformCurrency       string                `json:"platform_currency"`
 }
 
 type usageLogResp struct {
@@ -318,8 +318,8 @@ type usageLogResp struct {
 	StatusCode             int    `json:"status_code"`
 	Latency                int    `json:"latency"`
 	Currency               string `json:"currency"`
-	CostVendorMicros       int64  `json:"cost_vendor_micros"`
-	CostPlatformMicros     int64  `json:"cost_platform_micros"`
+	CostVendorNanos        string `json:"cost_vendor_nanos"`
+	CostPlatformNanos      string `json:"cost_platform_nanos"`
 	CreatedAt              string `json:"created_at"`
 }
 

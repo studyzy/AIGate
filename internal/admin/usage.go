@@ -60,17 +60,17 @@ func handleUsageSummary(store *model.Store) http.HandlerFunc {
 			writeInternalError(w, err)
 			return
 		}
-		// cost_platform_micros 在记账时刻已统一到结算币种，跨行求和有意义，
+		// cost_platform_nanos 在记账时刻已统一到结算币种，跨行求和有意义，
 		// 顶层合计即当前返回（已过滤）行的结算金额之和；币种取设置中的结算币种。
-		var totalCostPlatformMicros int64
+		var totalCostPlatformNanos int64
 		for i := range rows {
-			totalCostPlatformMicros += rows[i].CostPlatformMicros
+			totalCostPlatformNanos += rows[i].CostPlatformNanos
 		}
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{
-			"group_by":                   groupBy,
-			"rows":                       rows,
-			"total_cost_platform_micros": totalCostPlatformMicros,
-			"platform_currency":          settings.PlatformCurrency,
+			"group_by":                  groupBy,
+			"rows":                      rows,
+			"total_cost_platform_nanos": strconv.FormatInt(totalCostPlatformNanos, 10),
+			"platform_currency":         settings.PlatformCurrency,
 		})
 	}
 }
@@ -152,7 +152,7 @@ var usageExportCSVColumns = []string{
 	"id", "api_key_id", "user_id", "group_id", "provider_model_id", "service_model_id", "model", "provider",
 	"prompt_tokens", "completion_tokens", "total_tokens",
 	"prompt_cache_read_tokens", "prompt_cache_write_tokens",
-	"status_code", "latency", "cost_vendor_micros", "cost_platform_micros", "created_at",
+	"status_code", "latency", "cost_vendor_nanos", "cost_platform_nanos", "created_at",
 }
 
 func exportUsageCSV(w http.ResponseWriter, r *http.Request, store *model.Store, f model.UsageFilter) {
@@ -177,7 +177,7 @@ func exportUsageCSV(w http.ResponseWriter, r *http.Request, store *model.Store, 
 				strconv.Itoa(row.PromptTokens), strconv.Itoa(row.CompletionTokens), strconv.Itoa(row.TotalTokens),
 				strconv.Itoa(row.PromptCacheReadTokens), strconv.Itoa(row.PromptCacheWriteTokens),
 				strconv.Itoa(row.StatusCode), strconv.Itoa(row.Latency),
-				strconv.FormatInt(row.CostVendorMicros, 10), strconv.FormatInt(row.CostPlatformMicros, 10),
+				strconv.FormatInt(row.CostVendorNanos, 10), strconv.FormatInt(row.CostPlatformNanos, 10),
 				row.CreatedAt.UTC().Format(time.RFC3339),
 			}
 			if err := cw.Write(record); err != nil {

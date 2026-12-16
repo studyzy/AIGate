@@ -215,7 +215,7 @@ type ruleUsageResp struct {
 	Mode        string `json:"mode"`
 	Limit       int    `json:"limit"`
 	Unit        string `json:"unit"`
-	Used        int64  `json:"used"`
+	Used        string `json:"used"`
 	Active      bool   `json:"active"`
 	PeriodStart *int64 `json:"period_start"`
 	PeriodEnd   *int64 `json:"period_end"`
@@ -244,7 +244,7 @@ type usageSummaryRowResp struct {
 type usageSummaryResp struct {
 	GroupBy   string                `json:"group_by"`
 	Rows      []usageSummaryRowResp `json:"rows"`
-	TotalCost int64                 `json:"total_cost_platform_micros"`
+	TotalCost string                `json:"total_cost_platform_nanos"`
 	Platform  string                `json:"platform_currency"`
 }
 

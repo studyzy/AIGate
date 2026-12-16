@@ -75,13 +75,13 @@ type UsageLogRow struct {
 	StatusCode             int    `json:"status_code"`
 	Latency                int    `json:"latency"`
 	// Currency 为本行金额的计价币种，取平台结算币种：明细表不冗余币种，
-	// 而两列金额中 cost_platform_micros 已按记账时刻汇率统一到结算币种、恒可相加，
+	// 而两列金额中 cost_platform_nanos 已按记账时刻汇率统一到结算币种、恒可相加，
 	// 故这里报告结算币种而非模型币种（后者需 join provider_models，且与结算金额不同币种）。
 	Currency string `json:"currency"`
-	// CostVendorMicros 记账时的模型币种金额（微元）；币种见 provider_models.currency，本行 Currency 不适用于它。
-	CostVendorMicros int64 `json:"cost_vendor_micros"`
-	// CostPlatformMicros 记账时的平台结算币种金额（微元）；与 Currency 同币种。
-	CostPlatformMicros int64 `json:"cost_platform_micros"`
+	// CostVendorNanos 记账时的模型币种金额（纳元）；币种见 provider_models.currency，本行 Currency 不适用于它。
+	CostVendorNanos int64 `json:"cost_vendor_nanos,string"`
+	// CostPlatformNanos 记账时的平台结算币种金额（纳元）；与 Currency 同币种。
+	CostPlatformNanos int64 `json:"cost_platform_nanos,string"`
 	// CountTowardQuota 为 false 表示这是网关内部开销（如 auto 路由的决策调用）：
 	// 金额真实发生并记在本行，但不消耗任何配额。报表据此把平台侧路由开销与用户消费分开。
 	CountTowardQuota bool      `json:"count_toward_quota"`
@@ -308,8 +308,8 @@ func ToUsageLogRow(l *model.LLMUsageLog, platformCurrency string) UsageLogRow {
 		StatusCode:             l.StatusCode,
 		Latency:                l.Latency,
 		Currency:               platformCurrency,
-		CostVendorMicros:       l.CostVendorMicros,
-		CostPlatformMicros:     l.CostPlatformMicros,
+		CostVendorNanos:        l.CostVendorNanos,
+		CostPlatformNanos:      l.CostPlatformNanos,
 		CountTowardQuota:       l.CountsTowardQuota(),
 		CreatedAt:              l.CreatedAt,
 	}

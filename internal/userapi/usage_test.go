@@ -174,10 +174,10 @@ func TestUsage_SummaryCarriesCostTotal(t *testing.T) {
 	uidA, tokenA := seedUser(t, store, "alice", model.RoleUser, 0, true)
 	now := time.Now().UTC()
 	// 两行分别属于同一天；金额落在日聚合表（配额与报表的同一数据源）。
-	for _, c := range []int64{1_000_000, 500_000} {
+	for _, c := range []int64{1_000_000_000, 500_000_000} {
 		if err := store.UpsertDailyUsage(context.Background(), &model.LLMUsageLog{
 			UserID: uidA, APIKeyID: 11, ProviderModelID: 31, TotalTokens: 10,
-			CostPlatformMicros: c, CreatedAt: now,
+			CostPlatformNanos: c, CreatedAt: now,
 		}); err != nil {
 			t.Fatalf("seed daily usage: %v", err)
 		}
@@ -186,8 +186,12 @@ func TestUsage_SummaryCarriesCostTotal(t *testing.T) {
 	status, body := doRequest(t, srv, http.MethodGet, "/api/user/usage/summary?group_by=date", tokenA, nil)
 	assertStatus(t, status, http.StatusOK, body)
 	got := mustDecode[usageSummaryResp](t, body)
-	if got.TotalCost != 1_500_000 {
-		t.Fatalf("total_cost_platform_micros: want 1500000, got %d, response: %s", got.TotalCost, body)
+	if got.TotalCost != "1500000000" {
+		t.Fatalf("total_cost_platform_nanos: want \"1500000000\", got %q, response: %s", got.TotalCost, body)
+	}
+	raw := mustDecode[map[string]any](t, body)
+	if raw["total_cost_platform_nanos"] != "1500000000" {
+		t.Fatalf("total_cost_platform_nanos must be JSON string, got %#v", raw["total_cost_platform_nanos"])
 	}
 	if got.Platform != "CNY" {
 		t.Fatalf("platform_currency: want CNY, got %q", got.Platform)

@@ -255,16 +255,16 @@ func TestUsageLogs_PaginationAndOrder(t *testing.T) {
 func seedCostUsage(t *testing.T, store *model.Store, modelID uint, currency string, vendor, platform int64) {
 	t.Helper()
 	entry := &model.LLMUsageLog{
-		UserID:             1,
-		APIKeyID:           1,
-		ProviderModelID:    modelID,
-		Model:              "cost-model",
-		Provider:           "mock",
-		TotalTokens:        10,
-		StatusCode:         http.StatusOK,
-		Currency:           currency,
-		CostVendorMicros:   vendor,
-		CostPlatformMicros: platform,
+		UserID:            1,
+		APIKeyID:          1,
+		ProviderModelID:   modelID,
+		Model:             "cost-model",
+		Provider:          "mock",
+		TotalTokens:       10,
+		StatusCode:        http.StatusOK,
+		Currency:          currency,
+		CostVendorNanos:   vendor,
+		CostPlatformNanos: platform,
 	}
 	if err := store.UpsertDailyUsage(context.Background(), entry); err != nil {
 		t.Fatalf("upsert daily usage: %v", err)
@@ -284,20 +284,24 @@ func TestUsageSummary_IncludesCostTotals(t *testing.T) {
 		status, body := doRequest(t, srv, http.MethodGet, "/admin/usage/summary?group_by="+groupBy, adminToken, nil)
 		assertStatus(t, status, http.StatusOK, body)
 		got := mustDecode[usageSummaryResp](t, body)
-		if got.TotalCostPlatformMicros != 1_210_000 || got.PlatformCurrency != "CNY" {
+		if got.TotalCostPlatformNanos != "1210000" || got.PlatformCurrency != "CNY" {
 			t.Fatalf("group_by=%s summary = %+v", groupBy, got)
+		}
+		raw := mustDecode[map[string]any](t, body)
+		if raw["total_cost_platform_nanos"] != "1210000" {
+			t.Fatalf("group_by=%s total_cost_platform_nanos = %#v, want string \"1210000\"", groupBy, raw["total_cost_platform_nanos"])
 		}
 	}
 
 	// 过滤后合计只覆盖命中行。
 	status, body := doRequest(t, srv, http.MethodGet, "/admin/usage/summary?provider_model_id=2", adminToken, nil)
 	assertStatus(t, status, http.StatusOK, body)
-	if got := mustDecode[usageSummaryResp](t, body); got.TotalCostPlatformMicros != 710_000 {
-		t.Fatalf("filtered total = %d, want 710000", got.TotalCostPlatformMicros)
+	if got := mustDecode[usageSummaryResp](t, body); got.TotalCostPlatformNanos != "710000" {
+		t.Fatalf("filtered total = %s, want 710000", got.TotalCostPlatformNanos)
 	}
 }
 
-// 非 model 维度跨币种时 cost_vendor_micros 置 0 且 mixed_currency=true；
+// 非 model 维度跨币种时 cost_vendor_nanos 置 0 且 mixed_currency=true；
 // group_by=model 时行币种唯一，模型币种金额保留。
 func TestUsageSummary_MixedCurrencyFlag(t *testing.T) {
 	srv, store, adminToken := newAdminServer(t)
@@ -310,8 +314,8 @@ func TestUsageSummary_MixedCurrencyFlag(t *testing.T) {
 	if len(rows) != 1 || !rows[0].MixedCurrency {
 		t.Fatalf("rows = %+v", rows)
 	}
-	if rows[0].CostVendorMicros != 0 || rows[0].CostPlatformMicros != 1_210_000 {
-		t.Fatalf("mixed row costs = %d/%d, want 0/1210000", rows[0].CostVendorMicros, rows[0].CostPlatformMicros)
+	if rows[0].CostVendorNanos != "0" || rows[0].CostPlatformNanos != "1210000" {
+		t.Fatalf("mixed row costs = %s/%s, want 0/1210000", rows[0].CostVendorNanos, rows[0].CostPlatformNanos)
 	}
 
 	status, body = doRequest(t, srv, http.MethodGet, "/admin/usage/summary?group_by=model", adminToken, nil)
@@ -320,10 +324,10 @@ func TestUsageSummary_MixedCurrencyFlag(t *testing.T) {
 	for _, row := range mustDecode[usageSummaryResp](t, body).Rows {
 		byModel[row.ProviderModelID] = row
 	}
-	if r := byModel[1]; r.Currency != "CNY" || r.CostVendorMicros != 500_000 || r.MixedCurrency {
+	if r := byModel[1]; r.Currency != "CNY" || r.CostVendorNanos != "500000" || r.MixedCurrency {
 		t.Errorf("model 1 row = %+v", r)
 	}
-	if r := byModel[2]; r.Currency != "USD" || r.CostVendorMicros != 100_000 || r.MixedCurrency {
+	if r := byModel[2]; r.Currency != "USD" || r.CostVendorNanos != "100000" || r.MixedCurrency {
 		t.Errorf("model 2 row = %+v", r)
 	}
 }
@@ -340,8 +344,13 @@ func TestUsageLogs_IncludesCostColumns(t *testing.T) {
 		t.Fatalf("logs = %d, want 1", len(logs))
 	}
 	row := logs[0]
-	if row.Currency != "CNY" || row.CostVendorMicros != 100_000 || row.CostPlatformMicros != 710_000 {
+	if row.Currency != "CNY" || row.CostVendorNanos != "100000" || row.CostPlatformNanos != "710000" {
 		t.Fatalf("log row = %+v", row)
+	}
+	raw := mustDecode[map[string]any](t, body)
+	rawRow := raw["logs"].([]any)[0].(map[string]any)
+	if rawRow["cost_vendor_nanos"] != "100000" || rawRow["cost_platform_nanos"] != "710000" {
+		t.Fatalf("nanos fields must be JSON strings, got %#v/%#v", rawRow["cost_vendor_nanos"], rawRow["cost_platform_nanos"])
 	}
 }
 
@@ -353,7 +362,7 @@ func TestUsageExport_HeaderHasCostColumns(t *testing.T) {
 	status, body := doRequest(t, srv, http.MethodGet, "/admin/usage/export?format=csv", adminToken, nil)
 	assertStatus(t, status, http.StatusOK, body)
 	lines := strings.Split(strings.TrimSpace(string(body)), "\n")
-	want := "status_code,latency,cost_vendor_micros,cost_platform_micros,created_at"
+	want := "status_code,latency,cost_vendor_nanos,cost_platform_nanos,created_at"
 	if !strings.HasSuffix(lines[0], want) {
 		t.Fatalf("csv header = %s, want suffix %s", lines[0], want)
 	}
@@ -373,7 +382,7 @@ func TestUsageExport_HeaderHasCostColumns(t *testing.T) {
 		if len(got.Logs) != 1 {
 			t.Fatalf("json export logs = %d, want 1", len(got.Logs))
 		}
-		if row := got.Logs[0]; row.CostPlatformMicros != 710_000 || row.Currency != "CNY" {
+		if row := got.Logs[0]; row.CostPlatformNanos != "710000" || row.Currency != "CNY" {
 			t.Fatalf("json export row = %+v", row)
 		}
 	})
