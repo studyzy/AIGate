@@ -128,41 +128,33 @@ func TestE2E_DecisionModels_BothIngests(t *testing.T) {
 	var (
 		decisionsKey string
 		systemOneKey string
+
+		// 决策入口的下游名（客户端请求的 model）；上游模型 id 只在库里出现。
+		decisionsDownstreamName string
+		systemOneDownstreamName string
 	)
 
 	t.Run("1. create one model per upstream protocol, one key each", func(t *testing.T) {
 		// 密钥必须有属主用户；各用例共用同一个 e2e 库，用户按名区分互不干扰。
 		owner := createUser(t, gw.baseURL, "e2e-decision-owner", 0)
-		decisionsModelRowID := createModel(t, gw.baseURL, adminAuth, map[string]any{
-			"provider":   "mock",
-			"model_id":   decisionDecisionsModelID,
-			"model_name": decisionDecisionsModelID,
-			"url":        upstream.URL() + "/v1",
-			"api_key":    upstreamAPIKey,
-			"model_type": "openai-decisions",
-			"quota_day":  -1,
-			"enabled":    true,
-		})
-		systemOneModelRowID := createModel(t, gw.baseURL, adminAuth, map[string]any{
-			"provider":   "mock",
-			"model_id":   decisionSystemOneModelID,
-			"model_name": decisionSystemOneModelID,
-			"url":        upstream.URL() + "/v1",
-			"api_key":    upstreamAPIKey,
-			"model_type": "systemone",
-			"quota_day":  -1,
-			"enabled":    true,
-		})
+		credID := m3bCreateCredential(t, gw.baseURL, adminAuth, "e2e-decision-cred", upstreamAPIKey)
+		var decisionsServiceModelID, systemOneServiceModelID int64
+		_, decisionsServiceModelID, decisionsDownstreamName = newDownstream(
+			t, gw.baseURL, decisionDecisionsModelID, upstream.URL()+"/v1", "openai-decisions",
+			map[string]any{"credential_id": credID})
+		_, systemOneServiceModelID, systemOneDownstreamName = newDownstream(
+			t, gw.baseURL, decisionSystemOneModelID, upstream.URL()+"/v1", "systemone",
+			map[string]any{"credential_id": credID})
 
 		decisionsKey = createKey(t, gw.baseURL, map[string]any{
 			"name":     "e2e-decision-decisions-key",
 			"user_id":  owner.ID,
-			"bindings": []map[string]any{{"provider_model_id": decisionsModelRowID, "role": "primary"}},
+			"bindings": []map[string]any{{"service_model_id": decisionsServiceModelID}},
 		}).Token
 		systemOneKey = createKey(t, gw.baseURL, map[string]any{
 			"name":     "e2e-decision-systemone-key",
 			"user_id":  owner.ID,
-			"bindings": []map[string]any{{"provider_model_id": systemOneModelRowID, "role": "primary"}},
+			"bindings": []map[string]any{{"service_model_id": systemOneServiceModelID}},
 		}).Token
 	})
 
@@ -180,7 +172,7 @@ func TestE2E_DecisionModels_BothIngests(t *testing.T) {
 				name: "decisions ingress to decisions upstream", path: "/v1/decisions", key: decisionsKey,
 				wantUpstream: "/v1/decisions", wantAnswersKey: "",
 				payload: map[string]any{
-					"model": decisionDecisionsModelID, "input": "ticket text",
+					"model": decisionsDownstreamName, "input": "ticket text",
 					"questions": []map[string]any{
 						{"type": "predicate", "name": "is_refund", "instructions": "refund?"},
 						{"type": "choice", "name": "dept", "instructions": "team?",
@@ -192,7 +184,7 @@ func TestE2E_DecisionModels_BothIngests(t *testing.T) {
 				name: "decisions ingress to systemone upstream", path: "/v1/decisions", key: systemOneKey,
 				wantUpstream: "/v1/systemone", wantAnswersKey: "",
 				payload: map[string]any{
-					"model": decisionSystemOneModelID, "input": "ticket text",
+					"model": systemOneDownstreamName, "input": "ticket text",
 					"questions": []map[string]any{
 						{"type": "predicate", "name": "is_refund", "instructions": "refund?"},
 						{"type": "choice", "name": "dept", "instructions": "team?",
@@ -204,7 +196,7 @@ func TestE2E_DecisionModels_BothIngests(t *testing.T) {
 				name: "systemone ingress to systemone upstream", path: "/v1/systemone", key: systemOneKey,
 				wantUpstream: "/v1/systemone", wantAnswersKey: "is_refund",
 				payload: map[string]any{
-					"model": decisionSystemOneModelID, "state": "ticket text",
+					"model": systemOneDownstreamName, "state": "ticket text",
 					"questions": map[string]any{
 						"is_refund": map[string]any{"type": "noul", "instructions": "refund?"},
 						"dept": map[string]any{"type": "choice", "instructions": "team?",
@@ -216,7 +208,7 @@ func TestE2E_DecisionModels_BothIngests(t *testing.T) {
 				name: "systemone ingress to decisions upstream", path: "/v1/systemone", key: decisionsKey,
 				wantUpstream: "/v1/decisions", wantAnswersKey: "is_refund",
 				payload: map[string]any{
-					"model": decisionDecisionsModelID, "state": "ticket text",
+					"model": decisionsDownstreamName, "state": "ticket text",
 					"questions": map[string]any{
 						"is_refund": map[string]any{"type": "noul", "instructions": "refund?"},
 						"dept": map[string]any{"type": "choice", "instructions": "team?",
@@ -287,7 +279,7 @@ func TestE2E_DecisionModels_BothIngests(t *testing.T) {
 
 	t.Run("3. /v1-less aliases behave identically", func(t *testing.T) {
 		payload := map[string]any{
-			"model": decisionSystemOneModelID, "state": "alias",
+			"model": systemOneDownstreamName, "state": "alias",
 			"questions": map[string]any{"is_refund": map[string]any{"type": "noul", "instructions": "refund?"}},
 		}
 		versionedStatus, versionedBody := postDecision(t, gw.baseURL, "/v1/systemone", systemOneKey, payload)
@@ -297,7 +289,7 @@ func TestE2E_DecisionModels_BothIngests(t *testing.T) {
 		}
 
 		decisionsPayload := map[string]any{
-			"model": decisionDecisionsModelID, "input": "alias",
+			"model": decisionsDownstreamName, "input": "alias",
 			"questions": []map[string]any{{"type": "predicate", "name": "is_refund", "instructions": "refund?"}},
 		}
 		if status, _ := postDecision(t, gw.baseURL, "/decisions", decisionsKey, decisionsPayload); status != http.StatusOK {
@@ -307,7 +299,7 @@ func TestE2E_DecisionModels_BothIngests(t *testing.T) {
 
 	t.Run("4. decision ingresses reject streaming and chat-only fields", func(t *testing.T) {
 		payload := map[string]any{
-			"model": decisionSystemOneModelID, "state": "x", "stream": true,
+			"model": systemOneDownstreamName, "state": "x", "stream": true,
 			"questions": map[string]any{"is_refund": map[string]any{"type": "noul", "instructions": "?"}},
 		}
 		if status, body := postDecision(t, gw.baseURL, "/v1/systemone", systemOneKey, payload); status != http.StatusBadRequest ||
@@ -316,7 +308,7 @@ func TestE2E_DecisionModels_BothIngests(t *testing.T) {
 		}
 
 		payload = map[string]any{
-			"model": decisionSystemOneModelID, "state": "x", "temperature": 0.2,
+			"model": systemOneDownstreamName, "state": "x", "temperature": 0.2,
 			"questions": map[string]any{"is_refund": map[string]any{"type": "noul", "instructions": "?"}},
 		}
 		if status, body := postDecision(t, gw.baseURL, "/v1/systemone", systemOneKey, payload); status != http.StatusBadRequest ||
@@ -325,13 +317,18 @@ func TestE2E_DecisionModels_BothIngests(t *testing.T) {
 		}
 	})
 
-	t.Run("5. chat ingress rejects decision models", func(t *testing.T) {
+	// 新契约下「chat 入口拒绝决策模型」发生在**候选过滤**这一步而不是转发前守卫：
+	// 一个下游名只挂决策协议上游时，chat 入口按 kind 过滤后没有候选，
+	// 因此 400 的文案是「无可用上游」。断言仍是「400 + 明确的拒绝原因」，
+	// 且下游名不会被当成 chat 请求打到决策上游。
+	t.Run("5. chat ingress rejects a downstream name backed only by decision protocols", func(t *testing.T) {
 		status, body := postChatCompletion(t, gw.baseURL, systemOneKey, map[string]any{
-			"model":    decisionSystemOneModelID,
+			"model":    systemOneDownstreamName,
 			"messages": []map[string]any{{"role": "user", "content": "hi"}},
 		})
-		if status != http.StatusBadRequest || !strings.Contains(string(body), "does not support chat completions") {
-			t.Fatalf("chat ingress must reject decision models, got %d %s", status, body)
+		if status != http.StatusBadRequest ||
+			!strings.Contains(string(body), "no available upstream model for this model") {
+			t.Fatalf("chat ingress must reject a decision-only downstream name, got %d %s", status, body)
 		}
 	})
 

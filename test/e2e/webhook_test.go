@@ -140,8 +140,9 @@ func TestE2E_Webhook_Delivery(t *testing.T) {
 	t.Cleanup(receiver.Close)
 
 	var (
-		webhookID int64
-		modelID   int64
+		webhookID      int64
+		serviceModelID int64
+		downstreamName string
 
 		limitedGroup int64
 		userID       int64
@@ -150,16 +151,9 @@ func TestE2E_Webhook_Delivery(t *testing.T) {
 	)
 
 	t.Run("1. create the subscription (secret is masked, event_types subscribes to all)", func(t *testing.T) {
-		modelID = createModel(t, gw.baseURL, adminAuth, map[string]any{
-			"provider":   "mock",
-			"model_id":   openAIModelID,
-			"model_name": openAIModelID,
-			"url":        openAIMock.URL() + "/v1",
-			"api_key":    upstreamAPIKey,
-			"model_type": "openai-completions",
-			"quota_day":  -1,
-			"enabled":    true,
-		})
+		// 数据面请求的 model 是下游名；事件的 data.model 仍是上游 model_id。
+		_, serviceModelID, downstreamName = newDownstream(
+			t, gw.baseURL, openAIModelID, openAIMock.URL()+"/v1", "openai-completions", nil)
 
 		var resp struct {
 			ID         int64    `json:"id"`
@@ -190,9 +184,9 @@ func TestE2E_Webhook_Delivery(t *testing.T) {
 	})
 
 	t.Run("2. a normal forward -> request.completed (signature is verifiable)", func(t *testing.T) {
-		_, key := m2CreateKey(t, gw.baseURL, adminAuth, 1, 0, modelID)
+		_, key := m2CreateKey(t, gw.baseURL, adminAuth, 1, 0, serviceModelID)
 		status, body := postChatCompletion(t, gw.baseURL, key, map[string]any{
-			"model":    openAIModelID,
+			"model":    downstreamName,
 			"messages": []map[string]string{{"role": "user", "content": "hi"}},
 		})
 		if status != http.StatusOK {
@@ -229,10 +223,10 @@ func TestE2E_Webhook_Delivery(t *testing.T) {
 		u := createUser(t, gw.baseURL, "m4-user", limitedGroup)
 		userID = u.ID
 
-		limitedKeyID, limitedKey = m2CreateKey(t, gw.baseURL, adminAuth, userID, limitedGroup, modelID)
+		limitedKeyID, limitedKey = m2CreateKey(t, gw.baseURL, adminAuth, userID, limitedGroup, serviceModelID)
 
 		status, _, body := m2PostChatWithHeader(t, gw.baseURL, limitedKey, map[string]any{
-			"model":    openAIModelID,
+			"model":    downstreamName,
 			"messages": []map[string]string{{"role": "user", "content": "hi"}},
 		})
 		if status != http.StatusOK {
@@ -263,7 +257,7 @@ func TestE2E_Webhook_Delivery(t *testing.T) {
 		})
 
 		status, _, body = m2PostChatWithHeader(t, gw.baseURL, limitedKey, map[string]any{
-			"model":    openAIModelID,
+			"model":    downstreamName,
 			"messages": []map[string]string{{"role": "user", "content": "hi again"}},
 		})
 		if status != http.StatusTooManyRequests {
@@ -366,7 +360,7 @@ func TestE2E_Webhook_Delivery(t *testing.T) {
 		expiredKey := createKey(t, gw.baseURL, map[string]any{
 			"name": "m4-expired-key", "user_id": 1,
 			"expires_at": time.Now().Add(-time.Minute).UTC().Format(time.RFC3339),
-			"bindings":   []map[string]any{{"provider_model_id": modelID, "role": "primary"}},
+			"bindings":   []map[string]any{{"service_model_id": serviceModelID}},
 		})
 		if expiredKey.Token == "" {
 			t.Fatal("keys create response is missing the one-time plaintext token")
@@ -375,7 +369,7 @@ func TestE2E_Webhook_Delivery(t *testing.T) {
 
 		// 首次使用：401 + 一次 key.expired。
 		status, respBody := postChatCompletion(t, gw.baseURL, key.Token, map[string]any{
-			"model":    openAIModelID,
+			"model":    downstreamName,
 			"messages": []map[string]string{{"role": "user", "content": "hi"}},
 		})
 		if status != http.StatusUnauthorized {
@@ -392,7 +386,7 @@ func TestE2E_Webhook_Delivery(t *testing.T) {
 
 		// 再次使用：仍 401，但不重复投递。
 		postChatCompletion(t, gw.baseURL, key.Token, map[string]any{
-			"model":    openAIModelID,
+			"model":    downstreamName,
 			"messages": []map[string]string{{"role": "user", "content": "hi"}},
 		})
 		time.Sleep(700 * time.Millisecond)

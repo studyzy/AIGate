@@ -30,6 +30,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -172,26 +173,196 @@ func postChatCompletion(t *testing.T, baseURL, key string, payload map[string]an
 	return doRequest(t, http.MethodPost, baseURL+"/v1/chat/completions", key, mustJSON(t, payload))
 }
 
-// createModel 调用管理面创建模型，断言 201 + 响应含 id + 不回显 api_key 明文。
+// createModel 经 aigatectl 创建上游模型（provider_models），断言成功 + 响应含 id，
+// 且不回显任何上游密钥明文（模型行已没有密钥列，密钥只在凭据里）。
 func createModel(t *testing.T, baseURL, adminAuth string, payload map[string]any) int64 {
 	t.Helper()
 
 	// 经 aigatectl 创建：请求体走临时文件，响应原样写回 stdout。
 	code, out, errOut := runCLI(t, requireEnv(t, envCLIBinKey), baseURL, cliEnv{adminToken: adminAuth},
-		"models", "create", "--data", "@"+cliDataFile(t, "model.json", payload))
-	cliOK(t, "models create", code, out, errOut, nil)
+		"provider-models", "create", "--data", "@"+cliDataFile(t, "model.json", payload))
+	cliOK(t, "provider-models create", code, out, errOut, nil)
 	if bytes.Contains(out, []byte(upstreamAPIKey)) {
-		t.Errorf("models create response echoed the api_key plaintext, response: %s", out)
+		t.Errorf("provider-models create response echoed an upstream secret, response: %s", out)
 	}
 
 	var resp createModelResponse
 	if err := json.Unmarshal(out, &resp); err != nil {
-		t.Fatalf("failed to parse models create response: %v, response: %s", err, out)
+		t.Fatalf("failed to parse provider-models create response: %v, response: %s", err, out)
 	}
 	if resp.ID == 0 {
-		t.Fatalf("models create response is missing id, response: %s", out)
+		t.Fatalf("provider-models create response is missing id, response: %s", out)
 	}
 	return resp.ID
+}
+
+// ---------------------------------------------------------------- 下游模型（service models）夹具
+//
+// 新契约把「上游部署」与「对外模型名」拆成两层：provider_models 是上游部署，
+// service_models 是对外名，两者经 service_model_targets 的关联边绑定；数据面请求里的
+// model 是**下游名**。因此每个要真正转发的用例都必须先建下游名与边，再把下游 id 写进
+// 密钥绑定（绑定只有 service_model_id，没有 role / sort_order / api_key）。
+
+// serviceModelNameSeq 保证本进程内生成的下游名唯一：全部 e2e 用例共用一个测试库，
+// service_models.name_key 全局唯一，固定名字会在第二个用例上撞成 409。
+var serviceModelNameSeq atomic.Int64
+
+// uniqueServiceModelName 在 base 后追加本进程内递增的序号。
+func uniqueServiceModelName(base string) string {
+	return fmt.Sprintf("%s-%d", base, serviceModelNameSeq.Add(1))
+}
+
+// createServiceModel 经 aigatectl 创建下游模型，返回其 id。
+//
+// strategy 是已注册的路由策略名（当前只有 decision）；args 非 nil 时序列化为
+// routing_strategy_args（服务端会按策略校验并规范化）。extra 覆盖其它默认字段
+// （对外能力声明 context_window / max_output_tokens / supports_image / effort_levels）。
+func createServiceModel(
+	t *testing.T,
+	baseURL, name, strategy string,
+	args, extra map[string]any,
+) int64 {
+	t.Helper()
+
+	payload := map[string]any{"name": name, "enabled": true, "routing_strategy": strategy}
+	if args != nil {
+		payload["routing_strategy_args"] = string(mustJSON(t, args))
+	}
+	for k, v := range extra {
+		payload[k] = v
+	}
+	var out struct {
+		ID      int64  `json:"id"`
+		Name    string `json:"name"`
+		NameKey string `json:"name_key"`
+	}
+	adminCLI(t, requireEnv(t, envCLIBinKey), baseURL, &out,
+		"service-models", "create", "--data", "@"+cliDataFile(t, "service-model.json", payload))
+	if out.ID == 0 {
+		t.Fatalf("service-models create response is missing id for %q: %+v", name, out)
+	}
+	return out.ID
+}
+
+// createTarget 经管理面 HTTP 给下游模型挂一条关联边，返回边 id。
+//
+// aigatectl 目前没有 targets 子命令（变更边属于管理面独有能力），因此这里走原生 HTTP；
+// 与其它夹具一样断言 201，失败即 Fatal。
+func createTarget(t *testing.T, baseURL string, serviceModelID, providerModelID int64, scope string, priority int) int64 {
+	t.Helper()
+
+	payload := map[string]any{
+		"provider_model_id": providerModelID,
+		"scope":             scope,
+		"priority":          priority,
+		"enabled":           true,
+	}
+	status, body := doRequest(t, http.MethodPost,
+		fmt.Sprintf("%s/admin/service-models/%d/targets", baseURL, serviceModelID), adminToken,
+		mustJSON(t, payload))
+	if status != http.StatusCreated {
+		t.Fatalf("POST /admin/service-models/%d/targets expected 201, got %d, response: %s",
+			serviceModelID, status, body)
+	}
+	var out struct {
+		ID              int64  `json:"id"`
+		ServiceModelID  int64  `json:"service_model_id"`
+		ProviderModelID int64  `json:"provider_model_id"`
+		Scope           string `json:"scope"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil || out.ID == 0 {
+		t.Fatalf("failed to parse the created target: %v, response: %s", err, body)
+	}
+	if out.ServiceModelID != serviceModelID || out.ProviderModelID != providerModelID || out.Scope != scope {
+		t.Fatalf("the created target does not match the request: %+v", out)
+	}
+	return out.ID
+}
+
+// newDownstream 建「一个上游 + 一个下游名 + 一条 global 边」，返回 (provider id, 下游 id, 下游名)。
+//
+// url / modelType 写进 provider_models 载荷，extra 覆盖其它默认字段（如 credential_id、
+// currency、上下文能力等）。下游名按 baseName 生成本进程内唯一值。
+func newDownstream(
+	t *testing.T,
+	baseURL, baseName, url, modelType string,
+	extra map[string]any,
+) (int64, int64, string) {
+	t.Helper()
+
+	payload := map[string]any{
+		"provider":   "mock",
+		"model_id":   baseName,
+		"model_name": baseName,
+		"url":        url,
+		"model_type": modelType,
+		"quota_day":  -1,
+		"enabled":    true,
+	}
+	for k, v := range extra {
+		payload[k] = v
+	}
+	providerModelID := createModel(t, baseURL, adminToken, payload)
+
+	name := uniqueServiceModelName(baseName)
+	// decision 是当前唯一注册的策略，decision_model_id 是它唯一的必填项。
+	// 这里刻意指向候选里的某个 chat 上游：候选只有一个时 selectCandidate 直接短路、
+	// 根本不看配置；候选多于一个时决策调用会因「目标不是决策协议」立刻失败（无网络请求），
+	// 按策略不变量兜底到 (priority, provider_model_id) 最小的候选。两种情形都可预期。
+	//
+	// 能力声明（context_window 等）只影响对外的 /v1/models 与预览提示，这里不重复配置：
+	// 默认全为「未声明」，需要能力声明的用例自己建下游名。
+	serviceModelID := createServiceModel(t, baseURL, name, "decision",
+		map[string]any{"decision_model_id": providerModelID}, nil)
+	createTarget(t, baseURL, serviceModelID, providerModelID, "global", 0)
+	return providerModelID, serviceModelID, name
+}
+
+// serviceModelTarget 是关联边列表里本夹具需要的字段。
+type serviceModelTarget struct {
+	ID              int64  `json:"id"`
+	ServiceModelID  int64  `json:"service_model_id"`
+	ProviderModelID int64  `json:"provider_model_id"`
+	Scope           string `json:"scope"`
+	Priority        int    `json:"priority"`
+}
+
+// listTargets 读取某下游名的关联边（服务端按 (priority, provider_model_id) 排序）。
+func listTargets(t *testing.T, baseURL string, serviceModelID int64) []serviceModelTarget {
+	t.Helper()
+
+	status, body := doRequest(t, http.MethodGet,
+		fmt.Sprintf("%s/admin/service-models/%d/targets", baseURL, serviceModelID), adminToken, nil)
+	if status != http.StatusOK {
+		t.Fatalf("GET /admin/service-models/%d/targets expected 200, got %d, response: %s",
+			serviceModelID, status, body)
+	}
+	var out struct {
+		Targets []serviceModelTarget `json:"targets"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		t.Fatalf("failed to parse the target list: %v, response: %s", err, body)
+	}
+	return out.Targets
+}
+
+// detachTarget 删掉某下游名指向指定上游的那条边。
+func detachTarget(t *testing.T, baseURL string, serviceModelID, providerModelID int64) {
+	t.Helper()
+
+	for _, target := range listTargets(t, baseURL, serviceModelID) {
+		if target.ProviderModelID != providerModelID {
+			continue
+		}
+		status, body := doRequest(t, http.MethodDelete,
+			fmt.Sprintf("%s/admin/service-models/%d/targets/%d", baseURL, serviceModelID, target.ID),
+			adminToken, nil)
+		if status != http.StatusNoContent {
+			t.Fatalf("DELETE the edge %d expected 204, got %d, response: %s", target.ID, status, body)
+		}
+		return
+	}
+	t.Fatalf("service model %d has no edge to provider model %d", serviceModelID, providerModelID)
 }
 
 // openMySQL 打开直连 MySQL 的连接池（供断言用量落库）。
@@ -227,17 +398,42 @@ func m3bCount(t *testing.T, db *sql.DB, table string) int {
 	return n
 }
 
+// tableHasColumn 报告 table 是否存在名为 column 的列。
+//
+// 经 `SELECT * ... LIMIT 0` 的结果集元数据取列清单：MySQL 与 SQLite 都能用，
+// 不需要 information_schema / pragma 这类方言分支（两种 e2e 模式共用本夹具）。
+func tableHasColumn(t *testing.T, db *sql.DB, table, column string) bool {
+	t.Helper()
+	rows, err := db.Query("SELECT * FROM `" + table + "` LIMIT 0")
+	if err != nil {
+		t.Fatalf("inspect the columns of %s: %v", table, err)
+	}
+	defer rows.Close()
+	cols, err := rows.Columns()
+	if err != nil {
+		t.Fatalf("read the column list of %s: %v", table, err)
+	}
+	for _, c := range cols {
+		if strings.EqualFold(c, column) {
+			return true
+		}
+	}
+	return false
+}
+
 type createModelResponse struct {
 	ID int64 `json:"id"`
 }
 
+// createKeyResponse 是密钥创建/更新响应的最小字段：绑定现在是「可见的下游名」，
+// 只有 service_model_id 与展示字段，既没有 role/sort_order，也没有 has_key（BYOK 已删除）。
 type createKeyResponse struct {
 	ID               int64  `json:"id"`
 	Token            string `json:"token"`
 	ProxyTokenPrefix string `json:"proxy_token_prefix"`
 	Bindings         []struct {
-		AIModelID int64 `json:"provider_model_id"`
-		HasKey    bool  `json:"has_key"`
+		ServiceModelID int64  `json:"service_model_id"`
+		Name           string `json:"name"`
 	} `json:"bindings"`
 }
 
@@ -511,15 +707,5 @@ func listKeysRaw(t *testing.T, baseURL string) []byte {
 	code, out, errOut := runCLI(t, requireEnv(t, envCLIBinKey), baseURL, cliEnv{adminToken: adminToken},
 		"keys", "list")
 	cliOK(t, "keys list", code, out, errOut, nil)
-	return out
-}
-
-// createKeysRaw 经 aigatectl 创建密钥并返回原始 JSON 字节：
-// 供「响应不回显明文 / 只暴露 has_key」这类字节级断言使用。
-func createKeysRaw(t *testing.T, baseURL string, payload map[string]any) []byte {
-	t.Helper()
-	code, out, errOut := runCLI(t, requireEnv(t, envCLIBinKey), baseURL, cliEnv{adminToken: adminToken},
-		"keys", "create", "--data", "@"+cliDataFile(t, "key.json", payload))
-	cliOK(t, "keys create", code, out, errOut, nil)
 	return out
 }

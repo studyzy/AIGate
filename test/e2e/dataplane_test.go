@@ -70,32 +70,24 @@ func TestE2E_DataPlane_AnthropicIngress(t *testing.T) {
 	adminAuth := adminToken
 
 	var (
-		apiKeyPlaintext     string
-		openAIModelRowID    int64
-		anthropicModelRowID int64
+		apiKeyPlaintext string
+		// openAIModelRowID 是 OpenAI 上游模型 id（用量按它聚合）；
+		// openAIDownstreamName / anthropicDownstreamName 是数据面请求与回显用的下游名。
+		openAIModelRowID        int64
+		openAIDownstreamName    string
+		anthropicDownstreamName string
 	)
 
-	t.Run("1. create two models and a key (primary=OpenAI / fallback=Anthropic)", func(t *testing.T) {
-		openAIModelRowID = createModel(t, gw.baseURL, adminAuth, map[string]any{
-			"provider":   "mock",
-			"model_id":   openAIModelID,
-			"model_name": openAIModelID,
-			"url":        openAIMock.URL() + "/v1",
-			"api_key":    upstreamAPIKey,
-			"model_type": "openai-completions",
-			"quota_day":  -1,
-			"enabled":    true,
-		})
-		anthropicModelRowID = createModel(t, gw.baseURL, adminAuth, map[string]any{
-			"provider":   "mock",
-			"model_id":   anthropicModelID,
-			"model_name": anthropicModelID,
-			"url":        anthropicMock.URL(),
-			"api_key":    upstreamAPIKey,
-			"model_type": "anthropic-messages",
-			"quota_day":  -1,
-			"enabled":    true,
-		})
+	t.Run("1. create two downstream names and a key bound to both", func(t *testing.T) {
+		// Anthropic 上游要求鉴权：密钥只能来自凭据（模型行已没有 api_key 列）。
+		// 凭据里的 header 密钥就是本用例断言上游收到的那个值。
+		credID := m3bCreateCredential(t, gw.baseURL, adminAuth, "m3-anthropic-cred", upstreamAPIKey)
+		var openAIServiceModelID, anthropicServiceModelID int64
+		openAIModelRowID, openAIServiceModelID, openAIDownstreamName = newDownstream(
+			t, gw.baseURL, openAIModelID, openAIMock.URL()+"/v1", "openai-completions", nil)
+		_, anthropicServiceModelID, anthropicDownstreamName = newDownstream(
+			t, gw.baseURL, anthropicModelID, anthropicMock.URL(), "anthropic-messages",
+			map[string]any{"credential_id": credID})
 
 		status, respBody := doRequest(
 			t,
@@ -108,8 +100,8 @@ func TestE2E_DataPlane_AnthropicIngress(t *testing.T) {
 				"group_id":   0,
 				"max_tokens": 0,
 				"bindings": []map[string]any{
-					{"provider_model_id": openAIModelRowID, "role": "primary"},
-					{"provider_model_id": anthropicModelRowID, "role": "fallback"},
+					{"service_model_id": openAIServiceModelID},
+					{"service_model_id": anthropicServiceModelID},
 				},
 			}),
 		)
@@ -126,7 +118,7 @@ func TestE2E_DataPlane_AnthropicIngress(t *testing.T) {
 
 	t.Run("2. non-streaming conversion path (OpenAI upstream -> Anthropic response)", func(t *testing.T) {
 		status, _, body := postAnthropicMessage(t, gw.baseURL, apiKeyPlaintext, map[string]any{
-			"model":      openAIModelID,
+			"model":      openAIDownstreamName,
 			"max_tokens": 64,
 			"messages":   []map[string]string{{"role": "user", "content": "hi"}},
 		})
@@ -183,7 +175,7 @@ func TestE2E_DataPlane_AnthropicIngress(t *testing.T) {
 
 	t.Run("3. streaming conversion path (OpenAI SSE -> Anthropic event sequence)", func(t *testing.T) {
 		status, _, body := postAnthropicMessage(t, gw.baseURL, apiKeyPlaintext, map[string]any{
-			"model":      openAIModelID,
+			"model":      openAIDownstreamName,
 			"max_tokens": 64,
 			"stream":     true,
 			"messages":   []map[string]string{{"role": "user", "content": "hi"}},
@@ -200,7 +192,7 @@ func TestE2E_DataPlane_AnthropicIngress(t *testing.T) {
 
 	t.Run("4. passthrough path (Anthropic upstream, cache_control preserved)", func(t *testing.T) {
 		status, _, body := postAnthropicMessage(t, gw.baseURL, apiKeyPlaintext, map[string]any{
-			"model":      anthropicModelID,
+			"model":      anthropicDownstreamName,
 			"max_tokens": 64,
 			"system": []map[string]any{
 				{"type": "text", "text": "be brief", "cache_control": map[string]any{"type": "ephemeral"}},
@@ -245,7 +237,7 @@ func TestE2E_DataPlane_AnthropicIngress(t *testing.T) {
 
 	t.Run("5. missing max_tokens returns 400 / a bad key returns 401", func(t *testing.T) {
 		status, _, body := postAnthropicMessage(t, gw.baseURL, apiKeyPlaintext, map[string]any{
-			"model":    openAIModelID,
+			"model":    openAIDownstreamName,
 			"messages": []map[string]string{{"role": "user", "content": "hi"}},
 		})
 		if status != http.StatusBadRequest {
@@ -256,7 +248,7 @@ func TestE2E_DataPlane_AnthropicIngress(t *testing.T) {
 		}
 
 		status, _, body = postAnthropicMessage(t, gw.baseURL, "sk-this-key-does-not-exist", map[string]any{
-			"model":      openAIModelID,
+			"model":      openAIDownstreamName,
 			"max_tokens": 64,
 			"messages":   []map[string]string{{"role": "user", "content": "hi"}},
 		})
@@ -448,27 +440,22 @@ func TestE2E_M5_ResponsesAPI(t *testing.T) {
 	}
 
 	var (
-		modelRowID int64
-		userAID    int64
-		userBID    int64
-		keyA       string
-		keyB       string
+		modelRowID       int64
+		m5ServiceModelID int64
+		m5DownstreamName string
+
+		userAID int64
+		userBID int64
+		keyA    string
+		keyB    string
 	)
 
 	t.Run("1. prepare: a model, two users and one key per user", func(t *testing.T) {
-		modelRowID = createModel(t, gw.baseURL, adminAuth, map[string]any{
-			"provider":   "mock",
-			"model_id":   openAIModelID,
-			"model_name": openAIModelID,
-			"url":        openAIMock.URL() + "/v1",
-			"api_key":    upstreamAPIKey,
-			"model_type": "openai-completions",
-			"quota_day":  -1,
-			"enabled":    true,
-		})
+		modelRowID, m5ServiceModelID, m5DownstreamName = newDownstream(
+			t, gw.baseURL, openAIModelID, openAIMock.URL()+"/v1", "openai-completions", nil)
 
-		userAID, keyA = m5CreateUserAndKey(t, gw.baseURL, adminAuth, "m5-user-a", modelRowID)
-		userBID, keyB = m5CreateUserAndKey(t, gw.baseURL, adminAuth, "m5-user-b", modelRowID)
+		userAID, keyA = m5CreateUserAndKey(t, gw.baseURL, adminAuth, "m5-user-a", m5ServiceModelID)
+		userBID, keyB = m5CreateUserAndKey(t, gw.baseURL, adminAuth, "m5-user-b", m5ServiceModelID)
 		if userAID == userBID {
 			t.Fatalf("the two users should get different ids, both got %d", userAID)
 		}
@@ -477,7 +464,7 @@ func TestE2E_M5_ResponsesAPI(t *testing.T) {
 
 	t.Run("2. basic call: output carries output_text and the id starts with resp_", func(t *testing.T) {
 		status, body := postResponses(t, gw.baseURL, keyA, map[string]any{
-			"model": openAIModelID,
+			"model": m5DownstreamName,
 			"input": runs.firstTurn,
 		})
 		resp := mustResponsesEnvelope(t, status, body, "POST /v1/responses (basic)")
@@ -501,7 +488,7 @@ func TestE2E_M5_ResponsesAPI(t *testing.T) {
 		db := openE2EDB(t, dsn)
 
 		status, body := postResponses(t, gw.baseURL, keyA, map[string]any{
-			"model": openAIModelID,
+			"model": m5DownstreamName,
 			"input": runs.firstTurn,
 		})
 		resp := mustResponsesEnvelope(t, status, body, "POST /v1/responses (store default)")
@@ -525,7 +512,7 @@ func TestE2E_M5_ResponsesAPI(t *testing.T) {
 		}
 
 		explicitStatus, explicitBody := postResponses(t, gw.baseURL, keyA, map[string]any{
-			"model": openAIModelID,
+			"model": m5DownstreamName,
 			"input": runs.firstTurn,
 			"store": true,
 		})
@@ -542,7 +529,7 @@ func TestE2E_M5_ResponsesAPI(t *testing.T) {
 		db := openE2EDB(t, dsn)
 
 		status, body := postResponses(t, gw.baseURL, keyA, map[string]any{
-			"model": openAIModelID,
+			"model": m5DownstreamName,
 			"input": runs.firstTurn,
 			"store": false,
 		})
@@ -562,7 +549,7 @@ func TestE2E_M5_ResponsesAPI(t *testing.T) {
 		db := openE2EDB(t, dsn)
 
 		firstStatus, firstBody := postResponses(t, gw.baseURL, keyA, map[string]any{
-			"model":        openAIModelID,
+			"model":        m5DownstreamName,
 			"input":        runs.firstTurn,
 			"store":        true,
 			"instructions": "m5-system-prompt",
@@ -579,7 +566,7 @@ func TestE2E_M5_ResponsesAPI(t *testing.T) {
 		}
 
 		secondStatus, secondBody := postResponses(t, gw.baseURL, keyA, map[string]any{
-			"model":                openAIModelID,
+			"model":                m5DownstreamName,
 			"input":                runs.secondTurn,
 			"previous_response_id": first.ID,
 		})
@@ -630,7 +617,7 @@ func TestE2E_M5_ResponsesAPI(t *testing.T) {
 		db := openE2EDB(t, dsn)
 
 		status, body := postResponses(t, gw.baseURL, keyA, map[string]any{
-			"model":      openAIModelID,
+			"model":      m5DownstreamName,
 			"input":      runs.bgTurn,
 			"background": true,
 		})
@@ -697,7 +684,7 @@ func TestE2E_M5_ResponsesAPI(t *testing.T) {
 		db := openE2EDB(t, dsn)
 
 		status, body := postResponses(t, gw.baseURL, keyA, map[string]any{
-			"model": openAIModelID,
+			"model": m5DownstreamName,
 			"input": runs.firstTurn,
 			"store": true,
 		})
@@ -747,7 +734,7 @@ func TestE2E_M5_ResponsesAPI(t *testing.T) {
 
 		// 新建一条已完成的行，再对「终态」执行 cancel，断言 400 + 当前对象。
 		status, body = postResponses(t, gw.baseURL, keyA, map[string]any{
-			"model": openAIModelID,
+			"model": m5DownstreamName,
 			"input": runs.firstTurn,
 			"store": true,
 		})
@@ -782,7 +769,7 @@ func TestE2E_M5_ResponsesAPI(t *testing.T) {
 		db := openE2EDB(t, dsn)
 
 		status, body := postResponses(t, gw.baseURL, keyA, map[string]any{
-			"model": openAIModelID,
+			"model": m5DownstreamName,
 			"input": runs.firstTurn,
 			"store": true,
 		})
@@ -791,7 +778,7 @@ func TestE2E_M5_ResponsesAPI(t *testing.T) {
 
 		// 用 user B 的密钥续接 user A 的响应：必须 404。
 		status, body = postResponses(t, gw.baseURL, keyB, map[string]any{
-			"model":                openAIModelID,
+			"model":                m5DownstreamName,
 			"input":                runs.secondTurn,
 			"previous_response_id": owned.ID,
 		})
@@ -832,8 +819,8 @@ type responsesRuns struct {
 	bgTurn     string
 }
 
-// m5CreateUserAndKey 创建用户并为它签发一把绑定到 modelID 的数据面密钥。
-func m5CreateUserAndKey(t *testing.T, baseURL, adminAuth, username string, modelID int64) (int64, string) {
+// m5CreateUserAndKey 创建用户并为它签发一把绑定到该下游名的数据面密钥。
+func m5CreateUserAndKey(t *testing.T, baseURL, adminAuth, username string, serviceModelID int64) (int64, string) {
 	t.Helper()
 
 	status, body := doRequest(t, http.MethodPost, baseURL+"/admin/users", adminAuth, mustJSON(t, map[string]any{
@@ -850,7 +837,7 @@ func m5CreateUserAndKey(t *testing.T, baseURL, adminAuth, username string, model
 	status, body = doRequest(t, http.MethodPost, baseURL+"/admin/keys", adminAuth, mustJSON(t, map[string]any{
 		"name":     username + "-key",
 		"user_id":  user.ID,
-		"bindings": []map[string]any{{"provider_model_id": modelID, "role": "primary"}},
+		"bindings": []map[string]any{{"service_model_id": serviceModelID}},
 	}))
 	if status != http.StatusCreated {
 		t.Fatalf("POST /admin/keys(%s) expected 201, got %d, response: %s", username, status, body)

@@ -76,11 +76,13 @@ func TestE2E_CLI_ClosedLoop(t *testing.T) {
 	const cliModelID = "cli-mock-gpt"
 
 	var (
-		modelRowID int64
-		userRowID  int64
-		userTok    string
-		keyRowID   int64
-		keyTok     string
+		modelRowID     int64
+		serviceModelID int64
+		downstreamName string
+		userRowID      int64
+		userTok        string
+		keyRowID       int64
+		keyTok         string
 	)
 
 	// 1. health 是单 token 命令，无需凭据，响应体原样写 stdout。
@@ -98,23 +100,22 @@ func TestE2E_CLI_ClosedLoop(t *testing.T) {
 		}
 	})
 
-	// 2. models create --data @file：解析 id，并直连数据库断言 provider_models 落库。
-	t.Run("2. models create and the row exists in provider_models", func(t *testing.T) {
+	// 2. provider-models create --data @file：解析 id，并直连数据库断言 provider_models 落库。
+	t.Run("2. provider-models create and the row exists in provider_models", func(t *testing.T) {
 		file := cliDataFile(t, "model.json", map[string]any{
 			"provider":   "mock",
 			"model_id":   cliModelID,
 			"model_name": cliModelID,
 			"url":        mock.URL() + "/v1",
-			"api_key":    upstreamAPIKey,
 			"model_type": "openai-completions",
 			"quota_day":  -1,
 			"enabled":    true,
 		})
-		code, out, errOut := runCLI(t, cliBin, gw.baseURL, creds, "models", "create", "--data", "@"+file)
+		code, out, errOut := runCLI(t, cliBin, gw.baseURL, creds, "provider-models", "create", "--data", "@"+file)
 		var created createModelResponse
-		cliOK(t, "models create", code, out, errOut, &created)
+		cliOK(t, "provider-models create", code, out, errOut, &created)
 		if created.ID == 0 {
-			t.Fatalf("models create response is missing id: %q", out)
+			t.Fatalf("provider-models create response is missing id: %q", out)
 		}
 		modelRowID = created.ID
 
@@ -125,24 +126,31 @@ func TestE2E_CLI_ClosedLoop(t *testing.T) {
 		if stored != cliModelID {
 			t.Errorf("provider_models.model_id expected %q, got %q", cliModelID, stored)
 		}
+
+		// 数据面请求的是下游名：CLI 建完上游后，再经 CLI 建下游名与关联边。
+		downstreamName = uniqueServiceModelName(cliModelID)
+		serviceModelID = createServiceModel(t, gw.baseURL, downstreamName, "decision",
+			map[string]any{"decision_model_id": modelRowID}, nil)
+		createTarget(t, gw.baseURL, serviceModelID, modelRowID, "global", 0)
 	})
 
-	// 3. models list / models get 都能看到刚创建的模型。
-	t.Run("3. models list / get show the created model", func(t *testing.T) {
-		code, out, errOut := runCLI(t, cliBin, gw.baseURL, creds, "models", "list")
-		cliOK(t, "models list", code, out, errOut, nil)
+	// 3. provider-models list / get 都能看到刚创建的模型。
+	t.Run("3. provider-models list / get show the created model", func(t *testing.T) {
+		code, out, errOut := runCLI(t, cliBin, gw.baseURL, creds, "provider-models", "list")
+		cliOK(t, "provider-models list", code, out, errOut, nil)
 		if !bytes.Contains(out, []byte(cliModelID)) {
-			t.Errorf("models list should contain %q, got %q", cliModelID, out)
+			t.Errorf("provider-models list should contain %q, got %q", cliModelID, out)
 		}
 
-		code, out, errOut = runCLI(t, cliBin, gw.baseURL, creds, "models", "get", "--id", strconv.FormatInt(modelRowID, 10))
+		code, out, errOut = runCLI(t, cliBin, gw.baseURL, creds,
+			"provider-models", "get", "--id", strconv.FormatInt(modelRowID, 10))
 		var detail struct {
 			ID      int64  `json:"id"`
 			ModelID string `json:"model_id"`
 		}
-		cliOK(t, "models get", code, out, errOut, &detail)
+		cliOK(t, "provider-models get", code, out, errOut, &detail)
 		if detail.ID != modelRowID || detail.ModelID != cliModelID {
-			t.Errorf("models get returned unexpected detail: %+v", detail)
+			t.Errorf("provider-models get returned unexpected detail: %+v", detail)
 		}
 	})
 
@@ -171,7 +179,7 @@ func TestE2E_CLI_ClosedLoop(t *testing.T) {
 			"name":    "cli-closedloop-key",
 			"user_id": userRowID,
 			"bindings": []map[string]any{
-				{"provider_model_id": modelRowID, "role": "primary"},
+				{"service_model_id": serviceModelID},
 			},
 		})
 		code, out, errOut := runCLI(t, cliBin, gw.baseURL, creds, "keys", "create", "--data", "@"+file)
@@ -180,8 +188,12 @@ func TestE2E_CLI_ClosedLoop(t *testing.T) {
 		if created.ID == 0 || !strings.HasPrefix(created.Token, "sk-") {
 			t.Fatalf("keys create should return id and an sk- token, got %+v (stdout=%q)", created, out)
 		}
-		if len(created.Bindings) != 1 || created.Bindings[0].AIModelID != modelRowID {
-			t.Errorf("keys create should bind provider_model_id=%d, got %+v", modelRowID, created.Bindings)
+		if len(created.Bindings) != 1 || created.Bindings[0].ServiceModelID != serviceModelID {
+			t.Errorf("keys create should bind service_model_id=%d, got %+v", serviceModelID, created.Bindings)
+		}
+		if len(created.Bindings) == 1 && created.Bindings[0].Name != downstreamName {
+			t.Errorf("the binding should expose the downstream name %q, got %q",
+				downstreamName, created.Bindings[0].Name)
 		}
 		keyRowID, keyTok = created.ID, created.Token
 		creds.secrets = append(creds.secrets, keyTok)
@@ -190,7 +202,7 @@ func TestE2E_CLI_ClosedLoop(t *testing.T) {
 	// 6. 关键断言：CLI 签发的 sk- 凭据真的能驱动数据面，且用量落到 MySQL。
 	t.Run("6. the CLI-issued sk- token drives the data plane and usage lands in MySQL", func(t *testing.T) {
 		status, body := postChatCompletion(t, gw.baseURL, keyTok, map[string]any{
-			"model":    cliModelID,
+			"model":    downstreamName,
 			"messages": []map[string]string{{"role": "user", "content": "hi"}},
 		})
 		if status != http.StatusOK {
@@ -274,7 +286,7 @@ func TestE2E_CLI_ClosedLoop(t *testing.T) {
 		creds.secrets = append(creds.secrets, rotated.Token)
 
 		status, body := postChatCompletion(t, gw.baseURL, keyTok, map[string]any{
-			"model":    cliModelID,
+			"model":    downstreamName,
 			"messages": []map[string]string{{"role": "user", "content": "hi"}},
 		})
 		if status != http.StatusUnauthorized {
@@ -301,19 +313,19 @@ func TestE2E_CLI_ExitCodes(t *testing.T) {
 	})
 
 	t.Run("2 invalid --id", func(t *testing.T) {
-		code, out, errOut := runCLI(t, cliBin, gw.baseURL, admin, "models", "get", "--id", "abc")
+		code, out, errOut := runCLI(t, cliBin, gw.baseURL, admin, "provider-models", "get", "--id", "abc")
 		cliFailure(t, "invalid --id", 2, code, out, errOut)
 	})
 
 	t.Run("3 wrong admin token", func(t *testing.T) {
 		wrong := cliEnv{adminToken: "e2e-wrong-admin-token"}
-		code, out, errOut := runCLI(t, cliBin, gw.baseURL, wrong, "models", "list")
+		code, out, errOut := runCLI(t, cliBin, gw.baseURL, wrong, "provider-models", "list")
 		cliFailure(t, "wrong admin token", 3, code, out, errOut)
 	})
 
 	t.Run("4 remote 404", func(t *testing.T) {
-		code, out, errOut := runCLI(t, cliBin, gw.baseURL, admin, "models", "get", "--id", "999999")
-		cliFailure(t, "models get missing id", 4, code, out, errOut)
+		code, out, errOut := runCLI(t, cliBin, gw.baseURL, admin, "provider-models", "get", "--id", "999999")
+		cliFailure(t, "provider-models get missing id", 4, code, out, errOut)
 	})
 
 	t.Run("5 transport error", func(t *testing.T) {
@@ -340,21 +352,21 @@ func TestE2E_CLI_SpecialSemantics(t *testing.T) {
 			"model_id":   "cli-down-model",
 			"model_name": "cli-down-model",
 			"url":        "http://127.0.0.1:1/v1",
-			"api_key":    upstreamAPIKey,
 			"model_type": "openai-completions",
 			"quota_day":  -1,
 			"enabled":    true,
 		})
-		code, out, errOut := runCLI(t, cliBin, gw.baseURL, admin, "models", "create", "--data", "@"+file)
+		code, out, errOut := runCLI(t, cliBin, gw.baseURL, admin, "provider-models", "create", "--data", "@"+file)
 		var created createModelResponse
-		cliOK(t, "models create (unreachable)", code, out, errOut, &created)
+		cliOK(t, "provider-models create (unreachable)", code, out, errOut, &created)
 		if created.ID == 0 {
-			t.Fatalf("models create response is missing id: %q", out)
+			t.Fatalf("provider-models create response is missing id: %q", out)
 		}
 
-		code, out, errOut = runCLI(t, cliBin, gw.baseURL, admin, "models", "connectivity", "--id", strconv.FormatInt(created.ID, 10))
+		code, out, errOut = runCLI(t, cliBin, gw.baseURL, admin,
+			"provider-models", "connectivity", "--id", strconv.FormatInt(created.ID, 10))
 		var probe connectivityResult
-		cliOK(t, "models connectivity", code, out, errOut, &probe)
+		cliOK(t, "provider-models connectivity", code, out, errOut, &probe)
 		if probe.OK {
 			t.Errorf("unreachable model expected ok=false, got %+v (stdout=%q)", probe, out)
 		}

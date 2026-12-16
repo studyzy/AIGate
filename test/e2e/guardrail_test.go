@@ -44,13 +44,14 @@ const (
 
 var guardrailRequestIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
-// postGuardrailChat 向数据面发一次非流式 chat 请求，返回状态码、响应头与响应体。
-func postGuardrailChat(t *testing.T, baseURL, apiKey, content string) (int, http.Header, []byte) {
+// postGuardrailChat 以指定下游名向数据面发一次非流式 chat 请求，返回状态码、响应头与响应体。
+// 下游名由用例在准备阶段生成（service_models.name_key 全局唯一），故作为参数传入。
+func postGuardrailChat(t *testing.T, baseURL, apiKey, model, content string) (int, http.Header, []byte) {
 	t.Helper()
 
 	req, err := http.NewRequest(http.MethodPost, baseURL+"/v1/chat/completions",
 		bytes.NewReader(mustJSON(t, map[string]any{
-			"model":    guardrailE2EModelID,
+			"model":    model,
 			"messages": []map[string]string{{"role": "user", "content": content}},
 		})))
 	if err != nil {
@@ -112,24 +113,21 @@ func TestE2E_GuardrailKeywordBlockThenLog(t *testing.T) {
 	db := openE2EDB(t, dsn)
 	waitFor(t, "database reachable", usagePollTimeout, db.Ping)
 
-	var apiKey string
+	var (
+		apiKey         string
+		downstreamName string
+	)
 	t.Run("1. create a model and a data-plane key", func(t *testing.T) {
-		modelRowID := createModel(t, gw.baseURL, adminAuth, map[string]any{
-			"provider":   "mock",
-			"model_id":   guardrailE2EModelID,
-			"model_name": guardrailE2EModelID,
-			"url":        upstream.URL() + "/v1",
-			"api_key":    upstreamAPIKey,
-			"model_type": "openai-completions",
-			"quota_day":  -1,
-			"enabled":    true,
-		})
+		// 数据面请求的 model 是下游名：先建上游部署、下游名与关联边。
+		var serviceModelID int64
+		_, serviceModelID, downstreamName = newDownstream(
+			t, gw.baseURL, guardrailE2EModelID, upstream.URL()+"/v1", "openai-completions", nil)
 		status, body := doRequest(t, http.MethodPost, gw.baseURL+"/admin/keys", adminAuth,
 			mustJSON(t, map[string]any{
 				"name":    "e2e-guardrail-key",
 				"user_id": 1,
 				"bindings": []map[string]any{
-					{"provider_model_id": modelRowID, "role": "primary"},
+					{"service_model_id": serviceModelID},
 				},
 			}))
 		if status != http.StatusCreated {
@@ -185,7 +183,7 @@ func TestE2E_GuardrailKeywordBlockThenLog(t *testing.T) {
 
 	var blockedRequestID string
 	t.Run("3. a matching request is blocked with the guardrail headers", func(t *testing.T) {
-		status, headers, body := postGuardrailChat(t, gw.baseURL, apiKey,
+		status, headers, body := postGuardrailChat(t, gw.baseURL, apiKey, downstreamName,
 			"please "+guardrailE2EBlockSay+" now")
 		if status != http.StatusBadRequest {
 			t.Fatalf("blocked chat expected 400, got %d, response: %s", status, body)
@@ -256,7 +254,7 @@ func TestE2E_GuardrailKeywordBlockThenLog(t *testing.T) {
 			t.Fatalf("PUT /admin/guardrails/{id} expected 200, got %d, response: %s", status, body)
 		}
 
-		status, headers, body := postGuardrailChat(t, gw.baseURL, apiKey,
+		status, headers, body := postGuardrailChat(t, gw.baseURL, apiKey, downstreamName,
 			"please "+guardrailE2EBlockSay+" now")
 		if status != http.StatusOK {
 			t.Fatalf("chat after switching to log expected 200, got %d, response: %s", status, body)

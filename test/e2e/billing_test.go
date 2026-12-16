@@ -68,26 +68,18 @@ const (
 	maxCostQuotaAttempts = 40
 )
 
-// newBillingModel 创建一把只用于计费用的模型：CNY 计价，绑定 mock 上游。
-// 各自带唯一 model_id，互不依赖、可任意顺序执行。
-func newBillingModel(t *testing.T, baseURL, mockURL, modelID string, extra map[string]any) int64 {
+// newBillingDownstream 创建一个只用于计费的下游名：CNY 计价的上游 + 同名下游名 + 一条边。
+//
+// 返回 (provider id, 下游 id, 下游名)：价目挂在上游（provider_model_id），
+// 数据面请求与密钥绑定用的是下游名。各用例用唯一的 baseName，互不依赖、可任意顺序执行。
+func newBillingDownstream(t *testing.T, baseURL, mockURL, baseName string, extra map[string]any) (int64, int64, string) {
 	t.Helper()
 
-	payload := map[string]any{
-		"provider":   "mock",
-		"model_id":   modelID,
-		"model_name": modelID,
-		"url":        mockURL + "/v1",
-		"api_key":    upstreamAPIKey,
-		"model_type": "openai-completions",
-		"quota_day":  -1,
-		"enabled":    true,
-		"currency":   "CNY",
-	}
+	modelExtra := map[string]any{"currency": "CNY"}
 	for k, v := range extra {
-		payload[k] = v
+		modelExtra[k] = v
 	}
-	return createModel(t, baseURL, adminToken, payload)
+	return newDownstream(t, baseURL, baseName, mockURL+"/v1", "openai-completions", modelExtra)
 }
 
 // billingCosts 是一次请求落库后的金额快照（微元）。
@@ -167,8 +159,13 @@ func TestE2E_BillingCostLoop(t *testing.T) {
 
 	// 金额配额（第 7 步）的密钥要在第 8 步按窗口复核，故提到外层。
 	var (
-		costModelID    int64
-		costQuotaKeyID int64
+		// costModelID 是上游模型 id：价目、用量与报表都按它（provider_model_id）聚合。
+		costModelID int64
+		// costServiceModelID / costDownstreamName 是同一个上游对外暴露的下游名，
+		// 数据面请求与密钥绑定用的是它们。
+		costServiceModelID int64
+		costDownstreamName string
+		costQuotaKeyID     int64
 	)
 
 	t.Run("1. a CNY model with an off-peak price and a CNY→USD rate", func(t *testing.T) {
@@ -188,10 +185,11 @@ func TestE2E_BillingCostLoop(t *testing.T) {
 			setPlatformCurrency(t, gw.baseURL, "USD")
 		}
 
-		costModelID = newBillingModel(t, gw.baseURL, mock.URL(), "billing-cost-loop", map[string]any{
-			"enable_peak_pricing": false,
-			"use_upstream_cost":   false,
-		})
+		costModelID, costServiceModelID, costDownstreamName = newBillingDownstream(
+			t, gw.baseURL, mock.URL(), "billing-cost-loop", map[string]any{
+				"enable_peak_pricing": false,
+				"use_upstream_cost":   false,
+			})
 
 		// 1 CNY = 0.14 USD：rate_micros 即 0.14 × 1e6。
 		createRate(t, gw.baseURL, "CNY", "USD", rateCNYToUSDMicros, effectiveAt)
@@ -208,7 +206,7 @@ func TestE2E_BillingCostLoop(t *testing.T) {
 	t.Run("2. one request is billed 2000 CNY micros and converted to 280 USD micros", func(t *testing.T) {
 		created := createKey(t, gw.baseURL, map[string]any{
 			"name": "billing-loop", "user_id": 1, "group_id": 0,
-			"bindings": []map[string]any{{"provider_model_id": costModelID, "role": "primary"}},
+			"bindings": []map[string]any{{"service_model_id": costServiceModelID}},
 		})
 		if created.Token == "" {
 			t.Fatal("keys create response is missing the one-time plaintext token")
@@ -216,7 +214,7 @@ func TestE2E_BillingCostLoop(t *testing.T) {
 		costQuotaKeyID = created.ID
 
 		status, body := postChatCompletion(t, gw.baseURL, created.Token, map[string]any{
-			"model":    "billing-cost-loop",
+			"model":    costDownstreamName,
 			"messages": []map[string]string{{"role": "user", "content": "hi"}},
 		})
 		if status != http.StatusOK {
@@ -391,10 +389,11 @@ func TestE2E_BillingCostLoop(t *testing.T) {
 	t.Run("7. a key-level month cost quota of 1 USD rejects with unit=cost", func(t *testing.T) {
 		// 第 2 步那个模型单笔只记 280 微元，攒满 1 USD 要上千次请求；
 		// 这里专门建一个高价模型，让十几次请求就跨过 1 USD（汇率复用第 1 步的 CNY→USD）。
-		quotaModelID := newBillingModel(t, gw.baseURL, mock.URL(), "billing-cost-quota", map[string]any{
-			"enable_peak_pricing": false,
-			"use_upstream_cost":   false,
-		})
+		quotaModelID, quotaServiceModelID, quotaDownstreamName := newBillingDownstream(
+			t, gw.baseURL, mock.URL(), "billing-cost-quota", map[string]any{
+				"enable_peak_pricing": false,
+				"use_upstream_cost":   false,
+			})
 		createPrice(t, gw.baseURL, quotaModelID, map[string]any{
 			"effective_at":          effectiveAt,
 			"offpeak_output_micros": 1_000_000_000,
@@ -404,7 +403,7 @@ func TestE2E_BillingCostLoop(t *testing.T) {
 		created := createKey(t, gw.baseURL, map[string]any{
 			"name": "billing-loop-quota", "user_id": 1, "group_id": 0,
 			"token_quota_rules": fmt.Sprintf(`[{"mode":"month","limit":%d,"unit":"cost"}]`, costQuotaLimitUnits),
-			"bindings":          []map[string]any{{"provider_model_id": quotaModelID, "role": "primary"}},
+			"bindings":          []map[string]any{{"service_model_id": quotaServiceModelID}},
 		})
 		if created.Token == "" {
 			t.Fatal("keys create response is missing the one-time plaintext token")
@@ -417,7 +416,7 @@ func TestE2E_BillingCostLoop(t *testing.T) {
 		var rejected bool
 		for i := 1; i <= maxCostQuotaAttempts; i++ {
 			status, body := postChatCompletion(t, gw.baseURL, created.Token, map[string]any{
-				"model":    "billing-cost-quota",
+				"model":    quotaDownstreamName,
 				"messages": []map[string]string{{"role": "user", "content": fmt.Sprintf("attempt %d", i)}},
 			})
 			if status == http.StatusTooManyRequests {
@@ -517,10 +516,11 @@ func TestE2E_BillingUpstreamReportedCost(t *testing.T) {
 
 	effectiveAt := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
 
-	modelRowID := newBillingModel(t, gw.baseURL, mock.URL(), "billing-upstream-cost", map[string]any{
-		"enable_peak_pricing": false,
-		"use_upstream_cost":   true,
-	})
+	modelRowID, serviceModelID, downstreamName := newBillingDownstream(
+		t, gw.baseURL, mock.URL(), "billing-upstream-cost", map[string]any{
+			"enable_peak_pricing": false,
+			"use_upstream_cost":   true,
+		})
 
 	// 故意配一份很贵的价目：若采信价目，100 token 会算出 100 × 20 元/百万 = 0.002 元 = 2_000 微元，
 	// 与上游自报的 3_500 微元（0.0035 元）不同，据此可区分两条取价路径。
@@ -531,11 +531,11 @@ func TestE2E_BillingUpstreamReportedCost(t *testing.T) {
 
 	created := createKey(t, gw.baseURL, map[string]any{
 		"name": "billing-upstream-cost", "user_id": 1, "group_id": 0,
-		"bindings": []map[string]any{{"provider_model_id": modelRowID, "role": "primary"}},
+		"bindings": []map[string]any{{"service_model_id": serviceModelID}},
 	})
 
 	status, body := postChatCompletion(t, gw.baseURL, created.Token, map[string]any{
-		"model":    "billing-upstream-cost",
+		"model":    downstreamName,
 		"messages": []map[string]string{{"role": "user", "content": "hi"}},
 	})
 	if status != http.StatusOK {
@@ -575,11 +575,12 @@ func TestE2E_Billing_ModelCurrencyEmptyUsesPriceCurrency(t *testing.T) {
 	waitFor(t, "database reachable", usagePollTimeout, db.Ping)
 
 	// 关键：currency 显式置空，模拟「只在价目里选了币种」的配置。
-	modelRowID := newBillingModel(t, gw.baseURL, mock.URL(), "billing-empty-currency", map[string]any{
-		"currency":            "",
-		"enable_peak_pricing": false,
-		"use_upstream_cost":   false,
-	})
+	modelRowID, serviceModelID, downstreamName := newBillingDownstream(
+		t, gw.baseURL, mock.URL(), "billing-empty-currency", map[string]any{
+			"currency":            "",
+			"enable_peak_pricing": false,
+			"use_upstream_cost":   false,
+		})
 
 	createPrice(t, gw.baseURL, modelRowID, map[string]any{
 		"currency":              "CNY",
@@ -589,11 +590,11 @@ func TestE2E_Billing_ModelCurrencyEmptyUsesPriceCurrency(t *testing.T) {
 
 	created := createKey(t, gw.baseURL, map[string]any{
 		"name": "billing-empty-currency", "user_id": 1, "group_id": 0,
-		"bindings": []map[string]any{{"provider_model_id": modelRowID, "role": "primary"}},
+		"bindings": []map[string]any{{"service_model_id": serviceModelID}},
 	})
 
 	status, body := postChatCompletion(t, gw.baseURL, created.Token, map[string]any{
-		"model":    "billing-empty-currency",
+		"model":    downstreamName,
 		"messages": []map[string]string{{"role": "user", "content": "hi"}},
 	})
 	if status != http.StatusOK {
@@ -626,8 +627,10 @@ func TestE2E_Billing_ModelCurrencyEmptyUsesPriceCurrency(t *testing.T) {
 // TestE2E_Billing_ModelCapabilitiesInModelList 验证四个能力字段能经管理面往返，
 // 并在数据面 GET /v1/models 下发给下游 Agent。
 //
-// 这些字段是纯能力声明：网关不据此做任何逻辑处理——因此断言的重点是「如实下发」，
-// 而不是任何转发行为变化。未配置时下发 null / false / null（区别于 0 与空数组）。
+// 能力声明挂在**下游名**（service_models）上：它是对外承诺的口径，与具体路由到哪个
+// 上游无关。这些字段是纯能力声明，网关不据此做任何逻辑处理——因此断言的重点是
+// 「如实下发」，而不是任何转发行为变化。未配置时下发 null / false / null
+// （区别于 0 与空数组）。
 func TestE2E_Billing_ModelCapabilitiesInModelList(t *testing.T) {
 	bin := requireEnv(t, envBinKey)
 	dsn := requireEnv(t, envDSNKey)
@@ -636,33 +639,38 @@ func TestE2E_Billing_ModelCapabilitiesInModelList(t *testing.T) {
 	t.Cleanup(openAIMock.Close)
 	gw := startGateway(t, bin, dsn)
 
-	// 配了能力的模型。
-	richID := createModel(t, gw.baseURL, adminToken, map[string]any{
-		"provider":          "mock",
-		"model_id":          "cap-rich",
-		"model_name":        "rich",
-		"url":               openAIMock.URL() + "/v1",
-		"api_key":           upstreamAPIKey,
-		"model_type":        "openai-completions",
-		"context_window":    200000,
-		"max_output_tokens": 64000,
-		"supports_image":    true,
-		"effort_levels":     []string{"medium", "low", "high"},
+	// 两个上游（下游名各自一条边），能力声明分别挂在两个下游名上。
+	richProviderID := createModel(t, gw.baseURL, adminToken, map[string]any{
+		"provider": "mock", "model_id": "cap-rich-upstream", "model_name": "cap-rich-upstream",
+		"url": openAIMock.URL() + "/v1", "model_type": "openai-completions", "quota_day": -1, "enabled": true,
 	})
-	// 一项能力都没配的模型：用于钉住「未声明」的下发形状。
-	bareID := createModel(t, gw.baseURL, adminToken, map[string]any{
-		"provider":   "mock",
-		"model_id":   "cap-bare",
-		"model_name": "bare",
-		"url":        openAIMock.URL() + "/v1",
-		"api_key":    upstreamAPIKey,
-		"model_type": "openai-completions",
+	bareProviderID := createModel(t, gw.baseURL, adminToken, map[string]any{
+		"provider": "mock", "model_id": "cap-bare-upstream", "model_name": "cap-bare-upstream",
+		"url": openAIMock.URL() + "/v1", "model_type": "openai-completions", "quota_day": -1, "enabled": true,
 	})
 
+	// 配了能力的下游名（effort 故意乱序给出，服务端应按阶梯归一化）。
+	richName := uniqueServiceModelName("cap-rich")
+	richID := createServiceModel(t, gw.baseURL, richName, "decision",
+		map[string]any{"decision_model_id": richProviderID},
+		map[string]any{
+			"context_window":    200000,
+			"max_output_tokens": 64000,
+			"supports_image":    true,
+			"effort_levels":     []string{"medium", "low", "high"},
+		})
+	createTarget(t, gw.baseURL, richID, richProviderID, "global", 0)
+
+	// 一项能力都没配的下游名：用于钉住「未声明」的下发形状。
+	bareName := uniqueServiceModelName("cap-bare")
+	bareID := createServiceModel(t, gw.baseURL, bareName, "decision",
+		map[string]any{"decision_model_id": bareProviderID}, nil)
+	createTarget(t, gw.baseURL, bareID, bareProviderID, "global", 0)
+
 	// 管理面往返：effort 由服务端按阶梯升序归一化，而不是照抄入参顺序。
-	status, raw := adminJSON(t, gw.baseURL, http.MethodGet, fmt.Sprintf("/admin/models/%d", richID), nil)
+	status, raw := adminJSON(t, gw.baseURL, http.MethodGet, fmt.Sprintf("/admin/service-models/%d", richID), nil)
 	if status != http.StatusOK {
-		t.Fatalf("get model expected 200, got %d: %s", status, raw)
+		t.Fatalf("get service model expected 200, got %d: %s", status, raw)
 	}
 	var model struct {
 		ContextWindow   int      `json:"context_window"`
@@ -671,10 +679,10 @@ func TestE2E_Billing_ModelCapabilitiesInModelList(t *testing.T) {
 		EffortLevels    []string `json:"effort_levels"`
 	}
 	if err := json.Unmarshal(raw, &model); err != nil {
-		t.Fatalf("decode model: %v", err)
+		t.Fatalf("decode service model: %v", err)
 	}
 	if model.ContextWindow != 200000 || model.MaxOutputTokens != 64000 || !model.SupportsImage {
-		t.Fatalf("model capabilities did not round-trip: %s", raw)
+		t.Fatalf("service model capabilities did not round-trip: %s", raw)
 	}
 	if len(model.EffortLevels) != 3 || model.EffortLevels[0] != "low" || model.EffortLevels[2] != "high" {
 		t.Fatalf("effort_levels = %v, want [low medium high]", model.EffortLevels)
@@ -685,8 +693,8 @@ func TestE2E_Billing_ModelCapabilitiesInModelList(t *testing.T) {
 		"name":    "caps-key",
 		"user_id": owner.ID,
 		"bindings": []map[string]any{
-			{"provider_model_id": richID, "role": "primary"},
-			{"provider_model_id": bareID, "role": "fallback"},
+			{"service_model_id": richID},
+			{"service_model_id": bareID},
 		},
 	})
 
@@ -698,32 +706,32 @@ func TestE2E_Billing_ModelCapabilitiesInModelList(t *testing.T) {
 		}
 	}
 
-	rich, ok := byID["cap-rich"]
+	rich, ok := byID[richName]
 	if !ok {
-		t.Fatalf("/v1/models is missing cap-rich: %v", models)
+		t.Fatalf("/v1/models is missing %q: %v", richName, models)
 	}
 	if rich["context_window"] != float64(200000) || rich["max_output_tokens"] != float64(64000) {
-		t.Fatalf("cap-rich limits = %v / %v", rich["context_window"], rich["max_output_tokens"])
+		t.Fatalf("%s limits = %v / %v", richName, rich["context_window"], rich["max_output_tokens"])
 	}
 	if rich["supports_image"] != true {
-		t.Fatalf("cap-rich supports_image = %v, want true", rich["supports_image"])
+		t.Fatalf("%s supports_image = %v, want true", richName, rich["supports_image"])
 	}
 	levels, ok := rich["effort_levels"].([]any)
 	if !ok || len(levels) != 3 || levels[0] != "low" || levels[1] != "medium" || levels[2] != "high" {
-		t.Fatalf("cap-rich effort_levels = %v, want [low medium high]", rich["effort_levels"])
+		t.Fatalf("%s effort_levels = %v, want [low medium high]", richName, rich["effort_levels"])
 	}
 
-	bare, ok := byID["cap-bare"]
+	bare, ok := byID[bareName]
 	if !ok {
-		t.Fatalf("/v1/models is missing cap-bare: %v", models)
+		t.Fatalf("/v1/models is missing %q: %v", bareName, models)
 	}
 	for _, field := range []string{"context_window", "max_output_tokens", "effort_levels"} {
 		if v, present := bare[field]; !present || v != nil {
-			t.Fatalf("cap-bare %s = %v (present=%v), want an explicit null", field, v, present)
+			t.Fatalf("%s %s = %v (present=%v), want an explicit null", bareName, field, v, present)
 		}
 	}
 	if bare["supports_image"] != false {
-		t.Fatalf("cap-bare supports_image = %v, want false", bare["supports_image"])
+		t.Fatalf("%s supports_image = %v, want false", bareName, bare["supports_image"])
 	}
 }
 

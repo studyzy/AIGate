@@ -121,16 +121,9 @@ func TestE2E_MySQLFreshInit(t *testing.T) {
 
 		gw := startGateway(t, bin, freshDSN)
 
-		modelID := createModel(t, gw.baseURL, adminToken, map[string]any{
-			"provider":   "mock",
-			"model_id":   openAIModelID,
-			"model_name": openAIModelID,
-			"url":        mock.URL() + "/v1",
-			"api_key":    upstreamAPIKey,
-			"model_type": "openai-completions",
-			"quota_day":  -1,
-			"enabled":    true,
-		})
+		// 干净库里先建上游部署、下游名与关联边：数据面请求的是下游名。
+		modelID, serviceModelID, downstreamName := newDownstream(
+			t, gw.baseURL, openAIModelID, mock.URL()+"/v1", "openai-completions", nil)
 		if modelID == 0 {
 			t.Fatalf("createModel returned id 0 on a fresh install")
 		}
@@ -141,14 +134,14 @@ func TestE2E_MySQLFreshInit(t *testing.T) {
 		key := createKey(t, gw.baseURL, map[string]any{
 			"name":     "fresh-init",
 			"user_id":  owner.ID,
-			"bindings": []map[string]any{{"provider_model_id": modelID, "role": "primary"}},
+			"bindings": []map[string]any{{"service_model_id": serviceModelID}},
 		})
 		if key.Token == "" {
 			t.Fatalf("key creation on a fresh install returned an empty token")
 		}
 
 		status, body := postChatCompletion(t, gw.baseURL, key.Token, map[string]any{
-			"model":    openAIModelID,
+			"model":    downstreamName,
 			"messages": []map[string]any{{"role": "user", "content": "hello"}},
 		})
 		if status != 200 {

@@ -51,7 +51,7 @@ func m2PostChatWithHeader(t *testing.T, baseURL, key string, payload map[string]
 	return resp.StatusCode, resp.Header, body
 }
 
-// connectivityResult 是连通性探测端点（POST /admin/models/{id}/connectivity）的响应。
+// connectivityResult 是连通性探测端点（POST /admin/provider-models/{id}/connectivity）的响应。
 type connectivityResult struct {
 	OK        bool   `json:"ok"`
 	LatencyMS int64  `json:"latency_ms"`
@@ -95,7 +95,9 @@ func m3bImportPayload(dryRun bool, upstreamURL string) map[string]any {
 		},
 		"credentials": []map[string]any{
 			{
-				"name": "m3b-cred",
+				// 与第 1 步手工建的 "m3b-cred" 刻意不同名：同名会被幂等键判为已存在而 skipped，
+				// 那样既测不到「凭据被导入」，也会让 created 的计数断言失真。
+				"name": "m3b-legacy-cred",
 				"secrets": []map[string]any{
 					{"key": "Authorization", "value": "sk-legacy-upstream", "location": "header"},
 				},
@@ -105,12 +107,12 @@ func m3bImportPayload(dryRun bool, upstreamURL string) map[string]any {
 		"provider_models": []map[string]any{
 			{
 				"provider": "mock", "model_id": "m3b-legacy", "model_name": "m3b-legacy",
-				"url": upstreamURL + "/v1", "credential": "m3b-cred",
+				"url": upstreamURL + "/v1", "credential": "m3b-legacy-cred",
 				"model_type": "openai-completions", "quota_day": -1, "enabled": true,
 			},
 			{
 				"provider": "mock", "model_id": "m3b-decider", "model_name": "m3b-decider",
-				"url": upstreamURL + "/v1", "credential": "m3b-cred",
+				"url": upstreamURL + "/v1", "credential": "m3b-legacy-cred",
 				"model_type": "openai-decisions", "quota_day": -1, "enabled": true,
 			},
 		},
@@ -149,16 +151,9 @@ func TestE2E_Admin_QuotaAndUsage(t *testing.T) {
 	gw := startGateway(t, bin, dsn)
 	adminAuth := adminToken
 
-	modelID := createModel(t, gw.baseURL, adminAuth, map[string]any{
-		"provider":   "mock",
-		"model_id":   openAIModelID,
-		"model_name": openAIModelID,
-		"url":        mock.URL() + "/v1",
-		"api_key":    upstreamAPIKey,
-		"model_type": "openai-completions",
-		"quota_day":  -1,
-		"enabled":    true,
-	})
+	// 数据面请求的 model 是下游名：先建上游部署、下游名与关联边，再把它绑到密钥上。
+	_, serviceModelID, downstreamName := newDownstream(t, gw.baseURL, openAIModelID, mock.URL()+"/v1",
+		"openai-completions", nil)
 
 	var (
 		userID   int64
@@ -179,10 +174,10 @@ func TestE2E_Admin_QuotaAndUsage(t *testing.T) {
 	t.Run(
 		"2. limited-group key: the first request is allowed, exceeding the quota returns 429 (with Retry-After)",
 		func(t *testing.T) {
-			_, key := m2CreateKey(t, gw.baseURL, adminAuth, userID, limitedG, modelID)
+			_, key := m2CreateKey(t, gw.baseURL, adminAuth, userID, limitedG, serviceModelID)
 
 			status, _, body := m2PostChatWithHeader(t, gw.baseURL, key, map[string]any{
-				"model":    openAIModelID,
+				"model":    downstreamName,
 				"messages": []map[string]string{{"role": "user", "content": "hi"}},
 			})
 			if status != http.StatusOK {
@@ -204,7 +199,7 @@ func TestE2E_Admin_QuotaAndUsage(t *testing.T) {
 			})
 
 			status, header, body := m2PostChatWithHeader(t, gw.baseURL, key, map[string]any{
-				"model":    openAIModelID,
+				"model":    downstreamName,
 				"messages": []map[string]string{{"role": "user", "content": "hi again"}},
 			})
 			if status != http.StatusTooManyRequests {
@@ -222,9 +217,9 @@ func TestE2E_Admin_QuotaAndUsage(t *testing.T) {
 	)
 
 	t.Run("3. keys in the explicitly unlimited group are not affected by the policy", func(t *testing.T) {
-		_, key := m2CreateKey(t, gw.baseURL, adminAuth, userID, unlimG, modelID)
+		_, key := m2CreateKey(t, gw.baseURL, adminAuth, userID, unlimG, serviceModelID)
 		status, _, body := m2PostChatWithHeader(t, gw.baseURL, key, map[string]any{
-			"model":    openAIModelID,
+			"model":    downstreamName,
 			"messages": []map[string]string{{"role": "user", "content": "hi"}},
 		})
 		if status != http.StatusOK {
@@ -399,16 +394,8 @@ func TestE2E_Admin_KeyLevelQuota(t *testing.T) {
 	gw := startGateway(t, bin, dsn)
 	adminAuth := adminToken
 
-	modelID := createModel(t, gw.baseURL, adminAuth, map[string]any{
-		"provider":   "mock",
-		"model_id":   openAIModelID,
-		"model_name": openAIModelID,
-		"url":        mock.URL() + "/v1",
-		"api_key":    upstreamAPIKey,
-		"model_type": "openai-completions",
-		"quota_day":  -1,
-		"enabled":    true,
-	})
+	_, serviceModelID, downstreamName := newDownstream(t, gw.baseURL, openAIModelID, mock.URL()+"/v1",
+		"openai-completions", nil)
 
 	t.Run("6. key-level quota: token_quota_rules on the key -> 429 with Retry-After", func(t *testing.T) {
 		// 独立用户（无分组，避免用户级规则干扰），仅密钥级 day=5。
@@ -417,14 +404,14 @@ func TestE2E_Admin_KeyLevelQuota(t *testing.T) {
 		created := createKey(t, gw.baseURL, map[string]any{
 			"name": "m2-keyquota", "user_id": u.ID,
 			"token_quota_rules": `[{"mode":"day","limit":5}]`,
-			"bindings":          []map[string]any{{"provider_model_id": modelID, "role": "primary"}},
+			"bindings":          []map[string]any{{"service_model_id": serviceModelID}},
 		})
 		if created.Token == "" {
 			t.Fatal("keys create response is missing the one-time plaintext token")
 		}
 
 		st, _, b := m2PostChatWithHeader(t, gw.baseURL, created.Token, map[string]any{
-			"model":    openAIModelID,
+			"model":    downstreamName,
 			"messages": []map[string]string{{"role": "user", "content": "hi"}},
 		})
 		if st != http.StatusOK {
@@ -455,7 +442,7 @@ func TestE2E_Admin_KeyLevelQuota(t *testing.T) {
 		})
 
 		st, header, b := m2PostChatWithHeader(t, gw.baseURL, created.Token, map[string]any{
-			"model":    openAIModelID,
+			"model":    downstreamName,
 			"messages": []map[string]string{{"role": "user", "content": "hi again"}},
 		})
 		if st != http.StatusTooManyRequests {
@@ -480,16 +467,8 @@ func TestE2E_Admin_GroupQuotaOverride(t *testing.T) {
 	gw := startGateway(t, bin, dsn)
 	adminAuth := adminToken
 
-	modelID := createModel(t, gw.baseURL, adminAuth, map[string]any{
-		"provider":   "mock",
-		"model_id":   openAIModelID,
-		"model_name": openAIModelID,
-		"url":        mock.URL() + "/v1",
-		"api_key":    upstreamAPIKey,
-		"model_type": "openai-completions",
-		"quota_day":  -1,
-		"enabled":    true,
-	})
+	_, serviceModelID, downstreamName := newDownstream(t, gw.baseURL, openAIModelID, mock.URL()+"/v1",
+		"openai-completions", nil)
 
 	t.Run("7. group-level global quota override: the group's own rules apply and count per group", func(t *testing.T) {
 		// 组 G 显式全局规则（day=5）；站点保持默认不限 → 只有组规则生效。
@@ -501,10 +480,10 @@ func TestE2E_Admin_GroupQuotaOverride(t *testing.T) {
 
 		u := createUser(t, gw.baseURL, "m2-goverride-user", g.ID)
 
-		_, key := m2CreateKey(t, gw.baseURL, adminAuth, u.ID, g.ID, modelID)
+		_, key := m2CreateKey(t, gw.baseURL, adminAuth, u.ID, g.ID, serviceModelID)
 
 		st, _, b := m2PostChatWithHeader(t, gw.baseURL, key, map[string]any{
-			"model":    openAIModelID,
+			"model":    downstreamName,
 			"messages": []map[string]string{{"role": "user", "content": "hi"}},
 		})
 		if st != http.StatusOK {
@@ -534,7 +513,7 @@ func TestE2E_Admin_GroupQuotaOverride(t *testing.T) {
 		})
 
 		st, _, b = m2PostChatWithHeader(t, gw.baseURL, key, map[string]any{
-			"model":    openAIModelID,
+			"model":    downstreamName,
 			"messages": []map[string]string{{"role": "user", "content": "hi again"}},
 		})
 		if st != http.StatusTooManyRequests {
@@ -560,29 +539,25 @@ func TestE2E_Admin_CredentialAndImport(t *testing.T) {
 	waitFor(t, "database reachable", usagePollTimeout, db.Ping)
 
 	var (
-		credModelRowID int64
-		downModelRowID int64
+		credModelRowID     int64
+		credServiceModelID int64
+		downModelRowID     int64
+		credModelName      string
 	)
 	const credModelID = "mock-cred-e2e"
 	t.Run(
 		"1. credential + encrypted storage: forwarding uses the credential secret and stores it as ciphertext",
 		func(t *testing.T) {
 			credID := m3bCreateCredential(t, gw.baseURL, adminAuth, "m3b-cred", credSecretE2E)
-			credModelRowID = createModel(t, gw.baseURL, adminAuth, map[string]any{
-				"provider":      "mock",
-				"model_id":      credModelID,
-				"model_name":    credModelID,
-				"url":           openAIMock.URL() + "/v1",
-				"api_key":       "",
-				"credential_id": credID,
-				"model_type":    "openai-completions",
-				"quota_day":     -1,
-				"enabled":       true,
-			})
+			// 上游鉴权只经 credential_id：模型行不自带任何密钥。
+			credModelRowID, credServiceModelID, credModelName = newDownstream(
+				t, gw.baseURL, credModelID, openAIMock.URL()+"/v1", "openai-completions",
+				map[string]any{"credential_id": credID},
+			)
 
 			credKey := createKey(t, gw.baseURL, map[string]any{
 				"name": "m3b-cred-key", "user_id": 1,
-				"bindings": []map[string]any{{"provider_model_id": credModelRowID, "role": "primary"}},
+				"bindings": []map[string]any{{"service_model_id": credServiceModelID}},
 			})
 			key := credKey
 			if key.Token == "" {
@@ -591,7 +566,7 @@ func TestE2E_Admin_CredentialAndImport(t *testing.T) {
 
 			// 转发成功，且 mock 收到的是凭据中的 header 密钥。
 			status, respBody := postChatCompletion(t, gw.baseURL, key.Token, map[string]any{
-				"model":    credModelID,
+				"model":    credModelName,
 				"messages": []map[string]string{{"role": "user", "content": "hi"}},
 			})
 			if status != http.StatusOK {
@@ -623,17 +598,11 @@ func TestE2E_Admin_CredentialAndImport(t *testing.T) {
 			}
 
 			// provider_models 上根本没有密钥列（双通道删除后密钥只在凭据里）。
-			// 用 information_schema 断言列不存在，比「读到空串」更强：列要是回来了就会红。
-			var apiKeyCols int
-			if err := db.QueryRow(
-				`SELECT COUNT(*) FROM information_schema.columns
-				  WHERE table_schema = DATABASE() AND table_name = 'provider_models'
-				    AND column_name IN ('api_key','user_key_required')`,
-			).Scan(&apiKeyCols); err != nil {
-				t.Fatalf("inspect provider_models columns: %v", err)
-			}
-			if apiKeyCols != 0 {
-				t.Errorf("provider_models still carries %d removed secret column(s)", apiKeyCols)
+			// 直接问 schema 要列清单，比「读到空串」更强：列要是回来了就会红。
+			for _, gone := range []string{"api_key", "user_key_required"} {
+				if tableHasColumn(t, db, "provider_models", gone) {
+					t.Errorf("provider_models still carries the removed secret column %q", gone)
+				}
 			}
 		},
 	)
@@ -726,7 +695,7 @@ func TestE2E_Admin_CredentialAndImport(t *testing.T) {
 		func(t *testing.T) {
 			var okResp connectivityResult
 			adminCLI(t, requireEnv(t, envCLIBinKey), gw.baseURL, &okResp,
-				"models", "connectivity", "--id", strconv.FormatInt(credModelRowID, 10))
+				"provider-models", "connectivity", "--id", strconv.FormatInt(credModelRowID, 10))
 			if !okResp.OK || okResp.LatencyMS < 1 {
 				t.Errorf("the reachable model expected ok=true and latency_ms>=1, got %+v", okResp)
 			}
@@ -736,7 +705,6 @@ func TestE2E_Admin_CredentialAndImport(t *testing.T) {
 				"model_id":   "mock-down-e2e",
 				"model_name": "mock-down-e2e",
 				"url":        "http://127.0.0.1:1/v1",
-				"api_key":    "sk-down-upstream",
 				"model_type": "openai-completions",
 				"quota_day":  -1,
 				"enabled":    true,
@@ -744,7 +712,7 @@ func TestE2E_Admin_CredentialAndImport(t *testing.T) {
 			// 不可达也是 HTTP 200（结论在响应体里），因此 CLI 仍应退出 0 并原样输出该结论。
 			var down connectivityResult
 			adminCLI(t, requireEnv(t, envCLIBinKey), gw.baseURL, &down,
-				"models", "connectivity", "--id", strconv.FormatInt(downModelRowID, 10))
+				"provider-models", "connectivity", "--id", strconv.FormatInt(downModelRowID, 10))
 			if down.OK || down.ErrorKind != "network_unreachable" {
 				t.Errorf("the unreachable model expected ok=false kind=network_unreachable, got %+v", down)
 			}
@@ -772,9 +740,9 @@ func TestE2E_Admin_CredentialAndImport(t *testing.T) {
 
 		// 单密钥趋势：建用户 + 密钥 + 一次真实转发，再按用户 token 查询。
 		u := createUser(t, gw.baseURL, "m3b-trend-user", 0)
-		trendKeyID, keyTok := m2CreateKey(t, gw.baseURL, adminAuth, u.ID, 0, credModelRowID)
+		trendKeyID, keyTok := m2CreateKey(t, gw.baseURL, adminAuth, u.ID, 0, credServiceModelID)
 		status, respBody := postChatCompletion(t, gw.baseURL, keyTok, map[string]any{
-			"model":    credModelID,
+			"model":    credModelName,
 			"messages": []map[string]string{{"role": "user", "content": "trend"}},
 		})
 		if status != http.StatusOK {
@@ -826,7 +794,6 @@ func TestE2E_Admin_CredentialAndImport(t *testing.T) {
 }
 
 func TestE2E_Admin_KeyTTLAndBindingPromotion(t *testing.T) {
-	const credModelID = "m3b-ttl-model"
 	bin := requireEnv(t, envBinKey)
 	dsn := requireEnv(t, envDSNKey)
 
@@ -839,24 +806,17 @@ func TestE2E_Admin_KeyTTLAndBindingPromotion(t *testing.T) {
 	db := openE2EDB(t, dsn)
 	waitFor(t, "database reachable", usagePollTimeout, db.Ping)
 
-	// 本组共享的夹具：一个引用凭据的可用模型（TTL 与绑定提升用例的绑定目标）。
+	// 本组共享的夹具：一个引用凭据的可用下游名（TTL 用例的绑定目标）。
 	credID := m3bCreateCredential(t, gw.baseURL, adminAuth, "m3b-ttl-cred", credSecretE2E)
-	credModelRowID := createModel(t, gw.baseURL, adminAuth, map[string]any{
-		"provider":      "mock",
-		"model_id":      "m3b-ttl-model",
-		"model_name":    "m3b-ttl-model",
-		"url":           openAIMock.URL() + "/v1",
-		"api_key":       "",
-		"credential_id": credID,
-		"model_type":    "openai-completions",
-		"quota_day":     -1,
-		"enabled":       true,
-	})
+	_, credServiceModelID, credModelName := newDownstream(
+		t, gw.baseURL, "m3b-ttl-model", openAIMock.URL()+"/v1", "openai-completions",
+		map[string]any{"credential_id": credID},
+	)
 	t.Run("5. key TTL: an expired key is rejected and recorded; clearing the TTL restores access", func(t *testing.T) {
 		key := createKey(t, gw.baseURL, map[string]any{
 			"name": "m3b-ttl-key", "user_id": 1,
 			"expires_at": time.Now().Add(-time.Minute).UTC().Format(time.RFC3339),
-			"bindings":   []map[string]any{{"provider_model_id": credModelRowID, "role": "primary"}},
+			"bindings":   []map[string]any{{"service_model_id": credServiceModelID}},
 		})
 		if key.Token == "" {
 			t.Fatal("keys create response is missing the one-time plaintext token")
@@ -864,7 +824,7 @@ func TestE2E_Admin_KeyTTLAndBindingPromotion(t *testing.T) {
 
 		// 数据面：过期密钥按「无效凭据」口径拒绝。
 		status, respBody := postChatCompletion(t, gw.baseURL, key.Token, map[string]any{
-			"model":    credModelID,
+			"model":    credModelName,
 			"messages": []map[string]string{{"role": "user", "content": "hi"}},
 		})
 		if status != http.StatusUnauthorized {
@@ -893,7 +853,7 @@ func TestE2E_Admin_KeyTTLAndBindingPromotion(t *testing.T) {
 			"--data", "@"+cliDataFile(t, "clear-ttl.json", map[string]any{"expires_at": nil}))
 
 		status, respBody = postChatCompletion(t, gw.baseURL, key.Token, map[string]any{
-			"model":    credModelID,
+			"model":    credModelName,
 			"messages": []map[string]string{{"role": "user", "content": "hi"}},
 		})
 		if status != http.StatusOK {
@@ -901,42 +861,75 @@ func TestE2E_Admin_KeyTTLAndBindingPromotion(t *testing.T) {
 		}
 	})
 
-	t.Run("6. deleting the primary model promotes the remaining fallback binding", func(t *testing.T) {
-		modelA := createModel(t, gw.baseURL, adminAuth, map[string]any{
-			"provider": "mock", "model_id": "m3b-promote-a", "model_name": "m3b-promote-a",
-			"url": openAIMock.URL() + "/v1", "api_key": "sk-mock-upstream",
-			"model_type": "openai-completions", "quota_day": -1, "enabled": true,
-		})
+	// 「删除 primary 后 fallback 提升」这条用例在新契约里没有对象：绑定不再有
+	// role / sort_order，密钥只声明「可见哪个下游名」，具体走哪个上游由该下游名的
+	// 关联边按 (priority, provider_model_id) 决定。等价的语义改写为：
+	//   1) 一个下游名挂两条边，priority 小的先被选中；
+	//   2) 被边引用的上游不许删（409 引用保护，避免下游名静默变成「无可用上游」）；
+	//   3) 摘掉那条边之后，同一请求改由剩下的边承接。
+	t.Run("6. a downstream name follows its edge priority, and a referenced upstream cannot be deleted", func(t *testing.T) {
+		_, serviceModelID, downstreamName := newDownstream(
+			t, gw.baseURL, "m3b-priority", openAIMock.URL()+"/v1", "openai-completions", nil)
 		modelB := createModel(t, gw.baseURL, adminAuth, map[string]any{
-			"provider": "mock", "model_id": "m3b-promote-b", "model_name": "m3b-promote-b",
-			"url": openAIMock.URL() + "/v1", "api_key": "sk-mock-upstream",
+			"provider": "mock", "model_id": "m3b-priority-b", "model_name": "m3b-priority-b",
+			"url":        openAIMock.URL() + "/v1",
 			"model_type": "openai-completions", "quota_day": -1, "enabled": true,
 		})
+		// 第二条边优先级更大：候选按 (priority, provider_model_id) 排序，它排在后面。
+		createTarget(t, gw.baseURL, serviceModelID, modelB, "global", 5)
+
 		key := createKey(t, gw.baseURL, map[string]any{
-			"name": "m3b-promote-key", "user_id": 1,
-			"bindings": []map[string]any{
-				{"provider_model_id": modelA, "role": "primary"},
-				{"provider_model_id": modelB, "role": "fallback", "sort_order": 5},
-			},
+			"name": "m3b-priority-key", "user_id": 1,
+			"bindings": []map[string]any{{"service_model_id": serviceModelID}},
 		})
 		if key.Token == "" {
 			t.Fatal("keys create response is missing the one-time plaintext token")
 		}
 
-		// 删除 primary 模型 → 剩余 fallback 自动提升；未指定 model 的请求应命中 B。
-		adminCLI(t, requireEnv(t, envCLIBinKey), gw.baseURL, nil, "models", "delete", "--id", strconv.FormatInt(modelA, 10))
+		upstreamModel := func() any {
+			var sent map[string]any
+			if err := json.Unmarshal(openAIMock.lastRequest().Body, &sent); err != nil {
+				t.Fatalf("failed to parse the recorded upstream body: %v", err)
+			}
+			return sent["model"]
+		}
+
+		// 第一条边（priority=0）先被选中。
 		status, respBody := postChatCompletion(t, gw.baseURL, key.Token, map[string]any{
+			"model":    downstreamName,
 			"messages": []map[string]string{{"role": "user", "content": "hi"}},
 		})
 		if status != http.StatusOK {
-			t.Fatalf("forwarding after promotion expected 200, got %d, response: %s", status, respBody)
+			t.Fatalf("forwarding before detaching expected 200, got %d, response: %s", status, respBody)
 		}
-		var sent map[string]any
-		if err := json.Unmarshal(openAIMock.lastRequest().Body, &sent); err != nil {
-			t.Fatalf("failed to parse the recorded upstream body: %v", err)
+		if got := upstreamModel(); got != "m3b-priority" {
+			t.Errorf("the first edge should serve the request, upstream model = %v, want m3b-priority", got)
 		}
-		if sent["model"] != "m3b-promote-b" {
-			t.Errorf("the promoted binding should be used, upstream model = %v, want m3b-promote-b", sent["model"])
+
+		// 被边引用的上游不许删：删掉会让下游名静默变成「无可用上游」。
+		edges := listTargets(t, gw.baseURL, serviceModelID)
+		if len(edges) != 2 {
+			t.Fatalf("the downstream should carry 2 edges before detaching, got %d: %+v", len(edges), edges)
+		}
+		firstProviderID := edges[0].ProviderModelID
+		delStatus, delBody := doRequest(t, http.MethodDelete,
+			fmt.Sprintf("%s/admin/provider-models/%d", gw.baseURL, firstProviderID), adminToken, nil)
+		if delStatus != http.StatusConflict {
+			t.Fatalf("deleting an upstream referenced by a service model target expected 409, got %d, response: %s",
+				delStatus, delBody)
+		}
+
+		// 摘掉优先级最高的那条边，同一请求改由剩下的边承接。
+		detachTarget(t, gw.baseURL, serviceModelID, firstProviderID)
+		status, respBody = postChatCompletion(t, gw.baseURL, key.Token, map[string]any{
+			"model":    downstreamName,
+			"messages": []map[string]string{{"role": "user", "content": "hi"}},
+		})
+		if status != http.StatusOK {
+			t.Fatalf("forwarding after detaching expected 200, got %d, response: %s", status, respBody)
+		}
+		if got := upstreamModel(); got != "m3b-priority-b" {
+			t.Errorf("the remaining edge should serve the request, upstream model = %v, want m3b-priority-b", got)
 		}
 	})
 }
@@ -951,40 +944,27 @@ func TestE2E_Admin_ModelsAndForwardingFixture(t *testing.T) {
 	t.Cleanup(anthropicMock.Close)
 
 	gw := startGateway(t, bin, dsn)
-	adminAuth := adminToken
 
 	var (
-		openAIModelRowID    int64
-		anthropicModelRowID int64
-		apiKeyPlaintext     string
-		apiKeyPrefix        string
+		openAIModelRowID        int64
+		anthropicModelRowID     int64
+		openAIServiceModelID    int64
+		anthropicServiceModelID int64
+		openAIDownstreamName    string
+		anthropicDownstreamName string
+		apiKeyPlaintext         string
+		apiKeyPrefix            string
 	)
 
 	t.Run("1. create two models", func(t *testing.T) {
-		openAIModelRowID = createModel(t, gw.baseURL, adminAuth, map[string]any{
-			"provider":   "mock",
-			"model_id":   openAIModelID,
-			"model_name": openAIModelID,
-			// OpenAI 兼容端点的 base url 带 /v1，网关会拼 /chat/completions。
-			"url":        openAIMock.URL() + "/v1",
-			"api_key":    upstreamAPIKey,
-			"model_type": "openai-completions",
-			"quota_day":  -1,
-			"enabled":    true,
-		})
+		// OpenAI 兼容端点的 base url 带 /v1，网关会拼 /chat/completions。
+		openAIModelRowID, openAIServiceModelID, openAIDownstreamName = newDownstream(
+			t, gw.baseURL, openAIModelID, openAIMock.URL()+"/v1", "openai-completions", nil)
 		t.Logf("OpenAI-type model row id=%d", openAIModelRowID)
 
-		anthropicModelRowID = createModel(t, gw.baseURL, adminAuth, map[string]any{
-			"provider":   "mock",
-			"model_id":   anthropicModelID,
-			"model_name": anthropicModelID,
-			// Anthropic 端点不带 /v1，网关会拼 /v1/messages。
-			"url":        anthropicMock.URL(),
-			"api_key":    upstreamAPIKey,
-			"model_type": "anthropic-messages",
-			"quota_day":  -1,
-			"enabled":    true,
-		})
+		// Anthropic 端点不带 /v1，网关会拼 /v1/messages。
+		anthropicModelRowID, anthropicServiceModelID, anthropicDownstreamName = newDownstream(
+			t, gw.baseURL, anthropicModelID, anthropicMock.URL(), "anthropic-messages", nil)
 		t.Logf("Anthropic-type model row id=%d", anthropicModelRowID)
 
 		if openAIModelRowID == anthropicModelRowID {
@@ -999,8 +979,8 @@ func TestE2E_Admin_ModelsAndForwardingFixture(t *testing.T) {
 			"group_id":   0,
 			"max_tokens": 0,
 			"bindings": []map[string]any{
-				{"provider_model_id": openAIModelRowID, "role": "primary"},
-				{"provider_model_id": anthropicModelRowID, "role": "fallback"},
+				{"service_model_id": openAIServiceModelID},
+				{"service_model_id": anthropicServiceModelID},
 			},
 		})
 		if !strings.HasPrefix(resp.Token, "sk-") {
@@ -1032,7 +1012,8 @@ func TestE2E_Admin_ModelsAndForwardingFixture(t *testing.T) {
 		if status != http.StatusOK {
 			t.Fatalf("GET /v1/models expected 200, got %d, response: %s", status, respBody)
 		}
-		for _, want := range []string{openAIModelID, anthropicModelID} {
+		// /v1/models 下发的是**下游名**（客户端请求它），不是上游 model_id。
+		for _, want := range []string{openAIDownstreamName, anthropicDownstreamName} {
 			if !bytes.Contains(respBody, []byte(want)) {
 				t.Errorf("GET /v1/models should contain model %q, response: %s", want, respBody)
 			}
@@ -1040,8 +1021,8 @@ func TestE2E_Admin_ModelsAndForwardingFixture(t *testing.T) {
 	})
 
 	t.Run("5. non-streaming forward to an OpenAI-type upstream", func(t *testing.T) {
-		status, respBody := postChatCompletion(t, gw.baseURL, apiKeyPlaintext, map[string]any{
-			"model":    openAIModelID,
+		status, headers, respBody := m2PostChatWithHeader(t, gw.baseURL, apiKeyPlaintext, map[string]any{
+			"model":    openAIDownstreamName,
 			"messages": []map[string]string{{"role": "user", "content": "hi"}},
 		})
 		if status != http.StatusOK {
@@ -1063,6 +1044,12 @@ func TestE2E_Admin_ModelsAndForwardingFixture(t *testing.T) {
 				respBody,
 			)
 		}
+		// X-AIGate-Routed-Model 报告的是**实际选中的上游 model_id**，
+		// 与请求里的下游名是两条刻意不同的口径（响应体回显由 mock 报文决定，
+		// 固定报文没有 model 字段，故这里用响应头断言这条契约）。
+		if got := headers.Get("X-AIGate-Routed-Model"); got != openAIModelID {
+			t.Errorf("X-AIGate-Routed-Model = %q, want the upstream model id %q", got, openAIModelID)
+		}
 
 		got := openAIMock.lastRequest()
 		if len(got.Body) == 0 {
@@ -1078,6 +1065,7 @@ func TestE2E_Admin_ModelsAndForwardingFixture(t *testing.T) {
 				got.Body,
 			)
 		}
+		// 上游收到的是 provider_models.model_id（部署里的原始模型名）。
 		if upstreamReq.Model != openAIModelID {
 			t.Errorf(
 				"the model received by the upstream should be %q, got %q (request body: %s)",
@@ -1090,7 +1078,7 @@ func TestE2E_Admin_ModelsAndForwardingFixture(t *testing.T) {
 
 	t.Run("6. streaming forward returns SSE chunks", func(t *testing.T) {
 		status, respBody := postChatCompletion(t, gw.baseURL, apiKeyPlaintext, map[string]any{
-			"model":    openAIModelID,
+			"model":    openAIDownstreamName,
 			"stream":   true,
 			"messages": []map[string]string{{"role": "user", "content": "hi"}},
 		})
@@ -1107,7 +1095,7 @@ func TestE2E_Admin_ModelsAndForwardingFixture(t *testing.T) {
 
 	t.Run("7. Anthropic path request and response conversion", func(t *testing.T) {
 		status, respBody := postChatCompletion(t, gw.baseURL, apiKeyPlaintext, map[string]any{
-			"model":    anthropicModelID,
+			"model":    anthropicDownstreamName,
 			"messages": []map[string]string{{"role": "user", "content": "hi"}},
 		})
 		if status != http.StatusOK {
@@ -1240,14 +1228,15 @@ func m2CreateGroup(t *testing.T, baseURL, adminAuth, name, rules string) int64 {
 	return resp.ID
 }
 
-// m2CreateKey 经 aigatectl 创建一把绑定模型的密钥，返回 (id, 一次性明文 token)。
-func m2CreateKey(t *testing.T, baseURL, adminAuth string, ownerID, groupID, modelID int64) (int64, string) {
+// m2CreateKey 经 aigatectl 创建一把绑定下游模型的密钥，返回 (id, 一次性明文 token)。
+// serviceModelID 是下游名（service_models）的 id：绑定只表达可见性，与上游无关。
+func m2CreateKey(t *testing.T, baseURL, adminAuth string, ownerID, groupID, serviceModelID int64) (int64, string) {
 	t.Helper()
 	payload := map[string]any{
 		"name":     "m2-key",
 		"user_id":  ownerID,
 		"group_id": groupID,
-		"bindings": []map[string]any{{"provider_model_id": modelID, "role": "primary"}},
+		"bindings": []map[string]any{{"service_model_id": serviceModelID}},
 	}
 	var resp createKeyResponse
 	adminCLI(t, requireEnv(t, envCLIBinKey), baseURL, &resp,
@@ -1278,15 +1267,15 @@ func m3bCreateCredential(t *testing.T, baseURL, adminAuth, name, secret string) 
 	return resp.ID
 }
 
-// m3bCreateSelfKey 以用户身份经 aigatectl self 创建一把绑定指定模型的密钥，
+// m3bCreateSelfKey 以用户身份经 aigatectl self 创建一把绑定指定下游名的密钥，
 // 返回退出码、stdout 与 stderr：非 2xx 时 aigatectl 把服务端错误文案写 stderr 并返回退出码 4，
 // 调用方据此既能断言退出码也能断言文案。
-func m3bCreateSelfKey(t *testing.T, baseURL, userToken string, modelRowID int64, name string) (int, []byte, []byte) {
+func m3bCreateSelfKey(t *testing.T, baseURL, userToken string, serviceModelID int64, name string) (int, []byte, []byte) {
 	t.Helper()
 	payload := map[string]any{
 		"name":       name,
 		"max_tokens": 0,
-		"bindings":   []map[string]any{{"provider_model_id": modelRowID, "role": "primary"}},
+		"bindings":   []map[string]any{{"service_model_id": serviceModelID}},
 	}
 	code, out, errOut := runCLI(t, requireEnv(t, envCLIBinKey), baseURL,
 		cliEnv{adminToken: adminToken, userToken: userToken},
