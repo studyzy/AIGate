@@ -9,6 +9,7 @@ import type {
   BindingRequest,
   Credential,
   KeyServiceModelBinding,
+  PriceInput,
   ProviderModel,
   ProviderModelInput,
   ProviderModelPrice,
@@ -17,6 +18,7 @@ import type {
   ServiceModelTarget,
   ServiceModelTargetInput,
   UsageLogRow,
+  UsageSummary,
   UsageSummaryRow,
 } from "./types";
 
@@ -179,16 +181,79 @@ describe("TestServiceModelTypes", () => {
       effective_at: "",
       peak_hours: "{}",
       base: {
-        input_nanos: "0",
-        output_nanos: "0",
-        cache_read_nanos: "0",
-        cache_write_nanos: "0",
+        input_nanos: "1500000000",
+        output_nanos: "6000000000",
+        cache_read_nanos: "150000000",
+        cache_write_nanos: "3000000000",
       },
-      rates: [],
+      rates: [
+        {
+          id: 7,
+          component: "input",
+          period: "peak",
+          context_min_tokens: 128000,
+          amount_nanos: "3000000000",
+        },
+      ],
       usage_count: 0,
       created_at: "",
     };
     expect(price.provider_model_id).toBe(2);
+    expect(Object.keys(price.base).sort()).toEqual([
+      "cache_read_nanos",
+      "cache_write_nanos",
+      "input_nanos",
+      "output_nanos",
+    ]);
+    expect(Object.values(price.base).every((value) => typeof value === "string")).toBe(true);
+    expect(price.base.input_nanos).toBe("1500000000");
+    expect(Object.keys(price.rates[0]).sort()).toEqual([
+      "amount_nanos",
+      "component",
+      "context_min_tokens",
+      "id",
+      "period",
+    ]);
+    expect(price.rates[0]).toEqual({
+      id: 7,
+      component: "input",
+      period: "peak",
+      context_min_tokens: 128000,
+      amount_nanos: "3000000000",
+    });
+    expect(typeof price.rates[0].amount_nanos).toBe("string");
+
+    const priceInput: PriceInput = {
+      effective_at: "2026-12-15T00:00:00Z",
+      peak_hours: "{}",
+      base: price.base,
+      rates: price.rates,
+    };
+    expect(typeof priceInput.base.output_nanos).toBe("string");
+    // @ts-expect-error 旧峰谷微元字段已由 base/rates 取代
+    priceInput.peak_input_hit_micros = 0;
+    // @ts-expect-error 旧峰谷微元字段已由 base/rates 取代
+    priceInput.peak_input_miss_micros = 0;
+    // @ts-expect-error 旧峰谷微元字段已由 base/rates 取代
+    priceInput.peak_output_micros = 0;
+    // @ts-expect-error 旧峰谷微元字段已由 base/rates 取代
+    priceInput.offpeak_input_hit_micros = 0;
+    // @ts-expect-error 旧峰谷微元字段已由 base/rates 取代
+    priceInput.offpeak_input_miss_micros = 0;
+    // @ts-expect-error 旧峰谷微元字段已由 base/rates 取代
+    priceInput.offpeak_output_micros = 0;
+    // @ts-expect-error 旧峰谷微元字段已由 base/rates 取代
+    price.peak_input_hit_micros = 0;
+    // @ts-expect-error 旧峰谷微元字段已由 base/rates 取代
+    price.peak_input_miss_micros = 0;
+    // @ts-expect-error 旧峰谷微元字段已由 base/rates 取代
+    price.peak_output_micros = 0;
+    // @ts-expect-error 旧峰谷微元字段已由 base/rates 取代
+    price.offpeak_input_hit_micros = 0;
+    // @ts-expect-error 旧峰谷微元字段已由 base/rates 取代
+    price.offpeak_input_miss_micros = 0;
+    // @ts-expect-error 旧峰谷微元字段已由 base/rates 取代
+    price.offpeak_output_micros = 0;
 
     const summary: UsageSummaryRow = {
       provider_model_id: 2,
@@ -199,10 +264,23 @@ describe("TestServiceModelTypes", () => {
       prompt_cache_read_tokens: 0,
       prompt_cache_write_tokens: 0,
       request_count: 0,
-      cost_vendor_nanos: "0",
-      cost_platform_nanos: "0",
+      cost_vendor_nanos: "125000000",
+      cost_platform_nanos: "1000000000",
     };
     expect(summary.service_model_id).toBe(1);
+    expect(typeof summary.cost_vendor_nanos).toBe("string");
+    expect(typeof summary.cost_platform_nanos).toBe("string");
+    expect(summary.cost_vendor_nanos).toBe("125000000");
+    expect(summary.cost_platform_nanos).toBe("1000000000");
+
+    const envelope: UsageSummary = {
+      group_by: "model",
+      rows: [summary],
+      total_cost_platform_nanos: "1000000000",
+      platform_currency: "USD",
+    };
+    expect(typeof envelope.total_cost_platform_nanos).toBe("string");
+    expect(envelope.total_cost_platform_nanos).toBe("1000000000");
 
     const log: UsageLogRow = {
       id: 1,
@@ -221,11 +299,26 @@ describe("TestServiceModelTypes", () => {
       status_code: 200,
       latency: 1,
       currency: "USD",
-      cost_vendor_nanos: "0",
-      cost_platform_nanos: "0",
+      cost_vendor_nanos: "125000000",
+      cost_platform_nanos: "1000000000",
       created_at: "",
     };
     // 明细行同时带上下游两个维度：前者计价，后者是请求命中的对外名。
     expect([log.provider_model_id, log.service_model_id]).toEqual([2, 1]);
+    expect(typeof log.cost_vendor_nanos).toBe("string");
+    expect(typeof log.cost_platform_nanos).toBe("string");
+    expect(log.cost_vendor_nanos).toBe("125000000");
+    expect(log.cost_platform_nanos).toBe("1000000000");
+
+    // @ts-expect-error 旧微元字段已改为 cost_vendor_nanos
+    summary.cost_vendor_micros = 0;
+    // @ts-expect-error 旧微元字段已改为 cost_platform_nanos
+    summary.cost_platform_micros = 0;
+    // @ts-expect-error 旧微元字段已改为 cost_vendor_nanos
+    log.cost_vendor_micros = 0;
+    // @ts-expect-error 旧微元字段已改为 cost_platform_nanos
+    log.cost_platform_micros = 0;
+    // @ts-expect-error 旧微元合计已改为 total_cost_platform_nanos
+    envelope.total_cost_platform_micros = 0;
   });
 });
