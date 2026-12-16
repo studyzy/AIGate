@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { createCredential, login } from "./helpers";
+import { createCredential, createCredentialInDialog, login } from "./helpers";
 
 /** createProvider 用 UI 建一家供应商，并手动登记 N 个模型，供编辑用例复用。 */
 async function createProvider(
@@ -11,8 +11,7 @@ async function createProvider(
   await page.getByRole("button", { name: "New provider" }).click();
   await page.getByLabel("Provider", { exact: true }).fill(provider);
   await page.getByLabel("Endpoint").fill("http://127.0.0.1:19090/v1");
-  await page.getByLabel("Credential name").fill(provider + "-cred");
-  await page.getByPlaceholder("sk-...").fill("sk-mock");
+  await createCredentialInDialog(page, provider + "-cred");
   await page.getByRole("button", { name: "Add model" }).click();
   for (const model of models) {
     await page.getByTestId("manual-model-id").fill(model.id);
@@ -33,50 +32,42 @@ test("lists the provider's existing models and edits them in place", async ({ pa
     { id: "edit-model-b" },
   ]);
 
-  // 点「编辑」：现有模型必须直接带出来，而不是只有空表单。
   const row = page.getByTestId("provider-row-edit-provider");
   await expect(row).toBeVisible();
-  await row.getByRole("button", { name: "Edit", exact: true }).click();
-  await expect(page.getByText("Existing models (2)")).toBeVisible();
-  const rowA = page.getByTestId("existing-model-edit-model-a");
-  await expect(rowA).toContainText("Window 1000000 · Output 8000 · Effort high");
-  await expect(page.getByTestId("existing-model-edit-model-b")).toContainText("Window — · Output — · Effort —");
-  // 只填 id 的模型：展开后两个上限是空输入，而不是 0。
-  await page.getByTestId("existing-model-edit-model-b").getByRole("button", { name: "Expand" }).click();
-  await expect(page.getByTestId("existing-edit-model-b-context-window")).toHaveValue("");
-  await expect(page.getByTestId("existing-edit-model-b-max-output-tokens")).toHaveValue("");
+  await row.getByText("edit-provider", { exact: true }).click();
 
-  // 就地改：显示名 + 简写窗口/输出 + effort，摘要实时跟着变。
-  await rowA.getByRole("button", { name: "Expand" }).click();
-  await page.getByTestId("existing-name-edit-model-a").fill("Edited A");
-  await page.getByTestId("existing-edit-model-a-context-window").fill("2M");
-  await page.getByTestId("existing-edit-model-a-max-output-tokens").fill("16K");
-  await rowA.getByRole("checkbox", { name: "low", exact: true }).check();
-  await page.getByTestId("existing-quota-edit-model-a").fill("500");
-  await page.getByTestId("existing-enabled-edit-model-a").uncheck();
-  await expect(rowA).toContainText("Edited A · Window 2000000 · Output 16000 · Effort high,low");
-  await page.getByRole("button", { name: "Save" }).click();
+  const modelRow = page.getByTestId("model-row-edit-model-a");
+  await expect(modelRow).toBeVisible();
+  await modelRow.getByRole("button", { name: "Edit", exact: true }).click();
+  const drawer = page.getByRole("dialog", { name: "Edit model" });
+  await expect(drawer.getByTestId("model-context-window")).toHaveValue("1000000");
+  await expect(drawer.getByTestId("model-max-output-tokens")).toHaveValue("8000");
+  await expect(drawer.getByRole("checkbox", { name: "high", exact: true })).toBeChecked();
 
-  // 落库：表格里名字变了，模型抽屉回读数字、id 未变。
-  await page.getByText("edit-provider", { exact: true }).first().click();
-  await expect(page.getByTestId("model-row-edit-model-a")).toContainText("Edited A");
-  await expect(page.getByTestId("model-row-edit-model-a")).toContainText("Disabled");
-  await page.getByTestId("model-row-edit-model-a").getByRole("button", { name: "Edit", exact: true }).click();
-  await expect(page.getByTestId("model-context-window")).toHaveValue("2000000");
-  await expect(page.getByTestId("model-max-output-tokens")).toHaveValue("16000");
-  await page.getByRole("button", { name: "Cancel" }).click();
+  await drawer.getByLabel("Display name").fill("Edited A");
+  await drawer.getByTestId("model-context-window").fill("2M");
+  await drawer.getByTestId("model-max-output-tokens").fill("16K");
+  await drawer.getByRole("checkbox", { name: "low", exact: true }).check();
+  await drawer.getByRole("button", { name: "Save" }).click();
+  await expect(drawer).toHaveCount(0);
 
-  // 改了不保存：取消后草稿丢弃。
-  await row.getByRole("button", { name: "Edit", exact: true }).click();
-  await page.getByTestId("existing-model-edit-model-a").getByRole("button", { name: "Expand" }).click();
-  await page.getByTestId("existing-edit-model-a-context-window").fill("4M");
-  await page.getByRole("button", { name: "Cancel" }).click();
-  await row.getByRole("button", { name: "Edit", exact: true }).click();
-  await expect(page.getByTestId("existing-model-edit-model-a")).toContainText("Window 2000000");
-  await page.getByTestId("existing-model-edit-model-a").getByRole("button", { name: "Expand" }).click();
-  await expect(page.getByTestId("existing-quota-edit-model-a")).toHaveValue("500");
-  await expect(page.getByTestId("existing-enabled-edit-model-a")).not.toBeChecked();
-  await page.getByRole("button", { name: "Cancel" }).click();
+  // 落库：表格里名字变了，重新打开模型抽屉回读数字与 effort。
+  await expect(modelRow).toContainText("Edited A");
+  await modelRow.getByRole("button", { name: "Edit", exact: true }).click();
+  const reopened = page.getByRole("dialog", { name: "Edit model" });
+  await expect(reopened.getByTestId("model-context-window")).toHaveValue("2000000");
+  await expect(reopened.getByTestId("model-max-output-tokens")).toHaveValue("16000");
+  await expect(reopened.getByRole("checkbox", { name: "low", exact: true })).toBeChecked();
+  await expect(reopened.getByRole("checkbox", { name: "high", exact: true })).toBeChecked();
+
+  // 改了不保存：取消后草稿丢弃，重开仍是已保存的 2000000。
+  await reopened.getByTestId("model-context-window").fill("4M");
+  await reopened.getByRole("button", { name: "Cancel" }).click();
+  await expect(reopened).toHaveCount(0);
+  await modelRow.getByRole("button", { name: "Edit", exact: true }).click();
+  const again = page.getByRole("dialog", { name: "Edit model" });
+  await expect(again.getByTestId("model-context-window")).toHaveValue("2000000");
+  await again.getByRole("button", { name: "Cancel" }).click();
 });
 
 test("blocks saving when an existing model's token value is invalid", async ({ page }) => {
@@ -84,15 +75,20 @@ test("blocks saving when an existing model's token value is invalid", async ({ p
   await page.getByRole("link", { name: "Providers" }).click();
   await createProvider(page, "edit-invalid", [{ id: "invalid-model" }]);
 
-  await page.getByTestId("provider-row-edit-invalid").getByRole("button", { name: "Edit", exact: true }).click();
-  await page.getByTestId("existing-model-invalid-model").getByRole("button", { name: "Expand" }).click();
-  await page.getByTestId("existing-invalid-model-context-window").fill("abc");
-  await page.getByRole("button", { name: "Save" }).click();
+  const row = page.getByTestId("provider-row-edit-invalid");
+  await expect(row).toBeVisible();
+  await row.getByText("edit-invalid", { exact: true }).click();
+  const modelRow = page.getByTestId("model-row-invalid-model");
+  await expect(modelRow).toBeVisible();
+  await modelRow.getByRole("button", { name: "Edit", exact: true }).click();
+  const drawer = page.getByRole("dialog", { name: "Edit model" });
+  await drawer.getByTestId("model-context-window").fill("abc");
+  await drawer.getByRole("button", { name: "Save" }).click();
 
   await expect(page.getByText("Enter a non-negative integer — 128K / 1M shorthand is accepted")).toBeVisible();
   // 抽屉没关：请求没有发出去。
-  await expect(page.getByRole("button", { name: "Save" })).toBeVisible();
-  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(drawer).toBeVisible();
+  await drawer.getByRole("button", { name: "Cancel" }).click();
 });
 
 test("keeps each existing model's own endpoint when saving", async ({ page, request }) => {
@@ -124,7 +120,7 @@ test("keeps each existing model's own endpoint when saving", async ({ page, requ
   await row.getByRole("button", { name: "Edit", exact: true }).click();
   await page.getByRole("button", { name: "Save" }).click();
 
-  await page.getByText("edit-multi", { exact: true }).first().click();
+  await row.getByText("edit-multi", { exact: true }).click();
   await expect(page.getByTestId("model-row-multi-a")).toContainText("http://127.0.0.1:19090/v1");
   await expect(page.getByTestId("model-row-multi-b")).toContainText("http://127.0.0.1:19090/v1beta");
 });

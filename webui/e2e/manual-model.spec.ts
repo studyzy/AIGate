@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { login } from "./helpers";
+import { createCredentialInDialog, login } from "./helpers";
 
 test("creates a provider and its models without the upstream model list", async ({ page }) => {
   await login(page);
@@ -8,8 +8,7 @@ test("creates a provider and its models without the upstream model list", async 
   await page.getByRole("button", { name: "New provider" }).click();
   await page.getByLabel("Provider", { exact: true }).fill("manual-provider");
   await page.getByLabel("Endpoint").fill("http://127.0.0.1:19090/v1");
-  await page.getByLabel("Credential name").fill("manual-cred");
-  await page.getByPlaceholder("sk-...").fill("sk-mock");
+  await createCredentialInDialog(page, "manual-cred");
 
   // 全程不点「Fetch models」：手动路径必须独立可用。
   await page.getByRole("button", { name: "Add model" }).click();
@@ -75,8 +74,7 @@ test("manual entry wins over a fetched duplicate", async ({ page }) => {
   await page.getByRole("button", { name: "New provider" }).click();
   await page.getByLabel("Provider", { exact: true }).fill("manual-provider-dup");
   await page.getByLabel("Endpoint").fill("http://127.0.0.1:19090/v1");
-  await page.getByLabel("Credential name").fill("manual-cred-dup");
-  await page.getByPlaceholder("sk-...").fill("sk-mock");
+  await createCredentialInDialog(page, "manual-cred-dup");
 
   // 上游返回 mock-model-e2e 与 mock-model-fallback，两个都默认勾上。
   await page.getByRole("button", { name: "Fetch models" }).click();
@@ -105,22 +103,19 @@ test("manual entry wins over a fetched duplicate", async ({ page }) => {
   await expect(page.getByTestId("model-context-window")).toHaveValue("2000000");
 });
 
-test("refuses to save an API key without a credential name", async ({ page }) => {
+test("requires a credential before saving", async ({ page }) => {
   await login(page);
   await page.getByRole("link", { name: "Providers" }).click();
   await page.getByRole("button", { name: "New provider" }).click();
-  await page.getByLabel("Provider", { exact: true }).fill("keyless-provider");
+  await page.getByLabel("Provider", { exact: true }).fill("no-cred-provider");
   await page.getByLabel("Endpoint").fill("http://127.0.0.1:19090/v1");
-  // 只填密钥、不填凭据名：此前会静默丢弃密钥，导致模型建出来后「测试连通性」报 401。
-  await page.getByPlaceholder("sk-...").fill("sk-mock");
   await page.getByRole("button", { name: "Add model" }).click();
-  await page.getByTestId("manual-model-id").fill("keyless-model");
+  await page.getByTestId("manual-model-id").fill("no-cred-model");
   await page.getByRole("button", { name: "Add", exact: true }).click();
   await page.getByRole("button", { name: "Save" }).click();
-
-  await expect(page.getByText("Fill in a credential name as well")).toBeVisible();
-  // 抽屉保持打开、供应商没有被建出来。
-  await expect(page.getByRole("button", { name: "Save" })).toBeVisible();
+  // 凭据区本身就有同样的琥珀色提示，提交后底部还会出现红色错误文案；取最后一个验证提交被拦截。
+  await expect(page.getByText("Select at least one credential").last()).toBeVisible();
+  await expect(page.getByRole("dialog")).toBeVisible();
   await page.getByRole("button", { name: "Cancel" }).click();
-  await expect(page.getByText("keyless-provider", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("no-cred-provider", { exact: true })).toHaveCount(0);
 });
