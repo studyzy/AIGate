@@ -367,8 +367,9 @@ func TestListModels_EmptyKeyOmitsAuthHeaders(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			gotHeaders := make(chan http.Header, 1)
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				tc.check(t, r.Header)
+				gotHeaders <- r.Header.Clone()
 				_, _ = io.WriteString(w, tc.body)
 			}))
 			defer srv.Close()
@@ -381,6 +382,12 @@ func TestListModels_EmptyKeyOmitsAuthHeaders(t *testing.T) {
 			}
 			if _, err := provider.ListModels(context.Background(), tc.modelType, "", url); err != nil {
 				t.Fatalf("ListModels: %v", err)
+			}
+			select {
+			case h := <-gotHeaders:
+				tc.check(t, h)
+			default:
+				t.Fatal("upstream received no request")
 			}
 		})
 	}

@@ -26,7 +26,8 @@ import (
 )
 
 // discoverRequest 是探测请求：api_key 为尚未落库的临时明文（WebUI 新建供应商流程用），
-// 否则用 credential_id 解析凭据首条 header 密钥；两者都不是模型行上存储的密钥。
+// 否则用 credential_id 解析凭据首条 header 密钥；两者均为空时按匿名请求处理，不发送鉴权头。
+// 两者都不是模型行上存储的密钥。
 type discoverRequest struct {
 	ModelType    string `json:"model_type"`
 	URL          string `json:"url"`
