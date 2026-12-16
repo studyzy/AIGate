@@ -18,6 +18,7 @@ package billing
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 )
@@ -53,18 +54,23 @@ var offpeakAt = time.Date(2026, 11, 21, 3, 0, 0, 0, time.UTC)
 func TestEngine_OffpeakScheduleSelectsOffpeakColumns(t *testing.T) {
 	loc, _ := time.LoadLocation("Asia/Shanghai")
 	at := time.Date(2026, 11, 23, 10, 0, 0, 0, loc) // 周一 10:00 → 高峰
+	sched, _ := ParsePeakSchedule(`{"timezone":"Asia/Shanghai","windows":[{"days":[1,2,3,4,5],"start":"09:00","end":"12:00"}]}`)
 	src := fakeSource{
 		model: ModelInfo{Currency: "CNY", EnablePeak: true, UseUpstreamCost: false},
-		prices: []DatedPrice{{EffectiveAt: at.Add(-24 * time.Hour), Currency: "CNY",
-			Price: Price{PeakOutputMicros: 8_000_000, OffpeakOutputMicros: 4_000_000}}},
+		prices: []DatedPrice{{ID: 1, EffectiveAt: at.Add(-24 * time.Hour), Currency: "CNY", Schedule: sched,
+			Base:  BasePrice{Output: 4_000_000},
+			Rates: []Rate{{Component: ComponentOutput, Period: "peak", ContextMinTokens: 0, AmountNanos: 8_000_000}}}},
 		platform: "CNY",
 	}
 	r, err := NewEngine(src, loc).Compute(context.Background(), 1, Input{At: at, Tokens: Tokens{Output: 1_000_000}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !r.Peak || r.VendorMicros != 8_000_000 || r.FromUpstream {
+	if !r.Peak || r.PricingPeriod != "peak" || r.PriceID != 1 || r.VendorNanos != 8_000_000 || r.FromUpstream {
 		t.Fatalf("peak result = %+v", r)
+	}
+	if r.FXRateMicros != SameCurrencyRate || r.PlatformNanos != r.VendorNanos {
+		t.Fatalf("same-currency fx = %+v", r)
 	}
 }
 
@@ -73,8 +79,8 @@ func TestEngine_UpstreamReportedCostWins(t *testing.T) {
 	at := offpeakAt
 	src := fakeSource{
 		model: ModelInfo{Currency: "CNY", UseUpstreamCost: true},
-		prices: []DatedPrice{{EffectiveAt: at.Add(-time.Hour), Currency: "CNY",
-			Price: Price{PeakOutputMicros: 99_000_000}}},
+		prices: []DatedPrice{{ID: 5, EffectiveAt: at.Add(-time.Hour), Currency: "CNY",
+			Base: BasePrice{Output: 99_000_000}}},
 		platform: "CNY",
 	}
 	r, err := NewEngine(src, loc).Compute(context.Background(), 1,
@@ -82,8 +88,14 @@ func TestEngine_UpstreamReportedCostWins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !r.FromUpstream || r.VendorMicros != 1760 {
-		t.Fatalf("upstream result = %+v, want 1760 from upstream", r)
+	if !r.FromUpstream || r.VendorNanos != 1_760_000 {
+		t.Fatalf("upstream result = %+v, want 1760000 from upstream", r)
+	}
+	if r.PriceID != 5 || r.PricingPeriod != "" {
+		t.Fatalf("upstream metadata = %+v, want price 5 and empty period", r)
+	}
+	if r.FXRateMicros != SameCurrencyRate || r.PlatformNanos != 1_760_000 {
+		t.Fatalf("upstream same-currency fx = %+v", r)
 	}
 }
 
@@ -94,8 +106,8 @@ func TestEngine_UpstreamIgnoredWhenDisabled(t *testing.T) {
 	sched, _ := ParsePeakSchedule(`{"timezone":"UTC","windows":[{"days":[1,2,3,4,5],"start":"09:00","end":"12:00"}]}`)
 	src := fakeSource{
 		model: ModelInfo{Currency: "CNY", EnablePeak: true, UseUpstreamCost: false},
-		prices: []DatedPrice{{EffectiveAt: at.Add(-time.Hour), Currency: "CNY", Schedule: sched,
-			Price: Price{OffpeakOutputMicros: 4_000_000}}},
+		prices: []DatedPrice{{ID: 1, EffectiveAt: at.Add(-time.Hour), Currency: "CNY", Schedule: sched,
+			Base: BasePrice{Output: 4_000_000}}},
 		platform: "CNY",
 	}
 	r, err := NewEngine(src, loc).Compute(context.Background(), 1,
@@ -103,8 +115,11 @@ func TestEngine_UpstreamIgnoredWhenDisabled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.FromUpstream || r.VendorMicros != 4_000_000 {
-		t.Fatalf("result = %+v, want catalog 4000000", r)
+	if r.FromUpstream || r.VendorNanos != 4_000_000 || r.PricingPeriod != "offpeak" || r.Peak {
+		t.Fatalf("result = %+v, want base 4000000 at offpeak", r)
+	}
+	if r.PriceID != 1 || r.FXRateMicros != SameCurrencyRate {
+		t.Fatalf("metadata = %+v", r)
 	}
 }
 
@@ -115,15 +130,16 @@ func TestEngine_UnevaluableScheduleBillsPeak(t *testing.T) {
 	sched, _ := ParsePeakSchedule(`{"timezone":"Not/AZone","windows":[{"days":[1],"start":"09:00","end":"12:00"}]}`)
 	src := fakeSource{
 		model: ModelInfo{Currency: "CNY", EnablePeak: true},
-		prices: []DatedPrice{{EffectiveAt: at.Add(-time.Hour), Currency: "CNY", Schedule: sched,
-			Price: Price{PeakOutputMicros: 8_000_000, OffpeakOutputMicros: 4_000_000}}},
+		prices: []DatedPrice{{ID: 1, EffectiveAt: at.Add(-time.Hour), Currency: "CNY", Schedule: sched,
+			Base:  BasePrice{Output: 4_000_000},
+			Rates: []Rate{{Component: ComponentOutput, Period: "peak", ContextMinTokens: 0, AmountNanos: 8_000_000}}}},
 		platform: "CNY",
 	}
 	r, err := NewEngine(src, loc).Compute(context.Background(), 1, Input{At: at, Tokens: Tokens{Output: 1_000_000}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !r.Peak || r.VendorMicros != 8_000_000 {
+	if !r.Peak || r.PricingPeriod != "peak" || r.VendorNanos != 8_000_000 {
 		t.Fatalf("unevaluable must bill peak: %+v", r)
 	}
 }
@@ -135,16 +151,53 @@ func TestEngine_PeakDisabledNeverBillsPeak(t *testing.T) {
 	sched, _ := ParsePeakSchedule(`{"timezone":"Not/AZone","windows":[{"days":[1],"start":"09:00","end":"12:00"}]}`)
 	src := fakeSource{
 		model: ModelInfo{Currency: "CNY", EnablePeak: false},
-		prices: []DatedPrice{{EffectiveAt: at.Add(-time.Hour), Currency: "CNY", Schedule: sched,
-			Price: Price{PeakOutputMicros: 8_000_000, OffpeakOutputMicros: 4_000_000}}},
+		prices: []DatedPrice{{ID: 1, EffectiveAt: at.Add(-time.Hour), Currency: "CNY", Schedule: sched,
+			Base:  BasePrice{Output: 4_000_000},
+			Rates: []Rate{{Component: ComponentOutput, Period: "peak", ContextMinTokens: 0, AmountNanos: 8_000_000}}}},
 		platform: "CNY",
 	}
 	r, err := NewEngine(src, loc).Compute(context.Background(), 1, Input{At: at, Tokens: Tokens{Output: 1_000_000}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Peak || r.VendorMicros != 4_000_000 {
-		t.Fatalf("peak-disabled must bill offpeak: %+v", r)
+	if r.Peak || r.PricingPeriod != "" || r.VendorNanos != 4_000_000 {
+		t.Fatalf("peak-disabled must bill base: %+v", r)
+	}
+}
+
+func TestEngine_RateRowsResolveByPeriodAndContextTier(t *testing.T) {
+	loc := time.UTC
+	at := time.Date(2026, 11, 23, 10, 0, 0, 0, loc) // 周一 10:00 → 高峰
+	sched, _ := ParsePeakSchedule(`{"timezone":"UTC","windows":[{"days":[1],"start":"09:00","end":"12:00"}]}`)
+	prices := []DatedPrice{{
+		ID: 7, EffectiveAt: at.Add(-time.Hour), Currency: "CNY", Schedule: sched,
+		Base: BasePrice{Input: 1_000_000},
+		Rates: []Rate{
+			{Component: ComponentInput, Period: "", ContextMinTokens: 0, AmountNanos: 1_000_000},
+			{Component: ComponentInput, Period: "peak", ContextMinTokens: 0, AmountNanos: 2_000_000},
+			{Component: ComponentInput, Period: "peak", ContextMinTokens: 128_000, AmountNanos: 3_000_000},
+		},
+	}}
+	src := fakeSource{
+		model:    ModelInfo{Currency: "CNY", EnablePeak: true},
+		prices:   prices,
+		platform: "CNY",
+	}
+	// prompt 100k 命中 peak tier 0：100000×2e6/1e6 = 200000
+	r, err := NewEngine(src, loc).Compute(context.Background(), 1, Input{At: at, Tokens: Tokens{Input: 100_000}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.VendorNanos != 200_000 || r.PricingPeriod != "peak" || r.PriceID != 7 {
+		t.Fatalf("100k prompt = %+v, want 200000 at peak tier 0", r)
+	}
+	// prompt 200k 命中 peak tier 128k：200000×3e6/1e6 = 600000
+	r, err = NewEngine(src, loc).Compute(context.Background(), 1, Input{At: at, Tokens: Tokens{Input: 200_000}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.VendorNanos != 600_000 || r.PricingPeriod != "peak" {
+		t.Fatalf("200k prompt = %+v, want 600000 at peak tier 128k", r)
 	}
 }
 
@@ -152,8 +205,8 @@ func TestEngine_CrossCurrencyUsesRate(t *testing.T) {
 	at := offpeakAt
 	src := fakeSource{
 		model: ModelInfo{Currency: "USD", EnablePeak: false},
-		prices: []DatedPrice{{EffectiveAt: at.Add(-time.Hour), Currency: "USD",
-			Price: Price{OffpeakOutputMicros: 8_000_000}}},
+		prices: []DatedPrice{{ID: 1, EffectiveAt: at.Add(-time.Hour), Currency: "USD",
+			Base: BasePrice{Output: 8_000_000}}},
 		rate:     []DatedRate{{EffectiveAt: at.Add(-time.Hour), RateMicros: 7_100_000}},
 		platform: "CNY",
 	}
@@ -161,9 +214,12 @@ func TestEngine_CrossCurrencyUsesRate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 8 USD = 8_000_000 微元 → ×7.1 = 56_800_000 微元 CNY
-	if r.VendorMicros != 8_000_000 || r.PlatformMicros != 56_800_000 || r.PlatformCurrency != "CNY" {
+	// 8 USD = 8_000_000 纳元 → ×7.1 = 56_800_000 纳元 CNY
+	if r.VendorNanos != 8_000_000 || r.PlatformNanos != 56_800_000 || r.PlatformCurrency != "CNY" {
 		t.Fatalf("result = %+v", r)
+	}
+	if r.FXRateMicros != 7_100_000 || r.PricingPeriod != "" || r.PriceID != 1 {
+		t.Fatalf("metadata = %+v", r)
 	}
 }
 
@@ -178,16 +234,19 @@ func TestEngine_MissingRateStillReturnsVendorAmount(t *testing.T) {
 	at := offpeakAt
 	src := fakeSource{
 		model: ModelInfo{Currency: "USD", EnablePeak: false},
-		prices: []DatedPrice{{EffectiveAt: at.Add(-time.Hour), Currency: "USD",
-			Price: Price{OffpeakOutputMicros: 8_000_000}}},
+		prices: []DatedPrice{{ID: 1, EffectiveAt: at.Add(-time.Hour), Currency: "USD",
+			Base: BasePrice{Output: 8_000_000}}},
 		platform: "CNY",
 	}
 	r, err := NewEngine(src, time.UTC).Compute(context.Background(), 1, Input{At: at, Tokens: Tokens{Output: 1_000_000}})
 	if err == nil {
 		t.Fatal("missing rate must surface as error")
 	}
-	if r.VendorMicros != 8_000_000 || r.PlatformMicros != 0 {
-		t.Fatalf("vendor amount must survive: %+v", r)
+	if !errors.Is(err, ErrMissingRate) {
+		t.Fatalf("err = %v, want ErrMissingRate", err)
+	}
+	if r.VendorNanos != 8_000_000 || r.PlatformNanos != 0 || r.FXRateMicros != 0 {
+		t.Fatalf("vendor amount must survive and fx rate stay 0: %+v", r)
 	}
 }
 
@@ -199,7 +258,7 @@ func TestEngine_ModelCurrencyEmptyUsesPriceSnapshotCurrency(t *testing.T) {
 	at := offpeakAt
 	src := fakeSource{
 		model:    ModelInfo{Currency: "", UseUpstreamCost: false},
-		prices:   []DatedPrice{{EffectiveAt: at.Add(-time.Hour), Currency: "CNY", Price: Price{OffpeakOutputMicros: 4_000_000}}},
+		prices:   []DatedPrice{{ID: 1, EffectiveAt: at.Add(-time.Hour), Currency: "CNY", Base: BasePrice{Output: 4_000_000}}},
 		platform: "CNY",
 	}
 	r, err := NewEngine(src, time.UTC).Compute(context.Background(), 1, Input{At: at, Tokens: Tokens{Output: 500}})
@@ -209,12 +268,12 @@ func TestEngine_ModelCurrencyEmptyUsesPriceSnapshotCurrency(t *testing.T) {
 	if r.ModelCurrency != "CNY" {
 		t.Fatalf("ModelCurrency = %q, want the snapshot currency CNY", r.ModelCurrency)
 	}
-	if r.VendorMicros != 2000 {
-		t.Fatalf("VendorMicros = %d, want 2000", r.VendorMicros)
+	if r.VendorNanos != 2000 {
+		t.Fatalf("VendorNanos = %d, want 2000", r.VendorNanos)
 	}
 	// 快照币种与平台币种一致：平台金额必须等于模型金额，而不是 0。
-	if r.PlatformMicros != 2000 {
-		t.Fatalf("PlatformMicros = %d, want 2000 (same currency as the platform)", r.PlatformMicros)
+	if r.PlatformNanos != 2000 || r.FXRateMicros != SameCurrencyRate {
+		t.Fatalf("PlatformNanos = %d fx=%d, want 2000 at SameCurrencyRate", r.PlatformNanos, r.FXRateMicros)
 	}
 }
 
@@ -224,7 +283,7 @@ func TestEngine_ModelCurrencyEmptyCrossCurrencyUsesSnapshot(t *testing.T) {
 	at := offpeakAt
 	src := fakeSource{
 		model:    ModelInfo{Currency: "", UseUpstreamCost: false},
-		prices:   []DatedPrice{{EffectiveAt: at.Add(-time.Hour), Currency: "USD", Price: Price{OffpeakOutputMicros: 4_000_000}}},
+		prices:   []DatedPrice{{ID: 1, EffectiveAt: at.Add(-time.Hour), Currency: "USD", Base: BasePrice{Output: 4_000_000}}},
 		rate:     []DatedRate{{EffectiveAt: at.Add(-time.Hour), RateMicros: 7_200_000}},
 		platform: "CNY",
 	}
@@ -232,10 +291,10 @@ func TestEngine_ModelCurrencyEmptyCrossCurrencyUsesSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cross-currency with a snapshot currency should resolve: %v", err)
 	}
-	if r.ModelCurrency != "USD" || r.VendorMicros != 2000 {
-		t.Fatalf("vendor side = %q/%d, want USD/2000", r.ModelCurrency, r.VendorMicros)
+	if r.ModelCurrency != "USD" || r.VendorNanos != 2000 {
+		t.Fatalf("vendor side = %q/%d, want USD/2000", r.ModelCurrency, r.VendorNanos)
 	}
-	if r.PlatformMicros != 14_400 {
-		t.Fatalf("PlatformMicros = %d, want 14400 (2000 USD micros at 7.2)", r.PlatformMicros)
+	if r.PlatformNanos != 14_400 || r.FXRateMicros != 7_200_000 {
+		t.Fatalf("PlatformNanos = %d fx=%d, want 14400 at 7.2", r.PlatformNanos, r.FXRateMicros)
 	}
 }

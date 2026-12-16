@@ -18,11 +18,13 @@ import (
 	"time"
 )
 
-// DatedPrice 是一条按 effective_at 追加的价目快照，含该快照的峰谷时段与币种。
-// 快照一经写入不可变，故记账时刻选定哪条，历史行就永远按哪条计价。
+// DatedPrice 是一条按 effective_at 追加的价目快照，含该快照的基础价、扩展费率行、
+// 峰谷时段与币种。快照一经写入不可变，故记账时刻选定哪条，历史行就永远按哪条计价。
 type DatedPrice struct {
+	ID          uint
 	EffectiveAt time.Time
-	Price       Price
+	Base        BasePrice
+	Rates       []Rate
 	Schedule    PeakSchedule
 	Currency    string
 }

@@ -93,7 +93,7 @@ func (s *StoreSource) Model(ctx context.Context, modelID uint) (ModelInfo, error
 // Prices 返回某模型的全部价目快照（按 effective_at 倒序），每条都带上解析后的峰谷时段。
 //
 // peak_hours 解析失败时回落到零值调度：运行期 IsPeak 判为不可评估，引擎据此 fail-closed
-// 取高峰价三列，绝不静默打折。同一模型只会告警一次，避免逐笔请求刷日志。
+// 取高峰价，绝不静默打折。同一模型只会告警一次，避免逐笔请求刷日志。
 func (s *StoreSource) Prices(ctx context.Context, modelID uint) ([]DatedPrice, error) {
 	s.mu.RLock()
 	cached, ok := s.prices[modelID]
@@ -102,32 +102,33 @@ func (s *StoreSource) Prices(ctx context.Context, modelID uint) ([]DatedPrice, e
 		return cached, nil
 	}
 
-	rows, err := s.store.ListProviderModelPrices(ctx, modelID)
+	snaps, err := s.store.ListProviderModelPriceSnapshots(ctx, modelID)
 	if err != nil {
 		return nil, fmt.Errorf("list prices for model %d: %w", modelID, err)
 	}
-	out := make([]DatedPrice, 0, len(rows))
-	for _, r := range rows {
-		sched, perr := ParsePeakSchedule(r.PeakHours)
+	out := make([]DatedPrice, 0, len(snaps))
+	for _, snap := range snaps {
+		p := snap.Price
+		sched, perr := ParsePeakSchedule(p.PeakHours)
 		if perr != nil {
 			if _, warned := s.warnOnce.LoadOrStore(modelID, struct{}{}); !warned {
 				slog.Warn("invalid peak_hours, billing peak price until fixed",
-					"provider_model_id", modelID, "price_id", r.ID, "error", perr)
+					"provider_model_id", modelID, "price_id", p.ID, "error", perr)
 			}
 			sched = PeakSchedule{}
 		}
 		out = append(out, DatedPrice{
-			EffectiveAt: r.EffectiveAt,
-			Schedule:    sched,
-			Currency:    r.Currency,
-			Price: Price{
-				PeakInputHitMicros:     r.PeakInputHitMicros,
-				PeakInputMissMicros:    r.PeakInputMissMicros,
-				PeakOutputMicros:       r.PeakOutputMicros,
-				OffpeakInputHitMicros:  r.OffpeakInputHitMicros,
-				OffpeakInputMissMicros: r.OffpeakInputMissMicros,
-				OffpeakOutputMicros:    r.OffpeakOutputMicros,
+			ID:          p.ID,
+			EffectiveAt: p.EffectiveAt,
+			Base: BasePrice{
+				Input:      p.BaseInputNanos,
+				Output:     p.BaseOutputNanos,
+				CacheRead:  p.BaseCacheReadNanos,
+				CacheWrite: p.BaseCacheWriteNanos,
 			},
+			Rates:    convertRates(snap.Rates),
+			Schedule: sched,
+			Currency: p.Currency,
 		})
 	}
 
@@ -135,6 +136,20 @@ func (s *StoreSource) Prices(ctx context.Context, modelID uint) ([]DatedPrice, e
 	s.prices[modelID] = out
 	s.mu.Unlock()
 	return out, nil
+}
+
+// convertRates 把存储层的扩展费率行逐字段映射为计费包的 Rate。
+func convertRates(rows []model.AIModelPriceRate) []Rate {
+	out := make([]Rate, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, Rate{
+			Component:        r.Component,
+			Period:           r.Period,
+			ContextMinTokens: r.ContextMinTokens,
+			AmountNanos:      r.AmountNanos,
+		})
+	}
+	return out
 }
 
 // Rate 返回 from→to 的全部汇率快照（按 effective_at 倒序）。

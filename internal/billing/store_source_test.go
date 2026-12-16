@@ -48,7 +48,7 @@ func TestStoreSource_ModelAndPriceCaches(t *testing.T) {
 	}
 	at := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	if err := store.CreateProviderModelPrice(ctx, &model.AIModelPrice{ProviderModelID: m.ID, Currency: "CNY",
-		EffectiveAt: at, PeakOutputMicros: 8_000_000}); err != nil {
+		EffectiveAt: at, BaseOutputNanos: 8_000_000}, nil); err != nil {
 		t.Fatal(err)
 	}
 	src := billing.NewStoreSource(store)
@@ -62,7 +62,7 @@ func TestStoreSource_ModelAndPriceCaches(t *testing.T) {
 	}
 	// 不失效：仍返回缓存
 	store.CreateProviderModelPrice(ctx, &model.AIModelPrice{ProviderModelID: m.ID, Currency: "CNY",
-		EffectiveAt: at.Add(time.Hour), PeakOutputMicros: 9_000_000})
+		EffectiveAt: at.Add(time.Hour), BaseOutputNanos: 9_000_000}, nil)
 	if cached, _ := src.Prices(ctx, m.ID); len(cached) != 1 {
 		t.Fatalf("cache should still hold 1, got %d", len(cached))
 	}
@@ -77,12 +77,77 @@ func TestStoreSource_PriceScheduleParsed(t *testing.T) {
 	ctx := context.Background()
 	if err := store.CreateProviderModelPrice(ctx, &model.AIModelPrice{ProviderModelID: 1, Currency: "CNY",
 		EffectiveAt: time.Now().UTC(),
-		PeakHours:   `{"timezone":"Asia/Shanghai","windows":[{"days":[1],"start":"09:00","end":"12:00"}]}`}); err != nil {
+		PeakHours:   `{"timezone":"Asia/Shanghai","windows":[{"days":[1],"start":"09:00","end":"12:00"}]}`}, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, err := billing.NewStoreSource(store).Prices(ctx, 1)
 	if err != nil || len(got) != 1 || len(got[0].Schedule.Windows) != 1 {
 		t.Fatalf("schedule = %+v err=%v", got, err)
+	}
+}
+
+// 快照映射：ID、基础价与扩展费率行都要完整读出；失效后能看到新快照与新费率。
+func TestStoreSource_PriceSnapshotMapsIDBaseAndRates(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	at := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	p := &model.AIModelPrice{
+		ProviderModelID:     1,
+		Currency:            "CNY",
+		EffectiveAt:         at,
+		BaseInputNanos:      1_000_000,
+		BaseOutputNanos:     2_000_000,
+		BaseCacheReadNanos:  100_000,
+		BaseCacheWriteNanos: 500_000,
+	}
+	rates := []model.AIModelPriceRate{
+		{Component: "input", Period: "peak", ContextMinTokens: 128_000, AmountNanos: 3_000_000},
+		{Component: "output", Period: "", ContextMinTokens: 0, AmountNanos: 4_000_000},
+	}
+	if err := store.CreateProviderModelPrice(ctx, p, rates); err != nil {
+		t.Fatal(err)
+	}
+	src := billing.NewStoreSource(store)
+	got, err := src.Prices(ctx, 1)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("prices = %+v err=%v", got, err)
+	}
+	dp := got[0]
+	if dp.ID != p.ID {
+		t.Fatalf("ID = %d, want %d", dp.ID, p.ID)
+	}
+	wantBase := billing.BasePrice{Input: 1_000_000, Output: 2_000_000, CacheRead: 100_000, CacheWrite: 500_000}
+	if dp.Base != wantBase {
+		t.Fatalf("Base = %+v, want %+v", dp.Base, wantBase)
+	}
+	if len(dp.Rates) != 2 {
+		t.Fatalf("Rates = %+v, want 2 rows", dp.Rates)
+	}
+	wantFirst := billing.Rate{Component: "input", Period: "peak", ContextMinTokens: 128_000, AmountNanos: 3_000_000}
+	wantSecond := billing.Rate{Component: "output", Period: "", ContextMinTokens: 0, AmountNanos: 4_000_000}
+	if dp.Rates[0] != wantFirst || dp.Rates[1] != wantSecond {
+		t.Fatalf("Rates = %+v, want [%+v %+v]", dp.Rates, wantFirst, wantSecond)
+	}
+
+	// 追加新快照与新费率：失效前仍读缓存，失效后能看到新 ID 与新费率。
+	p2 := &model.AIModelPrice{ProviderModelID: 1, Currency: "USD", EffectiveAt: at.Add(time.Hour), BaseInputNanos: 9_000_000}
+	rates2 := []model.AIModelPriceRate{{Component: "input", Period: "", ContextMinTokens: 0, AmountNanos: 9_500_000}}
+	if err := store.CreateProviderModelPrice(ctx, p2, rates2); err != nil {
+		t.Fatal(err)
+	}
+	if cached, _ := src.Prices(ctx, 1); len(cached) != 1 {
+		t.Fatalf("cache should still hold 1, got %d", len(cached))
+	}
+	src.InvalidateModel(1)
+	fresh, _ := src.Prices(ctx, 1)
+	if len(fresh) != 2 {
+		t.Fatalf("after invalidate want 2, got %d", len(fresh))
+	}
+	if fresh[0].ID != p2.ID || len(fresh[0].Rates) != 1 || fresh[0].Rates[0].AmountNanos != 9_500_000 {
+		t.Fatalf("newest snapshot = %+v, want ID %d with new rate", fresh[0], p2.ID)
+	}
+	if fresh[1].ID != p.ID {
+		t.Fatalf("older snapshot ID = %d, want %d", fresh[1].ID, p.ID)
 	}
 }
 
@@ -123,7 +188,7 @@ func TestStoreSource_InvalidateModelClearsRowAndPrices(t *testing.T) {
 	}
 	for _, mid := range []uint{1, 2} {
 		if err := store.CreateProviderModelPrice(ctx, &model.AIModelPrice{ProviderModelID: mid, Currency: "CNY",
-			EffectiveAt: at, PeakOutputMicros: 1_000_000}); err != nil {
+			EffectiveAt: at, BaseOutputNanos: 1_000_000}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -138,7 +203,7 @@ func TestStoreSource_InvalidateModelClearsRowAndPrices(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := store.CreateProviderModelPrice(ctx, &model.AIModelPrice{ProviderModelID: 1, Currency: "USD",
-		EffectiveAt: at.Add(time.Hour), PeakOutputMicros: 2_000_000}); err != nil {
+		EffectiveAt: at.Add(time.Hour), BaseOutputNanos: 2_000_000}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if mi, _ := src.Model(ctx, 1); mi.Currency != "CNY" {
@@ -252,7 +317,7 @@ func TestStoreSource_MissingModelAndBrokenSchedule(t *testing.T) {
 
 	at := time.Now().UTC()
 	if err := store.CreateProviderModelPrice(ctx, &model.AIModelPrice{ProviderModelID: 7, Currency: "CNY",
-		EffectiveAt: at, PeakHours: `{"timezone":`}); err != nil {
+		EffectiveAt: at, PeakHours: `{"timezone":`}, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, err := src.Prices(ctx, 7)
