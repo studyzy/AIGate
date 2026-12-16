@@ -23,9 +23,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 
 	"aigate/internal/dto"
 )
+
+// previewRandIntn 是预览路径的随机源注入点：默认与生产策略同一份随机源，
+// 测试可替换它固定预览结果（预览不产生副作用，只用于展示判定）。
+var previewRandIntn = rand.IntN
 
 // List 实现 admin.RouterStrategies：返回全部可用策略。
 func (h *Handler) List() []dto.RouterStrategy {
@@ -84,11 +89,14 @@ func (h *Handler) Preview(
 		return dto.RouterPreviewResult{}, errors.New("this service model has no routable candidates")
 	}
 
+	shape := requestShape(reqBody)
 	chosen, result := selectCandidate(ctx, strategy, jsonRaw(svc.RoutingStrategyArgs), RouteInput{
 		ServiceModel: svc,
 		Candidates:   candidates,
-		Request:      requestShape(reqBody),
+		Request:      shape,
+		Runtime:      h.fetchRuntime(ctx, strategy, candidates),
 		Now:          autoNow(),
+		RandIntn:     previewRandIntn,
 	}, h.strategyDeps())
 
 	return dto.RouterPreviewResult{

@@ -14,6 +14,7 @@
 package proxy_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -24,6 +25,7 @@ import (
 	"aigate/internal/billing"
 	"aigate/internal/model"
 	"aigate/internal/proxy"
+	"aigate/internal/routemetrics"
 )
 
 // ---------------------------------------------------------------------------
@@ -543,5 +545,47 @@ func TestDecisionStrategyDescribeReferencesProviderModels(t *testing.T) {
 	// 站点级配置：ID 不存在的模型也应通过语义校验（无表引用检查）。
 	if _, err := s.ValidateConfig(ctx(), `{"decision_model_id":999999}`); err != nil {
 		t.Fatalf("ValidateConfig must not check table references: %v", err)
+	}
+}
+
+// previewSnapshotMetrics 只记录 Snapshot 是否被调用，用来钉住「非 RuntimeAware 策略不取快照」。
+type previewSnapshotMetrics struct {
+	calls int
+}
+
+func (m *previewSnapshotMetrics) Snapshot(context.Context, []uint) map[uint]routemetrics.State {
+	m.calls++
+	return nil
+}
+func (m *previewSnapshotMetrics) Begin(context.Context, uint) routemetrics.Attempt {
+	return previewNoopAttempt{}
+}
+func (m *previewSnapshotMetrics) ObserveLatency(context.Context, uint, routemetrics.LatencyKind, time.Duration) {
+}
+func (m *previewSnapshotMetrics) Close() error { return nil }
+
+type previewNoopAttempt struct{}
+
+func (previewNoopAttempt) Finish(routemetrics.Outcome) {}
+
+// Preview 只为 RuntimeAware 策略取运行态快照；decision 行为保持不变，不拉快照。
+func TestPreviewDoesNotFetchRuntimeForDecision(t *testing.T) {
+	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
+	pm := mustCreateProviderModel(t, e.store, newProviderModel("up-a", e.upstream.URL))
+	svc := mustCreateServiceModel(t, e.store, "svc-a")
+	mustAddTarget(t, e.store, svc.ID, pm.ID, 0)
+	key, _ := mustCreateKey(t, e.store, e.user.ID, 0)
+	mustBindServiceModels(t, e.store, key.ID, svc.ID)
+
+	metrics := &previewSnapshotMetrics{}
+	h := proxy.NewHandler(e.store, e.usage, 429)
+	h.SetRouterMetrics(metrics)
+	if _, err := h.Preview(ctx(), svc.ID, key.ID, map[string]any{
+		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+	}); err != nil {
+		t.Fatalf("Preview: %v", err)
+	}
+	if metrics.calls != 0 {
+		t.Fatalf("Snapshot calls = %d, want 0 for the non-runtime-aware decision strategy", metrics.calls)
 	}
 }

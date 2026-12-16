@@ -36,6 +36,7 @@ import (
 	"aigate/internal/provider"
 	"aigate/internal/quota"
 	"aigate/internal/ratelimit"
+	"aigate/internal/routemetrics"
 )
 
 // IngressKind 是入口类型：决定解析链按哪种协议过滤候选集。
@@ -99,6 +100,11 @@ type Handler struct {
 	// rateLimiter 是限流引擎；nil 表示本次部署未启用限流，入口的准入与预留步骤全部跳过。
 	// 装配阶段由 SetRateLimiter 设置，运行期只读（引擎自身并发安全），故不需要加锁。
 	rateLimiter ratelimit.Limiter
+
+	// routerMetrics 是路由策略可见的运行态指标来源（在途/延迟/冷却）；nil 表示未装配，
+	// RuntimeAware 策略仍会看到零值快照（不阻断请求）。
+	// 装配阶段由 SetRouterMetrics 设置，运行期只读（实现自身并发安全），故不需要加锁。
+	routerMetrics routemetrics.Metrics
 }
 
 // SetGuardrailEngine 装配护栏引擎。传入 nil 表示关闭护栏（所有护栏步骤跳过）。
@@ -128,6 +134,61 @@ func (h *Handler) SetMaxRequestBodyBytes(n int64) {
 // SetRateLimiter 装配限流引擎；传入 nil 表示关闭限流（行为零变化）。
 func (h *Handler) SetRateLimiter(l ratelimit.Limiter) {
 	h.rateLimiter = l
+}
+
+// SetRouterMetrics 装配路由运行态指标来源；传入 nil 表示未启用，
+// RuntimeAware 策略看到的 inflight/延迟/冷却为零值。
+func (h *Handler) SetRouterMetrics(m routemetrics.Metrics) {
+	h.routerMetrics = m
+}
+
+// fetchRuntime 为 RuntimeAware 策略合并候选运行态快照：routemetrics 的
+// inflight/延迟/冷却 + ratelimit 当前窗口的 RPM/TPM 已用量。
+// 非 RuntimeAware 返回 nil（不拉快照，selectCandidate 也不做冷却过滤）。
+// 两个查询各用 200ms 派生超时；任何失败都只告警并保留可用部分，绝不阻断请求。
+func (h *Handler) fetchRuntime(
+	ctx context.Context, strategy Strategy, candidates []model.Candidate,
+) map[uint]CandidateRuntime {
+	if !strategyUsesRuntime(strategy) {
+		return nil
+	}
+	ids := make([]uint, 0, len(candidates))
+	for _, c := range candidates {
+		ids = append(ids, c.ProviderModelID)
+	}
+	out := make(map[uint]CandidateRuntime, len(ids))
+	if h.routerMetrics != nil {
+		sctx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+		states := h.routerMetrics.Snapshot(sctx, ids)
+		cancel()
+		for _, id := range ids {
+			st := states[id]
+			out[id] = CandidateRuntime{
+				Inflight: st.Inflight, TTFT: st.TTFT, Total: st.Total, Cooldown: st.Cooldown,
+			}
+		}
+	} else {
+		for _, id := range ids {
+			out[id] = CandidateRuntime{}
+		}
+	}
+	if h.rateLimiter != nil {
+		scopes := upstreamUsageScopes(ids)
+		uctx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+		usage, err := h.rateLimiter.Snapshot(uctx, scopes, time.Now())
+		cancel()
+		if err != nil {
+			slog.Warn("routing usage snapshot failed; using zero usage", "error", err)
+		} else {
+			for _, id := range ids {
+				rt := out[id]
+				rt.RPM = usage[upstreamRPMKey(id)]
+				rt.TPM = usage[upstreamTPMKey(id)]
+				out[id] = rt
+			}
+		}
+	}
+	return out
 }
 
 // readRequestBody 按数据面上限读取请求体；超限返回 httpx.ErrBodyTooLarge。
@@ -571,10 +632,12 @@ func (h *Handler) resolveAndCheckQuota(
 		h.writeIngressError(w, r, http.StatusBadRequest, msgRoutingConfig)
 		return nil, false
 	}
+	shape := requestShape(reqBody)
 	chosen, result := selectCandidate(ctx, strategy, jsonRaw(svc.RoutingStrategyArgs), RouteInput{
 		ServiceModel: svc,
 		Candidates:   candidates,
-		Request:      requestShape(reqBody),
+		Request:      shape,
+		Runtime:      h.fetchRuntime(ctx, strategy, candidates),
 		Now:          autoNow(),
 	}, h.strategyDeps())
 
@@ -613,6 +676,7 @@ func (h *Handler) resolveAndCheckQuota(
 	res.ServiceModelID = svc.ID
 	res.ServiceModelName = svc.Name
 	res.Candidates = candidates
+	res.EstimatedInputTokens = shape.EstimatedInputTokens
 
 	slog.Debug("service model routing decision",
 		"key_id", key.ID, "service_model_id", svc.ID, "provider_model_id", res.ProviderModelID,

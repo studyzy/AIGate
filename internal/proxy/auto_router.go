@@ -360,13 +360,16 @@ func requestShape(reqBody map[string]any) RequestShape {
 	if msgs, ok := reqBody["messages"].([]any); ok {
 		msgCount = len(msgs)
 	}
+	streaming, _ := reqBody["stream"].(bool)
 	return RequestShape{
-		SystemPrompt:    systemPromptText(reqBody),
-		LastUser:        lastUser,
-		TotalChars:      total,
-		MessageCount:    msgCount,
-		HasTools:        hasTools(reqBody),
-		HasComplexShape: hasComplexShape(reqBody),
+		SystemPrompt:         systemPromptText(reqBody),
+		LastUser:             lastUser,
+		TotalChars:           total,
+		MessageCount:         msgCount,
+		HasTools:             hasTools(reqBody),
+		HasComplexShape:      hasComplexShape(reqBody),
+		Streaming:            streaming,
+		EstimatedInputTokens: estimateInputTokens(reqBody),
 	}
 }
 

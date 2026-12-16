@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"sort"
 	"sync"
 	"time"
@@ -48,6 +49,21 @@ type RequestShape struct {
 	HasTools bool
 	// HasComplexShape 表示存在多模态 content 数组或结构化输出要求。
 	HasComplexShape bool
+	// Streaming 表示请求要求流式响应（stream=true）。
+	Streaming bool
+	// EstimatedInputTokens 是估算输入 token 数，用于策略的限额过滤。
+	EstimatedInputTokens int
+}
+
+// CandidateRuntime 是策略可见的运行态快照：合并 routemetrics（inflight/延迟/冷却）
+// 与 ratelimit（当前窗口 RPM/TPM 已用量）两个来源。
+type CandidateRuntime struct {
+	Inflight int
+	RPM      int64
+	TPM      int64
+	TTFT     []int64
+	Total    []int64
+	Cooldown bool
 }
 
 // RouteInput 是策略的全部输入。策略实现必须是纯函数：不访问数据库、不读时钟，
@@ -57,7 +73,11 @@ type RouteInput struct {
 	ServiceModel *model.ServiceModel
 	Candidates   []model.Candidate
 	Request      RequestShape
-	Now          time.Time
+	// Runtime 是候选运行态快照；非 RuntimeAware 策略为 nil。
+	Runtime map[uint]CandidateRuntime
+	Now     time.Time
+	// RandIntn 是可注入随机源（返回 [0,n)）；nil 时用默认随机。
+	RandIntn func(n int) int
 }
 
 // RouteResult 是策略的结论。
@@ -105,6 +125,31 @@ type Strategy interface {
 	ValidateConfig(ctx context.Context, raw string) (json.RawMessage, error)
 	// Select 选出目标模型；返回 error 表示本策略无法给出结论，调用方按策略不变量兜底。
 	Select(ctx context.Context, cfg json.RawMessage, in RouteInput, deps StrategyDeps) (RouteResult, error)
+}
+
+// RuntimeAware 标记需要读取运行态快照的策略。
+type RuntimeAware interface{ usesRuntimeMetrics() }
+
+// strategyUsesRuntime 报告策略是否声明需要运行态快照（不声明的一律不拉快照）。
+func strategyUsesRuntime(s Strategy) bool {
+	_, ok := s.(RuntimeAware)
+	return ok
+}
+
+// randIntn 用策略注入的随机源取 [0,n) 的随机数：n<=1 恒为 0，
+// 注入值为负按 0 处理、越界按取模收敛；未注入时用默认随机源。
+func randIntn(in RouteInput, n int) int {
+	if n <= 1 {
+		return 0
+	}
+	if in.RandIntn != nil {
+		v := in.RandIntn(n)
+		if v < 0 {
+			return 0
+		}
+		return v % n
+	}
+	return rand.IntN(n)
 }
 
 // PriceSource 是策略可用的只读价目来源（参数即 provider_model_id，与记账共用同一个 billing.StoreSource）。
@@ -206,11 +251,26 @@ func selectCandidate(
 		}
 		return candidates[i].ProviderModelID < candidates[j].ProviderModelID
 	})
+	// 冷却过滤在策略前统一完成：Runtime 非 nil 时剔除冷却中的候选；
+	// 全部冷却时保留全部（fail-open，路由不得把正常请求变成错误）。
+	if in.Runtime != nil {
+		healthy := make([]model.Candidate, 0, len(candidates))
+		for _, c := range candidates {
+			if !in.Runtime[c.ProviderModelID].Cooldown {
+				healthy = append(healthy, c)
+			}
+		}
+		if len(healthy) > 0 {
+			candidates = healthy
+		}
+	}
 	result, err := strategy.Select(ctx, cfg, RouteInput{
 		ServiceModel: in.ServiceModel,
 		Candidates:   candidates,
 		Request:      in.Request,
+		Runtime:      in.Runtime,
 		Now:          in.Now,
+		RandIntn:     in.RandIntn,
 	}, deps)
 	serviceModelID := uint(0)
 	if in.ServiceModel != nil {
