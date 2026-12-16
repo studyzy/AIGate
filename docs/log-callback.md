@@ -169,6 +169,13 @@ instead; see "Langfuse v4 (OTLP)".
 | `level` / `statusMessage` | `ERROR` / error message when status >= 400 or an error message is present; omitted on success; error message is `redacted-by-aigate` when `log_content=false` |
 | `metadata` | Same as trace |
 
+**Model naming.** `model` (`ModelResolved`) is the **upstream** `model_id` that served the
+request — the accounting convention shared with billing and Langfuse; when no upstream was
+resolved it falls back to `model_requested`. `metadata.model_requested` is the **downstream
+service-model name** parsed from the request body (what the data-plane response body echoes).
+The two intentionally differ: callbacks report the upstream name, the client-facing response
+reports the downstream name.
+
 `metadata.attempts` is the **model-level attempt count (fallback loop rounds)**, accumulated by
 the three fallback loops at the start of each upstream attempt; it is **not the number of
 physical requests**: L1 retries (automatic retries on connection failures, `429`, `5xx`,

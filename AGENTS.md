@@ -43,7 +43,7 @@ make test-e2e       # 需要本地 MySQL + mysql 客户端：重置 aigate_e2e �
 | `internal/httpx` | 统一 JSON 响应、错误体 `{"error":{...}}`、1 MiB body 上限、路径 ID 解析 |
 | `internal/event` | webhook 事件出口：信封 + HMAC 签名 + 进程内异步投递（队列满即丢弃，绝不阻塞数据面） |
 | `internal/crypto` | 密钥类字段 AES-256-GCM 加解密 |
-| `internal/protocol` | 上游协议类型常量（`ai_models.model_type` 的单一事实源） |
+| `internal/protocol` | 上游协议类型常量（`provider_models.model_type` 的单一事实源） |
 | `internal/queryparams` | 列表接口查询参数解析、用量明细行视图 |
 | `internal/config` | flag + `AIGATE_*` 环境变量（flag > env > 默认），非法配置直接拒绝启动 |
 

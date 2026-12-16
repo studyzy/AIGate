@@ -248,7 +248,7 @@ All 13 filter parameters are optional and combinable; `0` / empty means "no filt
 | 2 | `end` | Range end (see date semantics below). |
 | 3 | `api_key_id` | Key ID; translated by the admin plane to the key's current `proxy_token_hash`. Unknown key → 404. Wins over `api_key_hash`. |
 | 4 | `api_key_hash` | Direct credential sha256 hex filter. |
-| 5 | `model` | Exact model name parsed from the request body. |
+| 5 | `model` | Exact model name parsed from the request body (the downstream service-model name; the response-side echo uses the same downstream name). |
 | 6 | `path` | Exact ingress path, e.g. `/v1/messages`. |
 | 7 | `status_code` | Exact HTTP status code. |
 | 8 | `stream` | `true` / `false` only. |

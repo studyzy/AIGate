@@ -17,7 +17,7 @@
 
 **Tencent Cloud AIGate is a self-hosted, single-binary LLM gateway.** It puts
 OpenAI and Anthropic behind one endpoint and makes the enterprise requirements —
-per-key model routing, four-tier token quotas, BYOK, usage accounting, signed
+service-model routing, four-tier token quotas, usage accounting, signed
 webhooks, SSRF-hardened egress — default behavior instead of add-ons.
 
 - **Keep your SDK and your upstream.** Clients speak OpenAI or Anthropic;
@@ -135,10 +135,11 @@ access are defaults, not add-ons. The full story is in
   an OpenAI-compatible upstream gets full request/response/SSE translation.
 - **Dual upstream adapters** — one request path reaches either an
   OpenAI-compatible endpoint or an Anthropic Messages endpoint.
-- **Per-key routing rules** — case-insensitive model resolution (an optional
-  `provider/model_id` prefix pins the source when models share a name) with
-  primary-model fallback, forced replacement of the upstream model ID,
-  `max_tokens` cap enforcement, and opt-in custom-header passthrough.
+- **Service models with 1:N routing** — clients call a stable downstream
+  service-model name; its routing strategy (`decision`) picks among candidate
+  upstreams attached through scoped, prioritized target edges, and falls back
+  within that candidate set. Forced replacement of the upstream model ID,
+  `max_tokens` cap enforcement, and opt-in custom-header passthrough remain.
 - **Quota and usage accounting** — four-level token quotas (global → model →
   user → key) with `429`/`Retry-After` rejection; group-level overrides for the
   global tier; per-request logs plus daily aggregates (including cache
@@ -148,21 +149,19 @@ access are defaults, not add-ons. The full story is in
   models and referenced by `credential_id`; secrets are masked on read and
   encrypted at rest with AES-256-GCM when a master key is configured.
 - **Legacy import** — `POST /admin/import` ingests existing groups, users,
-  models, and keys in one idempotent, dry-run-capable call.
-- **Connectivity testing** — `POST /admin/models/{id}/connectivity` probes an
-  upstream with a minimal request and returns a structured error classification.
+  credentials, provider models, service models, routing edges, and keys in one
+  idempotent, dry-run-capable call.
+- **Connectivity testing** — `POST /admin/provider-models/{id}/connectivity`
+  probes an upstream with a minimal request and returns a structured error
+  classification.
 - **Self-service keys** — users mint and rotate their own keys under
   `/api/user/keys`, bounded by a per-user limit and a model scope derived from
   their existing keys; a single-key usage trend endpoint is included.
-- **Bring your own key (BYOK)** — mark a model `user_key_required` and it
-  stores no shared credential: each key binding carries its own upstream key
-  (encrypted at rest, never echoed), resolved per request and isolated per
-  binding.
 - **Key lifecycle** — optional per-key expiry (`expires_at`, RFC 3339; an
   explicit `null` clears it) with `expired_at` recording the first rejection:
   an expired key is rejected exactly like an invalid credential and emits
-  `key.expired` once per validity window. Deleting a model promotes the affected
-  keys' smallest-`sort_order` remaining binding to primary.
+  `key.expired` once per validity window. Deleting an upstream model is refused
+  while service-model edges still reference it.
 - **Webhook event egress** — `request.completed`, `quota.exceeded`,
   `key.disabled`, and `key.expired` are delivered asynchronously with HMAC-SHA256
   signatures, retries, and queryable delivery records (older rows are pruned
@@ -201,67 +200,93 @@ token. Boots after the first one are idempotent: an existing admin makes the
 flag a no-op. Omit the flag instead and the gateway generates an admin token
 and prints it once on stdout.
 
-`-master-key` / `AIGATE_MASTER_KEY` is **optional**. When it is not set, secrets
-such as `ai_models.api_key` and credential values are stored in plaintext and the
-gateway logs a startup warning; set it to encrypt them at rest (see
-[docs/deploy.md](docs/deploy.md)).
+`-master-key` / `AIGATE_MASTER_KEY` is **optional**. When it is not set,
+credential secrets (`credentials.secrets_json`) and webhook secrets are stored in
+plaintext and the gateway logs a startup warning; set it to encrypt them at rest
+(see [docs/deploy.md](docs/deploy.md)).
 
 ### Minimal end-to-end example
 
-The IDs `1` (model) and `2` (user) below are the ones this flow creates on a
-fresh database; substitute whatever your own calls return.
+The IDs `1` (credential), `2` (provider model), `3` (service model), `4` (target), `5` (user)
+below are the ones this flow creates on a fresh database; substitute whatever your own calls
+return.
 
 ```bash
 ADMIN=dev-admin-token
 BASE=http://127.0.0.1:8080
 
-# 1) Register an upstream model. `model_type` picks the adapter:
+# 1) Store the upstream key in a credential. Upstream keys live only in
+#    credentials.secrets_json; provider model rows carry no key.
+curl -sS "$BASE/admin/credentials" \
+  -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' \
+  -d '{"name": "zhipu",
+       "secrets": [{"key": "Authorization", "value": "Bearer <upstream-api-key>"}]}'
+
+# 2) Register an upstream provider model that references the credential.
+#    `model_type` picks the adapter:
 #    - openai-completions: url is the OpenAI-compatible base URL; the gateway
 #      appends only /chat/completions (e.g. OpenAI ".../v1", Zhipu ".../api/paas/v4")
 #    - anthropic-messages: url is the host (the gateway appends /v1/messages)
-curl -sS "$BASE/admin/models" \
+curl -sS "$BASE/admin/provider-models" \
   -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' \
   -d '{
         "provider": "zhipu",
         "model_id": "glm-5.1",
         "model_name": "GLM-5.1",
         "url": "https://open.bigmodel.cn/api/paas/v4",
-        "api_key": "<upstream-api-key>",
+        "credential_id": 1,
         "model_type": "openai-completions"
       }'
 
-# 2) Create the user that owns the data-plane key.
+# 3) Create a downstream service model (the public name clients send) and
+#    attach the upstream to it as a target edge. With one candidate the
+#    decision strategy short-circuits to it (decision_model_id is still a
+#    required config field).
+curl -sS "$BASE/admin/service-models" \
+  -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' \
+  -d "{
+        \"name\": \"glm-5.1\",
+        \"routing_strategy\": \"decision\",
+        \"routing_strategy_args\": \"{\\\"decision_model_id\\\": 2}\"
+      }"
+
+curl -sS "$BASE/admin/service-models/3/targets" \
+  -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' \
+  -d '{"provider_model_id": 2}'
+
+# 4) Create the user that owns the data-plane key and issue a key bound to the
+#    downstream service model. The sk- token is returned exactly once.
 curl -sS "$BASE/admin/users" \
   -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' \
   -d '{"username": "demo"}'
 
-# 3) Issue a key bound to the model. The sk- token is returned exactly once.
 curl -sS "$BASE/admin/keys" \
   -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' \
-  -d '{"name": "demo-key", "user_id": 2,
-       "bindings": [{"ai_model_id": 1, "role": "primary"}]}'
+  -d '{"name": "demo-key", "user_id": 5,
+       "bindings": [{"service_model_id": 3}]}'
 
-# 4) Forward a request through the gateway using the sk- token. The same token
-#    also works on the Anthropic-compatible ingress via x-api-key.
+# 5) Forward a request through the gateway using the sk- token, naming the
+#    downstream service model. The same token also works on the
+#    Anthropic-compatible ingress via x-api-key.
 curl -sS "$BASE/v1/chat/completions" \
   -H "Authorization: Bearer sk-..." -H 'Content-Type: application/json' \
-  -d '{"model": "GLM-5.1", "messages": [{"role": "user", "content": "hello"}]}'
+  -d '{"model": "glm-5.1", "messages": [{"role": "user", "content": "hello"}]}'
 
 curl -sS "$BASE/v1/messages" \
   -H "x-api-key: sk-..." -H 'Content-Type: application/json' \
-  -d '{"model": "GLM-5.1", "max_tokens": 64,
+  -d '{"model": "glm-5.1", "max_tokens": 64,
        "messages": [{"role": "user", "content": "hello"}]}'
 ```
 
-The request `model` is matched case-insensitively against the key's bound
-`model_id`; when several sources share the same model name, pin the source
-with a `provider/model_id` prefix (e.g. `qcloudlkeap/deepseek-v3.2`) — the
-provider segment may also be the concatenated form written when a binding is
-saved (`{provider}-{model_id}`, e.g. `example-glm-4-plus/glm-4-plus`). Omit
-`model` entirely to fall back to the bound primary model. Drop
-`"stream": true` into the body to get an SSE response. `GET /v1/models` lists
-the key's enabled models, and `GET /healthz` is an unauthenticated liveness
-probe.
+The request `model` must be a **downstream service model** name; it is matched
+on the normalized `name_key` (case-insensitive, `/` and `:` treated as `-`).
+There is no `provider/model_id` prefix matching and no primary-model fallback:
+omitting `model` is a `400 model is required`. The response body echoes the
+downstream name (`glm-5.1`), while `X-AIGate-Routed-Model` reports the upstream
+`model_id` that actually served the request (`X-AIGate-Fallback-Model` when a
+fallback applied). Drop `"stream": true` into the body to get an SSE response.
+`GET /v1/models` lists the key's enabled downstream models, and `GET /healthz`
+is an unauthenticated liveness probe.
 
 ## Production (MySQL)
 

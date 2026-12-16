@@ -148,6 +148,11 @@ aigate -callback=langfuse -callback-config-file=/etc/aigate/callback.json
 | `level` / `statusMessage` | 状态码 >= 400 或带错误文案时为 `ERROR` / 错误信息；成功省略；`log_content=false` 时错误文案为 `redacted-by-aigate` |
 | `metadata` | 与 trace 相同 |
 
+**模型名口径。** `model`（`ModelResolved`）是实际服务请求的**上游** `model_id`——与计费和 Langfuse
+共用的记账口径；未解析出上游时回退到 `model_requested`。`metadata.model_requested` 是请求体里
+解析出的**下游服务模型名**（与数据面响应体回显一致）。两者刻意不同：回调报上游名，面向客户端的
+响应报下游名。
+
 `metadata.attempts` 是**模型级尝试次数（fallback 循环轮次）**，由三个 fallback 循环在每次
 上游尝试开始时累计，**不是物理请求数**：L1 重试（连接失败、`429`、`5xx`、`529` 的自动重试）
 发生在同一次尝试内部，对回调不可见。仅走到记账点但没经过尝试计数的路径按 1 次计。

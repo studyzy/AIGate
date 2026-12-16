@@ -15,12 +15,14 @@
 | 表 | 用途 |
 | --- | --- |
 | `guardrails` | 护栏定义：`name` 唯一，`kind`、`enabled`、`event_hooks`（JSON 数组）、`action`、`failure_mode`、`stream_mode`、`timeout_ms`、`config`（JSON TEXT）。`failure_mode` **刻意没有列默认值**：按类型不同，由管理面写入时显式落值。 |
-| `guardrail_bindings` | 绑定：`scope`（`site` / `model` / `key`）、`target_id`（`site` 为 0）、`enabled`，`(guardrail_id, scope, target_id)` 唯一。删模型、删密钥时在同一事务内清理对应绑定。 |
+| `guardrail_bindings` | 绑定：`scope`（`site` / `model` / `key`）、`target_id`（`site` 为 0）、`enabled`，`(guardrail_id, scope, target_id)` 唯一。`scope=model` 的 `target_id` 指向**下游服务模型**（`service_models.id`）。删服务模型、删密钥时在同一事务内清理对应绑定。 |
 | `guardrail_runs` | 运行记录：身份维度、`stage`、`action`、`latency_ms`、`score`、`detail`（结构化 JSON，**绝不含原文**）、`created_at`；三个索引分别服务按 `request_id` 关联、按 `created_at` 清理与按 `guardrail_id` 查询。 |
 
 - **全新安装**：直接导入 `sql/init.sql`，其中已包含上述三张表；不要另跑增量脚本。
 - **已部署实例（MySQL 不自动迁移）**：执行一次 `sql/20261214-guardrails.sql`。该文件是三段
-  `CREATE TABLE IF NOT EXISTS`，幂等，DDL 与设计 §6.1 原样一致：
+  `CREATE TABLE IF NOT EXISTS`，幂等，DDL 与设计 §6.1 原样一致
+  （注意：该增量脚本与其余 `sql/2026*.sql` 一样只适用于 **0.2.x**；升级到 v0.3.0 的模型路由
+  重构版本需用新版 `sql/init.sql` 全新安装，见 CHANGELOG）：
 
   ```bash
   mysql -u<USER> -p <DBNAME> < sql/20261214-guardrails.sql
@@ -128,7 +130,7 @@
    `guardrail.error` / `action=error` / 503 失败率，并优先用 `logging_only` 灰度。`llm_judge`
    恒 fail-open，是唯一不在此列的远程类护栏。
 4. **内部调用先不记账**（设计裁决第 9 项）：裁判、决策与远程护栏的内部上游调用**先不记账**，
-   只在 `guardrail_runs` 记录耗时与分数；这部分上游成本不可观测，与 auto 路由决策调用走
+   只在 `guardrail_runs` 记录耗时与分数；这部分上游成本不可观测，与路由决策调用走
    `logDecisionCall` 的既有口径不同，后续版本再评估是否补齐。
 5. 其他 v1 边界：流式响应固定 `block_only`（丢弃改写、原文本照常流出）；`buffer` 上限
    8 MiB、只支持 chat / messages，Responses 流式恒 `observe`；`during_call` 未实现；

@@ -58,7 +58,7 @@ Tencent Cloud AIGate 是自托管的 LLM API 网关。对外提供五个层面�
 |------|------|
 | 存储 | 只持久化 SHA-256 哈希与展示前缀（形如 `sk-abcd1234…wxyz`），明文永不落库。 |
 | 一次性展示 | 明文仅在创建与 rotate 两个时机返回一次，任何列表/详情接口都不会回显。 |
-| 管理面 `api_key` | 上游凭据（`ai_models.api_key`）在任何响应中都不出现。 |
+| 上游凭据 | 只存于 `credentials.secrets_json`，`provider_models.credential_id` 引用它；明文在任何响应中都不出现（见 §3.2）。模型行本身不带密钥。 |
 | 凭据密钥 | 凭据中的密钥值在每次读取时都以掩码返回（见 §3.2），明文绝不回显。 |
 | webhook secret | webhook 的 secret 只写不读回：读侧恒返回掩码（见 §3.8）。 |
 | rotate | rotate 会替换存储的 token 哈希与前缀，旧凭据立即失效。 |
@@ -85,7 +85,7 @@ Tencent Cloud AIGate 是自托管的 LLM API 网关。对外提供五个层面�
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `model` | string | 否 | 目标模型。存在且非空时必须命中该密钥绑定的模型（见解析规则）；缺失或为空串时使用绑定的 `primary`。 |
+| `model` | string | **是** | 目标模型。必须非空，且解析到该密钥绑定的下游服务模型（`service_models.name_key`）（见解析规则）。 |
 | `stream` | bool | 否 | 为 `true` 时走 SSE 流式。 |
 | `max_tokens` | integer | 否 | 当密钥 `max_tokens` 上限 `> 0` 时被截断至该上限。 |
 | `max_completion_tokens` | integer | 否 | 同样受上限截断。 |
@@ -103,16 +103,44 @@ Tencent Cloud AIGate 是自托管的 LLM API 网关。对外提供五个层面�
 
 **模型解析规则**
 
-| 客户端 `model` | 密钥绑定 | 结果 |
-|----------------|----------|------|
-| 存在，命中绑定的**启用**模型 | — | 用该模型的上游 `model_id` 转发。匹配大小写不敏感，且 `/`、`:` 与 `-` 等价；`provider/model_id` 前缀（如 `qcloudlkeap/deepseek-v3.2`）可精确指定不同来源的同名模型；前缀同样接受保存绑定时生成的拼接形态 `{provider}-{model_id}`（如 `example-glm-4-plus/glm-4-plus`），按相同规则匹配。 |
-| 存在但未命中 | — | `400 requested model is not bound to this key`，**不回退** primary。 |
-| 缺失或空串 | 有 `role=primary` 绑定 | 使用 primary 模型转发。 |
-| 缺失或空串 | 无 `primary`（或无启用绑定） | `400 no available model for this key`。 |
+请求给出的是**下游服务模型**名（`service_models`），不是上游行。下游名的 `name_key`
+（`name` 小写、去空白、`/` `:` 归一为 `-`）是唯一匹配键：大小写与 `/`/`:`/`-` 差异都被归一吸收，
+**没有** `provider/model_id` 前缀消歧。
 
-只有模型 `enabled=true` 的绑定参与解析。
+| 客户端 `model` | 结果 |
+|----------------|------|
+| 缺失或空串 | `400 model is required`。没有默认（primary）模型。 |
+| 命中一个**已绑定**且启用的下游服务模型，且其候选集非空 | 由该下游名的路由策略（`routing_strategy` / `routing_strategy_args`）选出候选上游并转发。实际选中的上游见 `X-AIGate-Routed-Model`。 |
+| 没有该 `name_key` 的下游服务模型（未知或已停用） | `400 unknown model`。 |
+| 下游名存在，但该密钥未绑定它 | `400 model not allowed for this key`。 |
+| 已绑定，但候选集为空（最具体作用域档命中却全部上游停用/不可用） | `400 no available upstream model for this model`。不降档到更宽作用域。 |
 
-同一套解析、配额与 `max_tokens` 逻辑同样作用于 `/v1/messages`。
+下游服务模型从 `service_model_targets` 关联边取**候选集**：按最具体匹配作用域档
+`key` > `user` > `group` > `global` 取该档全部边；由下游名的 `routing_strategy` 选出候选
+（v1 只注册 `decision` 策略，它问一个决策协议模型要最便宜且能装下请求的候选；并列与策略出错时
+按 `(priority, provider_model_id)` 排序取首个候选）。同一作用域档内优先级只是排序提示，
+不是唯一约束，多个上游可以同优先级。候选集同时就是 fallback 链：上游重试用尽失败且选中上游的
+`compat_options.fallback` 为 `on` 时，按 `(priority, provider_model_id)` 尝试下一个候选。
+
+候选受三层开关约束：`service_models.enabled`、关联边 `service_model_targets.enabled`、
+`provider_models.enabled` 全为真。停用下游名表现为 `unknown model`；命中档内停用上游表现为
+`no available upstream model for this model`。
+
+上游凭据从选中候选的 `credential_id` 实时解析（取首条 header 密钥）。凭据缺失/禁用/解密失败
+**不是**终态错误：记一条 warn，跳过该候选尝试下一个；只有所有候选都不可用时才返回
+`500 internal server error`。
+
+同一套解析、配额与 `max_tokens` 逻辑同样作用于 `/v1/chat/completions`、`/v1/messages` 与 `/v1/responses`。
+
+**响应头**
+
+| 响应头 | 含义 |
+|--------|------|
+| `X-AIGate-Routed-Model` | 实际服务的上游 `model_id`。 |
+| `X-AIGate-Fallback-Model` | 仅在 fallback 到另一候选成功时出现，携带该候选的上游 `model_id`；`X-AIGate-Routed-Model` 同步更新为最终目标。 |
+
+响应体**回显客户端请求的下游名**（`service_models.name`），绝不携带上游 `model_id`。
+`response_states.request_model`、webhook 事件与 `GET /v1/models` 同一回显口径（见 §2 `/v1/models`）。
 
 **自定义请求头透传**
 
@@ -175,10 +203,13 @@ curl http://127.0.0.1:8080/v1/chat/completions \
 | 400 | `failed to read request body` | 请求体读取失败。 |
 | 413 | `request body too large` | 请求体超过数据面上限（默认 200 MiB，`-max-request-body-mb`）；直接拒绝，不截断。 |
 | 400 | `invalid json body` | 请求体不是 JSON 对象。 |
-| 400 | `requested model is not bound to this key` | 显式 `model` 未命中任何启用绑定。 |
-| 400 | `no available model for this key` | 未提供 `model` 且无启用 `primary` 绑定。 |
+| 400 | `model is required` | 缺少 `model` 字段或为空。 |
+| 400 | `unknown model` | 没有该 `name_key` 的启用下游服务模型（未知或已停用）。 |
+| 400 | `model not allowed for this key` | 下游名存在且启用，但该密钥未绑定它。 |
+| 400 | `no available upstream model for this model` | 最具体作用域档内无可用候选（如该档上游全停用）。不降档到更宽作用域。 |
+| 400 | `routing strategy is not available` | 下游名的 `routing_strategy` 未注册（配置错误）。 |
 | 429 / 403 | `Global token quota exceeded` / `Model daily token quota exceeded` / `User token quota exceeded` / `Key token quota exceeded` | 配额校验拒绝请求。状态码取 `-quota-exceeded-status`（默认 `429`），并带 `Retry-After` 头。响应体还标出计量口径：`unit`（`token` / `cost`），金额规则另带 `currency` —— 见 §3.10。 |
-| 500 | `internal server error` | 模型解析失败（数据库错误）。 |
+| 500 | `internal server error` | 模型解析失败（数据库错误），或所有候选的凭据都缺失/禁用/解密失败。 |
 | 500 | `streaming not supported by server` | `stream: true` 但服务端无法 flush 响应。 |
 | 502 | `failed to connect to LLM backend` | 非流式：到上游的 DNS/连接/TLS/超时失败。细节（含上游地址）只记服务端日志，不回显给调用方。 |
 
@@ -197,7 +228,7 @@ Anthropic 错误信封。
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `model` | string | **是** | 必须非空。解析规则与 `/v1/chat/completions` 完全一致。 |
+| `model` | string | **是** | 必须非空。解析规则与 `/v1/chat/completions` 完全一致（下游服务模型 `name_key`；`model is required` / `unknown model` / `model not allowed for this key` / `no available upstream model for this model`）。 |
 | `max_tokens` | integer | **是** | 必须为整数且 `> 0`。当密钥 `max_tokens` 上限 `> 0` 时被截断至该上限。 |
 | `stream` | bool | 否 | 为 `true` 时走 Anthropic SSE 流式。 |
 | `messages` / `system` / `tools` / `tool_choice` / `thinking` / `stop_sequences` | — | 否 | 见下方两条上游路径。 |
@@ -249,7 +280,7 @@ message_start → content_block_start → content_block_delta* → content_block
 | 状态码 | `error.type` | 原因 |
 |--------|--------------|------|
 | 401 | `authentication_error` | 密钥缺失或无效/已禁用。 |
-| 400 | `invalid_request_error` | 请求体不可读、JSON 非法、`model` 缺失，或 `max_tokens` 缺失/为 0；也包括转换失败。 |
+| 400 | `invalid_request_error` | 请求体不可读、JSON 非法、`model` 缺失，或 `max_tokens` 缺失/为 0；解析失败的 `unknown model` / `model not allowed for this key` / `no available upstream model for this model`；也包括转换失败。 |
 | 413 | `invalid_request_error` | 请求体超过数据面上限（默认 200 MiB，`-max-request-body-mb`）；直接拒绝，不截断。 |
 | 429 / 403 | `rate_limit_error` | 配额超限（状态码同 `-quota-exceeded-status` 配置）；带 `Retry-After` 头。 |
 | 500 | `api_error` | 内部错误，或服务端不支持流式。 |
@@ -283,16 +314,16 @@ curl http://127.0.0.1:8080/v1/messages \
 | 字段 | 类型 | 说明 |
 |------|------|------|
 | `object` | string | 恒为 `"list"`。 |
-| `data[].id` | string | 上游 `model_id`，小写。 |
+| `data[].id` | string | **下游服务模型 `name`**（客户端传的 `model` 同名）。 |
 | `data[].object` | string | 恒为 `"model"`。 |
 | `data[].created` | integer | 请求时刻的 Unix 秒（非存储时间戳）。 |
-| `data[].owned_by` | string | 模型的 `provider`。 |
+| `data[].owned_by` | string | 恒为 `"aigate"`。 |
 | `data[].context_window` | integer \| null | 上下文窗口 token 数，供下游 Agent 估算提示预算；未配置时为 `null`。 |
 | `data[].max_output_tokens` | integer \| null | 模型单次最多能产出的 token 数；未配置时为 `null`。不要与密钥级 `max_tokens`（网关侧上限）混淆。 |
 | `data[].supports_image` | bool | 是否支持图片输入；未配置时为 `false`。 |
 | `data[].effort_levels` | string[] \| null | 支持的 `reasoning_effort` 取值，升序（`none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`）；未配置时为 `null`。 |
 
-只返回**启用**的绑定模型，按小写 `model_id` 去重。
+只返回该密钥绑定的**启用**下游服务模型，每个以其 `name` 出现一次；不再注入合成的 `auto` 项。
 
 这四个能力字段是**纯声明**：在管理面配置，原样下发，供下游 Agent 自行决定请求规模。
 网关不据此做任何强制——不会因提示过长、含图片或 `reasoning_effort` 不在列表里而拒绝请求；
@@ -368,7 +399,7 @@ completions 转换。支持流式与非流式、文本、图片与函数工具�
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `model` | string | 否 | 目标模型，解析规则与 `/v1/chat/completions` 完全一致（含 primary 回退与 `requested model is not bound to this key`）。 |
+| `model` | string | 否 | 目标模型，解析规则与 `/v1/chat/completions` 完全一致（下游服务模型；`model is required` / `unknown model` / `model not allowed for this key` / `no available upstream model for this model`）。 |
 | `input` | string \| array | **是** | 字符串，或 input item 数组。转换路径上若无法产出任何 chat 消息则 `400 invalid input`。 |
 | `instructions` | string | 否 | 系统提示。转换路径映射为 system 消息；**不写入**会话历史快照（避免续接时重复注入）。 |
 | `stream` | bool | 否 | 为 `true` 时走 SSE 流式。 |
@@ -464,7 +495,7 @@ response.created → response.in_progress
 
 **模型兼容选项（`compat_options`）**
 
-模型的 `compat_options`（见 §4 `POST /admin/models`）用于让 `/v1/responses` 流量适配其上游。所有字段均可选；空对象表示「不做适配」，行为与上文一致。
+模型的 `compat_options`（见 §3.1 `POST /admin/provider-models`）用于让 `/v1/responses` 流量适配其上游。所有字段均可选；空对象表示「不做适配」，行为与上文一致。
 
 | 字段 | 类型 | 作用 |
 |------|------|------|
@@ -479,7 +510,7 @@ response.created → response.in_progress
 | `repair_history` | bool | `openai-responses` 模型：直通前修复历史——去掉其他上游格式或前缀与类型不符的 item id（会话中途切换模型后严格上游会拒绝）、修复或丢弃非法工具参数、重命名重复 `call_id`、丢弃 `__unknown_tool__` 占位调用、展开被序列化为 `[{type=text, text=…}]` 的助手文本。`messages` 路线恒做这些修复，并额外丢弃未配对的调用/结果。 |
 | `max_retries` | integer | 全部数据面路线：**向客户端写出任何字节之前**，对连接失败、`429`、`5xx`、`529` 的重试次数（0–5，退避 1 秒、3 秒）。请求体可重放；被放弃的响应体会读空并关闭。`4xx` 永不重试。 |
 | `stream_idle_timeout_seconds` | integer | `messages` 路线：两次上游 SSE 事件之间允许的最长静默（0–3600，`0` 不限）；超时以 `response.failed` 结束。 |
-| `fallback` | string | `off`（默认）或 `on`。为 `on` 时，重试用尽仍失败的请求会切到该密钥绑定的下一个 `role=fallback` 模型（按 `sort_order`）。只在**首字节写出之前**生效；`4xx` 永不换模型；`context_window` 放不下同一份历史的目标会被跳过。实际使用的模型经 `X-AIGate-Fallback-Model` 响应头告知。 |
+| `fallback` | string | `off`（默认）或 `on`。为 `on` 时，重试用尽仍失败的请求会在**同一下游服务模型的候选集内**按 `(priority, provider_model_id)` 切到下一个候选（排除已试过的），候选集即最具体匹配作用域档的关联边。只在**首字节写出之前**生效；`4xx` 永不换模型；`context_window` 放不下同一份历史的目标会被跳过。实际使用的上游经 `X-AIGate-Fallback-Model` 响应头告知，`X-AIGate-Routed-Model` 同步更新为它。 |
 | `breaker_threshold` | integer | **60 秒窗口内**连续多少次可用性失败后打开该模型的熔断（0–100，`0` 表示不熔断）。熔断打开期间该模型完全不参与转发（含 fallback 候选）。一次成功、距上次失败超过 60 秒的失败、以及冷却期结束都会清零计数（因此每天失败两次的模型不会被熔断，持续挂掉的上游在冷却后仍能得到探测）。 |
 | `breaker_cooldown_seconds` | integer | 熔断打开后的冷却时长（0–3600；配置了 `breaker_threshold` 时默认 30）。必须与 `breaker_threshold` 同时配置。 |
 
@@ -518,7 +549,7 @@ response.created → response.in_progress
 | 400 | `response storage is disabled on this gateway` | 站点关闭存储，但客户端显式要求 `store:true`。 |
 | 400 | `response storage is disabled on this gateway, previous_response_id and conversation are unavailable` | 站点关闭存储，但带续接字段。 |
 | 400 | `response storage is disabled on this gateway, background is unavailable` | 站点关闭存储，但请求 `background:true`。 |
-| 400 | `requested model is not bound to this key` / `no available model for this key` | 模型解析失败（规则同 `/v1/chat/completions`）。 |
+| 400 | `model is required` / `unknown model` / `model not allowed for this key` / `no available upstream model for this model` | 模型解析失败（规则同 `/v1/chat/completions`）。 |
 | 429 / 403 | 同 `/v1/chat/completions` 的配额文案 | 配额校验拒绝；状态码取 `-quota-exceeded-status`，带 `Retry-After`。 |
 | 500 | `internal server error` | 内部错误（含无法生成 `resp_` ID 的熵源故障）。 |
 | 502 | `failed to connect to LLM backend` / `invalid upstream response` | 无法连接上游 / 上游响应无法解析。 |
@@ -735,7 +766,7 @@ OpenAI 入口返回 `{"type":"refusal","name":...}`；System One 上游的 422 `
 
 #### 用量计费
 
-决策模型的 `ai_models.billing_mode` 默认 `input_only`：用量表记
+决策模型的 `provider_models.billing_mode` 默认 `input_only`：用量表记
 `completion_tokens = 0`、`total_tokens = prompt_tokens`，响应体里的 `usage` 仍是上游原值。
 显式设成 `per_token` 时按上游返回值如实记账。
 
@@ -743,23 +774,24 @@ OpenAI 入口返回 `{"type":"refusal","name":...}`；System One 上游的 422 `
 
 所有 `/admin/*` 路由都要求 `Authorization: Bearer <ADMIN_TOKEN>`，且该 token 属于
 `role=admin` 用户。路径 `{id}` 必须为正整数；非数字或 0 返回
-`400 invalid <model|credential|key|user|group|webhook> id`。目标不存在返回
-`404 <model|credential|key|user|group|webhook> not found`。
+`400 invalid <model|credential|key|user|group|webhook|service model|target> id`。目标不存在返回
+`404 <model|credential|key|user|group|webhook|service model|target> not found`。
 
 `401` 与 `403` 的语义见附录「鉴权失败语义」。
 
-### 3.1 模型
+### 3.1 上游模型
 
-模型对象的字段：
+**上游供应商模型**（`provider_models`）是一行可直连的上游部署：供应商 + 单密钥 + 单上游 `model_id`。
+下游服务模型（§3.11）路由到这些行。模型对象的字段：
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
 | `id` | integer | 服务端分配。 |
-| `provider` | string | 自由标签，在 `/v1/models` 中作为 `owned_by`。 |
+| `provider` | string | 自由标签。 |
 | `model_id` | string | 发给上游的模型标识。 |
 | `model_name` | string | 展示名。 |
 | `url` | string | 上游基础地址。 |
-| `credential_id` | integer | 引用的凭据 ID；`0` 表示未引用（使用 `api_key`）。 |
+| `credential_id` | integer | 引用的凭据 ID；`0` 表示未引用。 |
 | `model_type` | string | 上游协议：`openai-completions`、`anthropic-messages`、`openai-responses`、`openai-decisions`、`systemone` 或 `gemini-generate-content`。同时决定 `url` 的拼接方式（见 §8「运行须知」）。 |
 | `billing_mode` | string | 计费口径：`per_token`（默认，如实记账）或 `input_only`（completion 记 0）。决策类 `model_type` 创建时缺省为 `input_only`。 |
 | `custom_http_headers` | object \| null | 允许透传的头（字符串值）。 |
@@ -776,9 +808,11 @@ OpenAI 入口返回 `{"type":"refusal","name":...}`；System One 上游的 422 `
 | `current_price` | object \| null | 当前生效的价目快照（`effective_at` 不晚于当前时刻的最新一条）；无价目时为 `null`。形状同价目行（见 §3.10）。 |
 | `created_at` / `updated_at` | string | RFC 3339 时间戳。 |
 
-`api_key` **绝不**出现在任何响应中。
+`api_key` **绝不**出现在任何响应中：上游模型行不保存密钥。上游密钥从 `credential_id`
+的凭据首条 header 密钥实时解析（§3.2）；凭据缺失、禁用或解密失败使该候选在数据面不可用
+（`slog.Warn`，顺延下一个候选）。
 
-#### POST /admin/models
+#### POST /admin/provider-models
 
 | 字段 | 类型 | 必填 | 默认值 | 说明 |
 |------|------|------|--------|------|
@@ -786,7 +820,6 @@ OpenAI 入口返回 `{"type":"refusal","name":...}`；System One 上游的 422 `
 | `model_id` | string | **是** | — | 去空白后必须非空。 |
 | `model_name` | string | 否 | `""` | |
 | `url` | string | **是** | — | 去空白后必须非空。 |
-| `api_key` | string | 否 | `""` | 上游凭据（`credential_id` 为 `0` 时使用）。 |
 | `credential_id` | integer | 否 | `0` | 必须引用存在的凭据，否则 `400 credential <id> not found`。 |
 | `model_type` | string | **是** | — | 必须为 `openai-completions`、`anthropic-messages`、`openai-responses`、`openai-decisions`、`systemone` 或 `gemini-generate-content`。 |
 | `billing_mode` | string | 否 | 按 `model_type` 推 | `per_token` 或 `input_only`；决策类模型缺省为 `input_only`。 |
@@ -794,7 +827,6 @@ OpenAI 入口返回 `{"type":"refusal","name":...}`；System One 上游的 422 `
 | `compat_options` | object | 否 | `{}` | 严格校验：未知字段或越界取值返回 `400`，文案指明字段（如 `compat_options.responses_route must be one of: chat, messages`）。 |
 | `quota_day` | integer | 否 | `-1` | |
 | `enabled` | bool | 否 | `true` | |
-| `user_key_required` | bool | 否 | `false` | 自备 Key（BYOK）模式：模型**不保存**共享密钥，转发密钥取绑定行。与 `api_key`（非空）或 `credential_id > 0` 同时出现返回 `400`；创建后不可变更。 |
 | `currency` | string | 否 | `""` | 计价币种，ISO 4217 三位字母（大小写不敏感，归一为大写）。否则返回 `400 currency must be a 3-letter ISO 4217 code`。 |
 | `enable_peak_pricing` | bool | 否 | `false` | |
 | `use_upstream_cost` | bool | 否 | `true` | |
@@ -804,7 +836,7 @@ OpenAI 入口返回 `{"type":"refusal","name":...}`；System One 上游的 422 `
 | `effort_levels` | string[] | 否 | `[]` | 未知取值或重复取值返回 `400`。大小写不敏感，按阶梯升序落库。 |
 
 ```bash
-curl -X POST http://127.0.0.1:8080/admin/models \
+curl -X POST http://127.0.0.1:8080/admin/provider-models \
   -H "Authorization: Bearer <ADMIN_TOKEN>" \
   -H "Content-Type: application/json" \
   -d '{
@@ -812,7 +844,7 @@ curl -X POST http://127.0.0.1:8080/admin/models \
     "model_id": "glm-5.1",
     "model_name": "GLM-5.1",
     "url": "https://open.bigmodel.cn/api/paas/v4",
-    "api_key": "<上游密钥>",
+    "credential_id": 1,
     "model_type": "openai-completions",
     "quota_day": -1,
     "enabled": true
@@ -824,11 +856,11 @@ curl -X POST http://127.0.0.1:8080/admin/models \
 | 状态码 | 条件 |
 |--------|------|
 | 201 | 已创建。 |
-| 400 | JSON 非法；`model_id` 为空；`url` 为空；`model_type` 非法；`custom_http_headers` 格式错误；`credential_id` 不存在；`user_key_required` 与共享 `api_key`/凭据同时出现。 |
+| 400 | JSON 非法；`model_id` 为空；`url` 为空；`model_type` 非法；`custom_http_headers` 格式错误；`credential_id` 不存在。 |
 | 401 / 403 | 鉴权 / 授权失败。 |
 | 500 | 数据库错误。 |
 
-#### GET /admin/models
+#### GET /admin/provider-models
 
 响应 `200 OK`：
 
@@ -838,11 +870,11 @@ curl -X POST http://127.0.0.1:8080/admin/models \
 
 无模型时数组为 `[]`。
 
-#### GET /admin/models/{id}
+#### GET /admin/provider-models/{id}
 
 响应 `200 OK` —— 单个模型对象；不存在时 `404 model not found`。
 
-#### PUT /admin/models/{id}
+#### PUT /admin/provider-models/{id}
 
 局部更新：只修改请求体中出现的字段（未出现的不动）。
 
@@ -852,14 +884,12 @@ curl -X POST http://127.0.0.1:8080/admin/models \
 | `model_id` | string | 为空返回 `400`。 |
 | `model_name` | string | |
 | `url` | string | 为空返回 `400`。 |
-| `api_key` | string | 仅在非空时应用；空串是无操作（凭据无法被清空）。 |
 | `credential_id` | integer | `> 0` 必须引用存在的凭据；`0` 解除引用。 |
 | `model_type` | string | 必须是合法枚举。 |
 | `custom_http_headers` | object \| null | 对象则替换；`null` 清空。 |
 | `compat_options` | object \| null | 对象则整体替换；`null` 或 `{}` 清空；校验同创建。 |
 | `quota_day` | integer | |
 | `enabled` | bool | |
-| `user_key_required` | bool | 不可变更：传值与当前不同返回 `400 user_key_required cannot be changed after creation`。自备 Key 模型携带非空 `api_key` 或 `credential_id > 0` 返回 `400`。 |
 | `currency` | string | ISO 4217 三位字母；`""` 清除计价币种。改动后立即失效该模型的计价缓存，且不改写已记账的历史行。 |
 | `context_window` | integer | `>= 0`。 |
 | `max_output_tokens` | integer | `>= 0`；`0` 清除模型级上限（密钥级上限仍生效）。 |
@@ -869,7 +899,7 @@ curl -X POST http://127.0.0.1:8080/admin/models \
 | `use_upstream_cost` | bool | |
 
 ```bash
-curl -X PUT http://127.0.0.1:8080/admin/models/1 \
+curl -X PUT http://127.0.0.1:8080/admin/provider-models/1 \
   -H "Authorization: Bearer <ADMIN_TOKEN>" \
   -H "Content-Type: application/json" \
   -d '{"enabled": false}'
@@ -880,12 +910,12 @@ curl -X PUT http://127.0.0.1:8080/admin/models/1 \
 | 状态码 | 条件 |
 |--------|------|
 | 200 | 已更新。 |
-| 400 | JSON 非法；`model_id`/`url` 为空；`model_type` 非法；`custom_http_headers` 格式错误；`credential_id` 不存在；id 非法。 |
+| 400 | JSON 非法；`model_id`/`url` 为空；`model_type` 非法；`custom_http_headers` 格式错误；`credential_id` 不存在；id 非法；跨 chat/decision 族改 `model_type` 而该模型仍被下游服务模型的关联边引用（`model is a target of N service model(s); detach it before changing model_type family`）。 |
 | 404 | 模型不存在。 |
 
-#### DELETE /admin/models/{id}
+#### DELETE /admin/provider-models/{id}
 
-删除模型并清理引用它的所有密钥绑定。
+删除上游模型。仍被下游服务模型的关联边引用时拒绝：需先解除这些关联边。
 
 响应 `200 OK`：
 
@@ -895,11 +925,12 @@ curl -X PUT http://127.0.0.1:8080/admin/models/1 \
 
 | 状态码 | 条件 |
 |--------|------|
-| 200 | 已删除。 |
+| 200 | 已删除（价目快照在同一事务内删除）。 |
 | 400 | id 非法。 |
 | 404 | 模型不存在。 |
+| 409 | `provider model is referenced by N service model target(s); detach them before deleting`。 |
 
-#### POST /admin/models/{id}/connectivity
+#### POST /admin/provider-models/{id}/connectivity
 
 以最小请求（单条 user 消息，要求模型只回一个 `hello`，`max_tokens=8`）探测上游，验证地址可达、凭据有效且模型可调用。
 
@@ -921,28 +952,26 @@ curl -X PUT http://127.0.0.1:8080/admin/models/1 \
 | `upstream_server` | 上游返回 5xx。 |
 | `upstream_client` | 上游返回其它 4xx。 |
 
-模型既没有凭据引用、`api_key` 也为空时，探测不会发送 `Authorization` 头；上游若因此回 401，
+模型没有 `credential_id` 引用时，探测不会发送 `Authorization` 头；上游若因此回 401，
 `error_kind` 仍是 `invalid_api_key`，但 `message` 末尾会补一句
 `no upstream API key is configured for this model ...`，提示这是本地未配置密钥而非密钥填错。
 空密钥本身不判失败（本地 Ollama / vLLM 等常无需鉴权）。
 
 出站请求复用数据面一致的 SSRF 防护：私网/回环上游默认放行，启动加
 `-allow-private-upstreams=false` 收紧为严格模式，收紧后才会被拦截并归类为
-`network_unreachable`。上游密钥实时解析
-（优先凭据，其次模型自身 `api_key`）；解析失败属服务端配置问题，按 `500` 返回而非探测结果。
-
-`user_key_required`（自备 Key）模型没有共享密钥可探测：返回 `400 user_key_required model has no shared key to probe; verify it from the data plane with a binding key`。
+`network_unreachable`。上游密钥从凭据首条 header 密钥实时解析；解析失败属服务端配置问题，
+按 `500` 返回而非探测结果。
 
 仅路径 id 非法（`400`）与模型不存在（`404`）走统一错误体。
 
 | 状态码 | 条件 |
 |--------|------|
 | 200 | 探测完成（无论 `ok` 真假）。 |
-| 400 | id 非法；模型为 `user_key_required`。 |
+| 400 | id 非法。 |
 | 404 | 模型不存在。 |
 | 500 | 凭据/密钥解析失败。 |
 
-#### POST /admin/models/discover
+#### POST /admin/provider-models/discover
 
 用一把密钥向上游查询可用模型 ID，供管理界面列出候选模型，避免手工抄写 `model_id`。
 
@@ -1074,7 +1103,7 @@ curl -X POST http://127.0.0.1:8080/admin/credentials \
 
 ### 3.3 密钥
 
-数据面密钥（`sk-…`）归属于某个用户，并可绑定一组模型。
+数据面密钥（`sk-…`）归属于某个用户，并可绑定一组下游服务模型。
 
 密钥对象的字段：
 
@@ -1095,17 +1124,21 @@ curl -X POST http://127.0.0.1:8080/admin/credentials \
 | `mcp_servers` | array | MCP 服务器授权视图（无授权时为 `[]`）；见下。 |
 | `token` | string | **仅**在创建与 rotate 响应中出现。 |
 
-绑定视图对象：
+绑定视图对象 —— 绑定只表达**可见性**（该密钥可调用哪些下游服务模型）；路由到哪个上游属于下游模型，
+不属于绑定：
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
-| `ai_model_id` | integer | 引用的模型 ID。 |
-| `model_id` | string | |
-| `model_name` | string | |
-| `provider` | string | |
-| `role` | string | `primary` 或 `fallback`。 |
-| `sort_order` | integer | 排序提示。 |
-| `has_key` | bool | 是否已配置绑定级上游密钥（`user_key_required` 模型必需；值本身永不返回）。 |
+| `service_model_id` | integer | 引用的下游服务模型 ID。 |
+| `name` | string | 下游服务模型 `name`。 |
+| `name_key` | string | 归一化匹配键。 |
+| `display_name` | string | 展示名。 |
+| `description` | string | 描述。 |
+| `enabled` | bool | 下游服务模型是否启用。 |
+| `context_window` | integer | 能力声明。 |
+| `max_output_tokens` | integer | 能力声明。 |
+| `supports_image` | bool | 能力声明。 |
+| `effort_levels` | string | 能力声明（逗号分隔的升序等级）。 |
 
 MCP 授权视图对象（`mcp_servers[]`）：
 
@@ -1132,15 +1165,11 @@ MCP 授权视图对象（`mcp_servers[]`）：
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `ai_model_id` | integer | **是** | 必须 `> 0` 且引用存在的模型。 |
-| `role` | string | **是** | `primary` 或 `fallback`；其它取值被拒绝。 |
-| `sort_order` | integer | 否 | 默认 `0`。 |
-| `api_key` | string | 否 | 绑定级上游密钥，仅 `user_key_required`（自备 Key）模型使用；普通模型忽略。加密落库、永不回显（仅以 `has_key` 反映是否已配置）。 |
+| `service_model_id` | integer | **是** | 必须 `> 0` 且引用存在的下游服务模型。 |
 
-`api_key` 随 `bindings` 整体替换：替换绑定但未重新携带 `api_key` 时该绑定的密钥被清空（`has_key` 变为 `false`）。
-
-`bindings` 非空时必须**恰好一个** `primary`，否则返回
-`400 bindings must contain exactly one primary model`。
+`bindings` 是下游服务模型 ID 的**集合**：`[]` 表示不可调用任何模型。重复 ID 或 `0` 被拒绝
+（`duplicate service model binding: service_model_id N` / `service_model_id must be > 0`）。
+没有 `role`、`sort_order` 或绑定级 `api_key`。
 
 注意：每用户 `settings.user_key_limit` 只作用于自助接口（§4.4），**不**约束管理面创建的密钥。
 
@@ -1154,8 +1183,8 @@ curl -X POST http://127.0.0.1:8080/admin/keys \
     "group_id": 0,
     "max_tokens": 8192,
     "bindings": [
-      {"ai_model_id": 1, "role": "primary", "sort_order": 0},
-      {"ai_model_id": 2, "role": "fallback", "sort_order": 1}
+      {"service_model_id": 1},
+      {"service_model_id": 2}
     ]
   }'
 ```
@@ -1165,7 +1194,7 @@ curl -X POST http://127.0.0.1:8080/admin/keys \
 | 状态码 | 条件 |
 |--------|------|
 | 201 | 已创建。 |
-| 400 | JSON 非法；`user_id` 不存在；绑定角色非法；`ai_model_id` 为 `0`；`ai_model_id` 不存在；`primary` 不是恰好一个；绑定重复。 |
+| 400 | JSON 非法；`user_id` 不存在；`service_model_id` 为 `0`；`service_model_id` 不存在；绑定重复。 |
 | 401 / 403 | 鉴权 / 授权失败。 |
 | 500 | 数据库错误。 |
 
@@ -1392,7 +1421,7 @@ curl -X POST http://127.0.0.1:8080/admin/user-groups \
 |------|------|------|
 | `group_by` | string | `date`（默认）、`model`、`key`、`user` 或 `group`。 |
 | `start` / `end` | string | `YYYY-MM-DD`，按业务时区解释；`end` 含当日整天。 |
-| `user_id` / `group_id` / `api_key_id` / `ai_model_id` | integer | 可选过滤。 |
+| `user_id` / `group_id` / `api_key_id` / `provider_model_id` / `service_model_id` | integer | 可选过滤。`provider_model_id` 是实际转发到的上游模型；`service_model_id` 是请求命中的下游服务模型。 |
 
 ```json
 {
@@ -1441,7 +1470,8 @@ curl -X POST http://127.0.0.1:8080/admin/user-groups \
       "api_key_id": 3,
       "user_id": 2,
       "group_id": 1,
-      "ai_model_id": 1,
+      "provider_model_id": 1,
+      "service_model_id": 2,
       "model": "glm-5.1",
       "provider": "zhipu",
       "prompt_tokens": 120,
@@ -1472,9 +1502,9 @@ curl -X POST http://127.0.0.1:8080/admin/user-groups \
 | 参数 | 类型 | 说明 |
 |------|------|------|
 | `format` | string | `csv`（默认）或 `json`；其余取值返回 `400 format must be csv or json`。 |
-| `start` / `end` / `user_id` / `group_id` / `api_key_id` / `ai_model_id` | — | 语义同 `/admin/usage/logs`。 |
+| `start` / `end` / `user_id` / `group_id` / `api_key_id` / `provider_model_id` / `service_model_id` | — | 语义同 `/admin/usage/logs`。 |
 
-- `format=csv` → `text/csv` 附件，首行为表头（`id,api_key_id,user_id,group_id,ai_model_id,model,provider,prompt_tokens,completion_tokens,total_tokens,prompt_cache_read_tokens,prompt_cache_write_tokens,status_code,latency,cost_vendor_micros,cost_platform_micros,created_at`）。
+- `format=csv` → `text/csv` 附件，首行为表头（`id,api_key_id,user_id,group_id,provider_model_id,service_model_id,model,provider,prompt_tokens,completion_tokens,total_tokens,prompt_cache_read_tokens,prompt_cache_write_tokens,status_code,latency,cost_vendor_micros,cost_platform_micros,created_at`）。
 - `format=json` → `{"logs": [ … ]}` 流式输出，行对象与 `logs` 一致（含 `cost_vendor_micros`、`cost_platform_micros` 与 `currency`）。
 
 两种格式里的金额都是**整数微元**，单位与两列含义见 §3.10。
@@ -1641,8 +1671,8 @@ curl -X POST http://127.0.0.1:8080/admin/webhooks \
 
 ### 3.9 导入
 
-一次性导入存量数据（分组、用户、凭据、上游模型、下游模型、路由边与密钥）。没有导出接口，
-也没有按实体拆分的替代写入面——这是唯一的批量写入入口。
+一次性导入存量数据（分组、用户、凭据、上游模型、下游模型、路由边与密钥）。这是唯一的**批量**写入入口——
+每个实体另有各自的 `POST` 端点，`GET /admin/usage/export` 是用量明细导出，与本接口无关。
 
 **处理顺序**固定为
 `user_groups → users → credentials → provider_models → service_models → targets → keys`：
@@ -1658,7 +1688,7 @@ curl -X POST http://127.0.0.1:8080/admin/webhooks \
 | `credentials` | `name` |
 | `provider_models` | `(provider, model_id)` |
 | `service_models` | `name_key`（由 `name` 归一化生成） |
-| `targets` | `(下游名 name_key, provider_model_id, scope, scope_id)` |
+| `targets` | `(下游名 name_key, (provider, model_id), scope, scope_id)` —— 按上游**身份** `(provider, model_id)` 而不是数值 ID 做键，因此 `dry_run` 下新建行也能一致解析 |
 | `keys` | `token`（哈希后比较） |
 
 **同一份 payload 内**重复出现的条目按同一口径处理（第二条记为 `skipped`），因此 payload 里
@@ -1769,7 +1799,7 @@ API 里所有金额都是**整数微元**（字段后缀 `_micros`），1 微元
 
 | 字段 | 币种 | 含义 |
 |------|------|------|
-| `cost_vendor_micros` | 记账时模型的 `ai_models.currency` | 这笔请求在厂商币种下花了多少。 |
+| `cost_vendor_micros` | 记账时模型的 `provider_models.currency` | 这笔请求在厂商币种下花了多少。 |
 | `cost_platform_micros` | `settings.platform_currency`（默认 `CNY`） | 同一笔花费按记账时刻生效的汇率折算到结算币种的结果。 |
 
 两列只在请求记账时写一次。此后改价目、改模型币种、改汇率或改 `platform_currency`
@@ -1777,7 +1807,7 @@ API 里所有金额都是**整数微元**（字段后缀 `_micros`），1 微元
 （`platform = vendor`）。两者不同且记账时刻没有可用汇率时，模型币种金额照常落库，
 平台金额记 `0`。
 
-用量行不冗余币种：`cost_vendor_micros` 的币种要去 `ai_models.currency` 取。这也是为什么
+用量行不冗余币种：`cost_vendor_micros` 的币种要去 `provider_models.currency` 取。这也是为什么
 汇总行的 `currency` 只描述 `cost_platform_micros`（以及 `group_by=model` 时的模型币种金额），
 以及为什么 `cost_vendor_micros` 在 `group_by=model` 之外恒为 `0`。
 
@@ -1831,8 +1861,8 @@ API 里所有金额都是**整数微元**（字段后缀 `_micros`），1 微元
 
 | 路由 | 用途 |
 |------|------|
-| `GET /admin/models/{id}/prices` | 列价目快照，新版本在前：`{"prices": [...]}`。 |
-| `POST /admin/models/{id}/prices` | 追加一份快照；成功返回 `201` 与价目行。`effective_at`（RFC 3339）必填；`currency` 缺省取模型币种。同模型同 `effective_at` 重复追加返回 `409`。 |
+| `GET /admin/provider-models/{id}/prices` | 列价目快照，新版本在前：`{"prices": [...]}`。 |
+| `POST /admin/provider-models/{id}/prices` | 追加一份快照；成功返回 `201` 与价目行。`effective_at`（RFC 3339）必填；`currency` 缺省取模型币种。同模型同 `effective_at` 重复追加返回 `409`。 |
 | `DELETE /admin/model-prices/{id}` | 按**价目行** id 删除：`{"ok": true}`。 |
 | `GET /admin/billing-calendar?year=2026[&month=10]` | 该年（或该月）已登记的日期：`{"year": 2026, "days": [...]}`。`year` 缺省取业务时区当年。 |
 | `PUT /admin/billing-calendar` | 按日期 upsert：`{"days": [{"date": "2026-10-01", "is_workday": false, "note": "国庆"}]}`。数组不可为空、`date` 不可重复、`is_workday` 每条必填；响应用同一形状。 |
@@ -1849,7 +1879,7 @@ API 里所有金额都是**整数微元**（字段后缀 `_micros`），1 微元
 
 ```bash
 # 给模型配价目：命中 0.3 元、未命中 9 元、输出 27 元/百万 token（高峰），空闲价为其一半
-curl -X POST http://127.0.0.1:8080/admin/models/1/prices \
+curl -X POST http://127.0.0.1:8080/admin/provider-models/1/prices \
   -H "Authorization: Bearer <ADMIN_TOKEN>" \
   -H "Content-Type: application/json" \
   -d '{
@@ -1898,46 +1928,77 @@ curl -X POST http://127.0.0.1:8080/admin/currency-rates \
 `unit` 恒出现（`token` 或 `cost`；没写 `unit` 的规则报 `token`）。`currency` 只在金额
 规则下出现，为平台结算币种。`/v1/messages` 仍是 Anthropic 信封，不带这两个键。
 
-### 3.11 模型路由
+### 3.11 服务模型（下游模型名与路由）
 
-一条**模型路由**就是一条规则：名称、**策略**、策略私有的 `config` JSON、**作用域**
-（含作用域 ID）、**优先级**与启用开关。只有请求 `model: "auto"` 的调用会走路由；
-指名真实模型的请求完全不受影响。
+**服务模型**（`service_models`）是客户端作为 `model` 发送的公开稳定模型名。它承载路由配置
+（一种策略加它的私有 JSON 配置），以及通过**关联边**（`service_model_targets`）挂上来的候选上游。
+没有单独的路由规则表，也没有 `auto` 伪模型：每个请求都指名一个服务模型，每个服务模型与它的
+路由配置 1:1。
 
-**哪条规则生效。** 作用域越具体越优先——`key` > `user` > `group` > `global`；
-同一作用域内 `priority` 数字小者优先，重复的 `(scope, scope_id, priority)` 在写入时就
-被拒绝，不会变成运行期的随机命中。未分组的密钥（`group_id = 0`）不匹配任何 `group`
-规则。没有任何规则适用时，`auto` 返回 `400 model auto is not available`。
+**服务模型对象**
 
-**策略是可插拔的。** `GET /admin/model-routers/strategies` 下发每种策略的配置字段，
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `id` | integer | 服务端分配。 |
+| `name` | string | 公开名；回显给客户端。`name_key` 由它派生。 |
+| `name_key` | string | 只读归一化匹配键（`name` 小写、去空白、`/` `:` → `-`），全局唯一。数据面只按它匹配。 |
+| `display_name` / `description` | string | 可选。 |
+| `enabled` | bool | 停用的服务模型解析为 `unknown model`。 |
+| `routing_strategy` | string | 已注册策略名（v1：`decision`）。 |
+| `routing_strategy_args` | string | 策略私有配置 JSON。 |
+| `context_window` / `max_output_tokens` / `supports_image` / `effort_levels` | int / int / bool / string[] | 能力声明，仅由 `/v1/models` 展示，不参与强制。 |
+| `created_at` / `updated_at` | string | RFC 3339 时间戳。 |
+
+**关联边对象**
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `id` | integer | 服务端分配。 |
+| `service_model_id` | integer | 所属服务模型。 |
+| `provider_model_id` | integer | 上游 `provider_models.id`。 |
+| `scope` / `scope_id` | string / integer | `global`（默认，scope_id `0`）、`key`、`user` 或 `group`；未知作用域 → `400`。 |
+| `priority` | integer | 同一作用域档内的排序提示；多个边可同优先级。 |
+| `enabled` | bool | 边级开关。 |
+| `created_at` / `updated_at` | string | RFC 3339 时间戳。 |
+
+关联边唯一约束为 `(service_model_id, provider_model_id, scope, scope_id)`：同一上游不能在同一
+作用域档重复；跨档可以重复。
+
+**路由**
+
+| 路由 | 说明 |
+|------|------|
+| `GET /admin/service-models` | 列出服务模型：`{"service_models": [...]}`。 |
+| `POST /admin/service-models` | 新建：`{"name", "display_name", "description", "enabled", "routing_strategy", "routing_strategy_args", "context_window", "max_output_tokens", "supports_image", "effort_levels"}` → `201`。`enabled` 缺省为 `true`。`name_key` 重复 → `409 a service model with the same name already exists`。 |
+| `GET /admin/service-models/{id}` | 读取单个服务模型。 |
+| `PUT /admin/service-models/{id}` | 局部更新；未出现字段不变。策略配置重新校验，规范化结果写回。 |
+| `DELETE /admin/service-models/{id}` | 删除：`204`。同一事务内清掉它的关联边、密钥绑定与 `guardrail_bindings.scope=model` 绑定。 |
+| `GET /admin/service-models/strategies` | 可用策略及其配置字段：`{"strategies": [...]}`。数据面未装配时返回 `503`。 |
+| `POST /admin/service-models/{id}/preview` | 用一个真实密钥跑一次该服务模型的策略判断，不发出转发请求：`{"api_key_id", "request": {...}}` → `{"service_model_id", "strategy", "provider_model_id", "model_id", "model_name", "cause", "detail"}`。`cause` 为 `single_candidate` / `short_circuit` / `llm_classifier` / `first_candidate` 之一（策略未给出可用结论时按 `(priority, provider_model_id)` 取首个候选）。`decision` 策略会真实调用决策模型。 |
+| `GET /admin/service-models/{id}/targets` | 列出关联边：`{"targets": [...]}`。 |
+| `POST /admin/service-models/{id}/targets` | 新建关联边：`{"provider_model_id", "scope", "scope_id", "priority", "enabled"}` → `201`。四元组重复 → `409 this provider model is already a target in the same scope`；`provider_model_id` 不存在 → `400 provider model N not found`。 |
+| `PUT /admin/service-models/{id}/targets/{target_id}` | 局部更新属于服务模型 `{id}` 的边；属于别的服务模型的边返回 `404 target not found`。 |
+| `DELETE /admin/service-models/{id}/targets/{target_id}` | 删除关联边：`204`。 |
+
+**策略是可插拔的。** `GET /admin/service-models/strategies` 下发每种策略的配置字段，
 客户端据此渲染表单，不需要硬编码任何策略。字段含 `key`、`type`
 （`string` | `int` | `bool` | `enum` | `model`）、`title`、`description`、`default`、
 `enum`、`min`、`max`、`required`。
 
-| 路由 | 说明 |
-|------|------|
-| `GET /admin/model-routers` | 按匹配顺序列出规则：`{"routers": [...]}`。 |
-| `GET /admin/model-routers/strategies` | 可用策略及其配置字段：`{"strategies": [...]}`；数据面未装配时返回 `503`。 |
-| `POST /admin/model-routers` | 新建：`{"name", "strategy", "config", "scope", "scope_id", "priority", "enabled"}` → `201`。`enabled` 缺省为 `true`；`config` 可为对象或它的 JSON 字符串。 |
-| `GET /admin/model-routers/{id}` | 读取单条规则。 |
-| `PUT /admin/model-routers/{id}` | 局部更新；未提供的字段保持不变。仅改 `enabled` 不会扰动作用域与优先级。 |
-| `DELETE /admin/model-routers/{id}` | 删除：`204`。由它路由的请求回退到各自密钥的主模型。 |
-| `POST /admin/model-routers/{id}/preview` | 用一个真实密钥跑一次本规则的策略判断，不向上游发请求：`{"api_key_id", "request": {...}}` → `{"router_id", "strategy", "ai_model_id", "model_id", "cause", "fallback"}`。 |
-
-**校验。** 结构性校验（名称与策略必填、作用域合法、非全局作用域必须给 scope id、
-同作用域优先级唯一）在管理面完成；配置本身由策略的校验器检查（必填项、未知字段、
-取值范围）。两者都通过才落库，因此配错的规则是 `400`，而不是运行期的意外。写入时
-策略会规范化 `config`，落库的 JSON 自解释。
+**校验。** 管理面做结构性校验——名称必填、策略必填且已注册（`400 unknown routing strategy: <名>`）、
+能力取值非负、作用域合法——再加上策略自身的校验器（必填、未知与越界字段）；两者都在写库前执行，
+因此配错的服务模型是 `400`，而不是运行期意外。`routing_strategy_args` 由策略在写入时规范化。
 
 **策略。** `decision`：用一个决策协议模型判断候选里哪个最便宜且仍能胜任。其配置项为
-`decision_model_id`（必填，须是 `model_type` 为决策协议的 `ai_models` id）、
+`decision_model_id`（必填，`model_type` 为决策协议的 `provider_models.id`——站点级 ID，本身不进候选集）、
 `max_candidates`、`max_short_tokens`、`max_context_tokens`、`max_chars`、
 `timeout_ms`、`cooldown_seconds`、`short_circuit_enabled`。
 
 **计费与可观测性。** 决策调用以 `count_toward_quota = 0` 记入用量明细：成本可见，
-但不消耗用户配额。`llm_usage_logs.router_id` 记录承接该请求的规则；实际路由到的模型
-与命中的规则分别通过 `X-AIGate-Routed-Model` 与 `X-AIGate-Router-Id` 响应头返回。
-响应体仍按客户端所问回显 `"auto"`。
+但不消耗用户配额。用量行同时记录 `provider_model_id`（实际服务的上游）与 `service_model_id`
+（请求命中的下游名）。实际选中的上游 `model_id` 经 `X-AIGate-Routed-Model` 响应头告知
+（fallback 生效时 `X-AIGate-Fallback-Model` 给出最终目标，`X-AIGate-Routed-Model` 更新为它）；
+响应体回显客户端所问的下游 `name`。没有路由标识响应头，也没有 `router_id` 用量列。
 
 ### 3.12 请求日志
 
@@ -2142,7 +2203,8 @@ MySQL 表（`guardrails`、`guardrail_bindings`、`guardrail_runs`）；部署�
 | `created_at` / `updated_at` | string | RFC 3339 时间戳。 |
 
 **绑定对象**：`id`、`guardrail_id`、`scope`（`site` / `model` / `key`）、`target_id`
-（`site` 时为 `0`）、`enabled`、`created_at`。删除模型或密钥时同步清理其绑定。
+（`site` 时为 `0`）、`enabled`、`created_at`。`scope=model` 指向**下游服务模型**（`service_models.id`），
+绑定公开名不随其路由候选变化而漂移。删除服务模型或密钥时在同一事务内清理其绑定。
 
 **运行记录对象**（`guardrail_runs`）：`id`、`request_id`、`api_key_id`、`user_id`、
 `group_id`、`model`、`guardrail_id`、`guardrail_name`、`kind`、`stage`、`action`、
@@ -2264,7 +2326,7 @@ curl -X POST http://127.0.0.1:8080/admin/guardrails \
 #### PUT /admin/guardrails/{id}/bindings
 
 整体替换；`bindings` 必填，传 `[]` 即清空。`scope` ∈ `site|model|key`；
-`scope=site` 要求 `target_id=0`，`model`/`key` 的目标必须存在，同一护栏内
+`scope=site` 要求 `target_id=0`，`model`（`service_models.id`）/`key`（`api_keys.id`）的目标必须存在，同一护栏内
 `(scope,target_id)` 不可重复。响应 `200 OK` —— `{"bindings": [...]}`（落库后的行）。
 
 #### POST /admin/guardrails/{id}/test
@@ -2397,7 +2459,7 @@ curl -X POST http://127.0.0.1:8080/admin/guardrails \
 |------|------|------|--------|------|
 | `name` | string | 否 | `""` | |
 | `max_tokens` | integer | 否 | `0` | `<= 0` 表示不封顶。 |
-| `bindings` | array | 否 | 无 | `{ai_model_id, role, sort_order, api_key?}`；非空时必须恰好一个 `primary`，且每个模型都在用户范围内。可选 `api_key` 为用户自有上游密钥（自备 Key 模型用；加密落库、不回显）。 |
+| `bindings` | array | 否 | 无 | `[{service_model_id}]`；每一项都必须在用户范围内（该用户已有任一密钥绑定过的下游服务模型）。 |
 | `mcp_servers` | array | 否 | 无 | `[{server_id, allowed_tools}]`；必须在已有密钥的授权并集内，`allowed_tools` 为空表示「该服务器全部工具」，但不得绕开已收窄的工具上限。 |
 
 `token_quota_rules`（密钥级配额）在用户面**只读**：接口会返回该字段，但用户面的写入会被忽略（仅管理员可配置密钥级配额）。
@@ -2407,7 +2469,7 @@ curl -X POST http://127.0.0.1:8080/api/user/keys \
   -H "Authorization: Bearer <USER_TOKEN>" \
   -H "Content-Type: application/json" \
   -d '{"name": "my-key", "max_tokens": 4096,
-       "bindings": [{"ai_model_id": 1, "role": "primary"}]}'
+       "bindings": [{"service_model_id": 1}]}'
 ```
 
 响应 `201 Created` —— 带一次性 `token` 的密钥对象。
@@ -2667,7 +2729,7 @@ MCP 面沿用 `401 missing API key` / `401 invalid API key`，并增加
 
 | 事项 | 说明 |
 |------|------|
-| 覆盖列 | `ai_models.api_key`、`api_key_models.api_key`（绑定级自备密钥）、`credentials.secrets_json`、`webhooks.secret`。 |
+| 覆盖列 | `credentials.secrets_json`、`webhooks.secret`。模型行不再自带密钥，上游密钥只存在于凭据库。 |
 | 密文格式 | `enc:v1:` + base64(nonce ‖ ciphertext)；带前缀的值按密文处理，其余按明文。 |
 | 主密钥 | 64 位 hex 或 base64（解码后 32 字节），经 `-master-key` / `AIGATE_MASTER_KEY` 注入。 |
 | 未配置 | 明文存储并在启动时输出告警；读取照常可用。 |
@@ -2690,7 +2752,7 @@ MCP 面沿用 `401 missing API key` / `401 invalid API key`，并增加
 
 #### 上游 URL 拼接规则
 
-`ai_models.model_type` 的取值 `url` 语义**不一致**——配置模型时务必逐条对照：
+`provider_models.model_type` 的取值 `url` 语义**不一致**——配置模型时务必逐条对照：
 
 | `model_type` | `url` 应写成 | 网关实际请求的地址 |
 |--------------|--------------|--------------------|

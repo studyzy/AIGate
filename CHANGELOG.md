@@ -5,6 +5,100 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-16
+
+### ⚠️ Breaking
+
+**The model routing contract is replaced: a public service model (`service_models`) now
+routs to 1..N upstream provider models (`provider_models`) through scoped, prioritized target
+edges, instead of key-bound `ai_models` with a `role=primary/fallback` pair.** There is no
+automatic migration and no dual-write compatibility layer.
+
+- **Tables**: `ai_models` is renamed `provider_models` (one row = provider + one key + one
+  upstream `model_id`; it no longer stores an `api_key`). New: `service_models` (the public
+  downstream name + its `routing_strategy`), `service_model_targets` (the N:N edges carrying
+  `scope` / `scope_id` / `priority` / `enabled`), `api_key_service_models` (key visibility,
+  replacing `api_key_models`). Deleted: `model_routers`, `api_key_models`,
+  `llm_usage_logs.router_id`, the eight `settings.auto_router_*` columns.
+  `llm_usage_logs` / `daily_usage_summaries` gain `service_model_id` and rename
+  `ai_model_id` → `provider_model_id`; `ai_model_prices` renames its `ai_model_id` →
+  `provider_model_id`; `api_key_models`/BYOK columns (`user_key_required`, binding `api_key`,
+  `role`, `sort_order`) are gone. `sql/init.sql` now creates **23 tables** (was 22 — the
+  three guardrail/MCP tables stay; `model_routers`/`api_key_models` are removed).
+- **Upgrading**: existing MySQL instances are **not** supported for in-place upgrade — back
+  up, re-install with the new `sql/init.sql`, and re-create downstream names and routing
+  edges (the old database cannot derive them). The six `sql/2026*.sql` incremental scripts
+  (`20261123-cost-billing.sql`, `20261124-auto-routing.sql`, `20261124-model-capabilities.sql`,
+  `20261130-model-compat-options.sql`, `20261214-guardrails.sql`, `20261214-mcp-gateway.sql`)
+  apply to **0.2.x only** and must not be run against a 0.3.0 schema. SQLite dev databases
+  are rebuilt from AutoMigrate (reset the file).
+- **Endpoints**: `/admin/models` → `/admin/provider-models` (CRUD, `/discover`,
+  `/{id}/connectivity`, `/{id}/prices`); the seven `/admin/model-routers*` endpoints are
+  removed. New: `/admin/service-models` CRUD, `/admin/service-models/strategies`,
+  `/admin/service-models/{id}/preview`, and `/admin/service-models/{id}/targets` (+
+  `/{target_id}`). `POST /admin/import` accepts the five-section payload
+  (`credentials`, `provider_models`, `service_models`, `targets`, `keys`) in the order
+  `user_groups → users → credentials → provider_models → service_models → targets → keys`.
+  `GET /admin/usage/export` is unchanged (usage export).
+- **Keys**: bindings are `service_model_id` sets — `role`, `sort_order`, `api_key` and
+  `has_key` are gone; deleting a service model clears its targets, key bindings and
+  `guardrail_bindings.scope=model` bindings in one transaction; deleting a provider model
+  is refused while any target edge references it (409); `scope=model` guardrail bindings now
+  point at `service_models.id`.
+- **Data-plane contract**: the request must name a downstream service model (no `primary`
+  fallback, no `provider/model_id` prefix disambiguation, no `auto` pseudo-model). Response
+  bodies / `response_states.request_model` / `/v1/models` echo the downstream `name`; the
+  served upstream `model_id` is reported in `X-AIGate-Routed-Model` (and
+  `X-AIGate-Fallback-Model` when fallback applied). `X-AIGate-Router-Id` is removed.
+  Upstream credentials are resolved live from the selected candidate's `credential_id`
+  (first header secret) with **no** fallback to a model-owned key; an unavailable credential
+  skips to the next candidate and only fails the request when every candidate is unusable.
+- **Error message mapping** (contractual, English):
+
+  | Scenario | 0.2.x | 0.3.0 |
+  | --- | --- | --- |
+  | `model` missing | chat/Responses fell back to primary; Anthropic `model is required` | `model is required` (400) |
+  | downstream name not found | — | `unknown model` (400) |
+  | name exists but not bound to this key | `requested model is not bound to this key` | `model not allowed for this key` (400) |
+  | candidate set empty | `no available model for this key` | `no available upstream model for this model` (400) |
+  | credential missing/disabled/undecryptable | silently fell back to the model's own `api_key`; decrypt failure → 500 | skip to next candidate (`slog.Warn`); all candidates unusable → 500 `internal server error` + `slog.Error` |
+  | unknown routing strategy | — | `routing strategy is not available` (400) |
+
+  The BYOK-only message `the bound model requires a user-provided key, but none is configured
+  on this binding` is removed with BYOK.
+- **`AGENTS.md` compatibility exception**: the repository convention that v0.x keeps API and
+  configuration backwards compatible is explicitly waived for this release (a deliberate,
+  breaking refactor). The `default` routing strategy remains the sole registered strategy;
+  `DecisionCaller`/`BreakerSource` now key on `service_model_id` instead of `router_id`.
+- **Version note**: the historical `[0.2.0]` section already contains the sentence "Version
+  bumped to `0.3.0`" (it described a column-adding migration script at the time). That is a
+  different, older statement and does not refer to this release; this `[0.3.0]` entry is the
+  actual `internal/version.Version` value.
+- **Dashboard / CLI**: the console's routing page becomes the "Service models" page
+  (providers page keeps upstream models); `aigatectl` renames `models` → `provider-models`
+  and `routers` → `service-models` (70 commands; 85 admin routes, 56 wrapped, 22 MCP/guardrail
+  plus 3 request-log and 4 target endpoints not wrapped).
+
+### Added
+
+- `provider_models` / `service_models` / `service_model_targets` / `api_key_service_models`
+  entities and schema, with a normalized `service_models.name_key` unique index and target
+  uniqueness `(service_model_id, provider_model_id, scope, scope_id)`.
+- Routing chain: most-specific scope tier (`key > user > group > global`) without tier
+  fallback, candidate set ordered by `(priority, provider_model_id)`, per-request quota
+  check once, and **in-candidate-set** fallback when retries are exhausted.
+- Console "Service models" page and provider-model editing on the providers page; usage
+  views show both `provider_model_id` and `service_model_id`.
+- Import payload with `credentials` and `service_models`/`targets` sections; preview result
+  is now `{service_model_id, strategy, provider_model_id, model_id, model_name, cause, detail}`
+  with no `fallback` field (`cause` uses `first_candidate`).
+
+### Removed
+
+- `model_routers` table/endpoints, `ai_models` table, `api_key_models`, `auto` pseudo-model,
+  `user_key_required`/BYOK, `role`/`sort_order`, per-binding `api_key`, `llm_usage_logs.router_id`,
+  `settings.auto_router_*`, `X-AIGate-Router-Id`, and the `provider/model_id` prefix matching.
+
 ## [0.2.11] - 2026-12-15
 
 ### Added

@@ -40,13 +40,16 @@ mysql -h 127.0.0.1 -P 3306 -u root \
 mysql -h 127.0.0.1 -P 3306 -u root aigate < sql/init.sql
 ```
 
-`sql/init.sql` 会创建全部表（`users`、`ai_models`、`api_keys`、`api_key_models`、
+`sql/init.sql` 会创建全部表（共 23 张：`users`、`provider_models`、`api_keys`、
 `llm_usage_logs`、`daily_usage_summaries`、`user_groups`、`settings`、`credentials`、
 `webhooks`、`webhook_deliveries`、`response_states`、`ai_model_prices`、
-`billing_calendar`、`currency_rates`、`model_routers`、`mcp_servers`、
-`api_key_mcp_servers`、`mcp_tool_calls`），并写入单例 `settings` 行，作为全局默认值的承载。
-最后三张是 MCP 网关的服务器注册表、密钥级授权与工具调用审计（见
-[docs/mcp.zh-CN.md](mcp.zh-CN.md)）。
+`billing_calendar`、`currency_rates`、`service_models`、`service_model_targets`、
+`api_key_service_models`、`mcp_servers`、`api_key_mcp_servers`、`mcp_tool_calls`、
+`guardrails`、`guardrail_bindings`、`guardrail_runs`），并写入单例 `settings` 行，作为全局默认值的承载。
+`provider_models` 是上游部署，`service_models` 是公开下游名，`service_model_targets` 是路由关联边，
+`api_key_service_models` 是密钥可见性。三张 `mcp_*` 是 MCP 网关的服务器注册表、密钥级授权与
+工具调用审计（见 [docs/mcp.zh-CN.md](mcp.zh-CN.md)）；三张 `guardrail*` 是护栏引擎的配置、
+绑定与运行审计（见 [docs/guardrail.zh-CN.md](guardrail.zh-CN.md)）。
 
 然后用 DSN 启动网关。DSN 采用 `go-sql-driver/mysql` 格式，且必须保留
 `parseTime=True`：
@@ -137,8 +140,8 @@ schema 变更需在 GORM 模型与 `sql/init.sql` 两处同步（`init.sql` 是�
 
 ## 密钥加密
 
-有四列存放密钥：`ai_models.api_key`、`api_key_models.api_key`（绑定级自备密钥）、
-`credentials.secrets_json` 与 `webhooks.secret`。四者适用同一策略。
+有两列存放密钥：`credentials.secrets_json`（上游凭据，每个 `provider_models` 行以
+`credential_id` 引用一个）与 `webhooks.secret`。模型行本身不带密钥。两列适用同一策略。
 
 | 状态 | 行为 |
 |------|------|

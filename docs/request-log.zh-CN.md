@@ -221,7 +221,7 @@ protobuf 编码（`cls_pb.go`）生成，不依赖 `protoc` 工具链。
 | 2 | `end` | 范围终点（语义见下）。 |
 | 3 | `api_key_id` | 密钥 ID；由管理面翻译成该密钥当前的 `proxy_token_hash`。密钥不存在 → 404；优先于 `api_key_hash`。 |
 | 4 | `api_key_hash` | 直接按凭据 sha256 hex 过滤。 |
-| 5 | `model` | 精确匹配从请求体解析出的模型名。 |
+| 5 | `model` | 精确匹配从请求体解析出的模型名（下游服务模型名；响应侧回显用同一个下游名）。 |
 | 6 | `path` | 精确匹配入口路径，如 `/v1/messages`。 |
 | 7 | `status_code` | 精确匹配 HTTP 状态码。 |
 | 8 | `stream` | 仅 `true` / `false`。 |

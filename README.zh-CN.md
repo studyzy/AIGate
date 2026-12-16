@@ -16,8 +16,8 @@
 </p>
 
 **腾讯云 AIGate 是自托管、单二进制的 LLM 网关。** 它把 OpenAI 与 Anthropic
-统一到一个入口，并把企业真正需要的能力——按 Key 的模型路由、四级 token 配额、
-BYOK、用量记账、签名 Webhook、SSRF 加固——做成默认行为，而不是附加项。
+统一到一个入口，并把企业真正需要的能力——服务模型路由、四级 token 配额、
+用量记账、签名 Webhook、SSRF 加固——做成默认行为，而不是附加项。
 
 - **保留你的 SDK，也保留你的上游。** 客户端可用 OpenAI 或 Anthropic 协议，
   上游同样两种皆可；协议不一致时网关转换，一致时原生直通。
@@ -124,25 +124,23 @@ AIGate 由 [ClawPro](https://cloud.tencent.com/document/product/213/129156)
   等 Anthropic 专有字段不丢失），OpenAI 兼容上游则完成请求/响应/SSE 的双向转换。
 - **双上游适配** —— 同一条请求链路可到达 OpenAI 兼容端点或 Anthropic Messages
   端点。
-- **按密钥的路由规则** —— 大小写不敏感的模型解析（支持 `provider/model_id`
-  前缀精确指定同名模型的来源）+ primary 回退、上游模型名强制替换、`max_tokens`
-  上限强制，以及可选的请求头透传。
+- **下游服务模型与 1:N 路由** —— 客户端调用稳定的下游服务模型名；其路由策略
+  （`decision`）从作用域化、有优先级的关联边里选出候选上游，并在该候选集内回退。
+  上游模型名强制替换、`max_tokens` 上限强制，以及可选的请求头透传保持不变。
 - **配额与用量记账** —— 四级 token 配额（全局 → 模型 → 用户 → 密钥），超限返回
   `429`/`Retry-After`；全局配额支持组级规则覆盖；请求级明细 + 日聚合（含 cache
   read/write token），异步写入，不阻塞转发；支持 CSV/JSON 用量导出与单密钥趋势。
 - **凭据托管** —— 上游凭据与模型分离管理，由 `credential_id` 引用；读取时掩码，
   配置主密钥后以 AES-256-GCM 加密落库。
-- **存量导入** —— `POST /admin/import` 一次导入存量分组、用户、模型与密钥，幂等且
-  支持干跑。
-- **连通性测试** —— `POST /admin/models/{id}/connectivity` 以最小请求探测上游，返回
-  结构化的错误分类。
+- **存量导入** —— `POST /admin/import` 一次导入存量分组、用户、凭据、上游模型、
+  下游服务模型、路由边与密钥，幂等且支持干跑。
+- **连通性测试** —— `POST /admin/provider-models/{id}/connectivity` 以最小请求探测
+  上游，返回结构化的错误分类。
 - **用户自助密钥** —— 用户在 `/api/user/keys` 下自行签发与 rotate 密钥，受每用户
   数量上限与「由既有密钥推导出的模型范围」约束；另提供单密钥用量趋势接口。
-- **用户自备 Key（BYOK）** —— 模型可标记 `user_key_required`：不保存共享密钥，
-  由每条密钥绑定各自携带上游密钥（加密落库、永不回显），逐请求按绑定隔离解析。
 - **密钥生命周期** —— 密钥可选有效期（`expires_at`，RFC 3339；显式 `null` 清除），
   `expired_at` 记录首次过期拒绝：过期密钥按「无效凭据」拒绝并发出一次 `key.expired`
-  （同一有效期内不重复）；删除模型时自动把剩余绑定中 `sort_order` 最小者提升为 primary。
+  （同一有效期内不重复）；删除上游模型时若仍有下游服务模型的关联边引用它则拒绝。
 - **webhook 事件出口** —— `request.completed`、`quota.exceeded`、`key.disabled`、
   `key.expired` 异步投递，带 HMAC-SHA256 签名与失败重投，投递记录可查（超过
   `-webhook-delivery-retention-days` 的记录会被自动清理，默认 7 天）。
@@ -175,61 +173,83 @@ go run ./cmd/aigate -db-type sqlite -db-dsn aigate.db -init-admin-token dev-admi
 （管理员已存在时该 flag 被忽略并记一条日志）。不指定该 flag 时，网关会自动生成
 管理员 token 并在 stdout 打印一次（仅此一次）。
 
-`-master-key` / `AIGATE_MASTER_KEY` 是**可选**的。未配置时，`ai_models.api_key`
-与凭据中的密钥值以明文存储，网关会在启动时输出安全告警；配置后即加密落库（见
+`-master-key` / `AIGATE_MASTER_KEY` 是**可选**的。未配置时，凭据密钥（`credentials.secrets_json`）
+与 webhook 密钥以明文存储，网关会在启动时输出安全告警；配置后即加密落库（见
 [docs/deploy.zh-CN.md](docs/deploy.zh-CN.md)）。
 
 ### 最小闭环示例
 
-下面用到的 `1`（模型）与 `2`（用户）是该流程在全新数据库上创建的 ID，请按你自己
-调用返回的 ID 替换。
+下面用到的 `1`（凭据）、`2`（上游模型）、`3`（服务模型）、`4`（关联边）、`5`（用户）是该流程在
+全新数据库上创建的 ID，请按你自己调用返回的 ID 替换。
 
 ```bash
 ADMIN=dev-admin-token
 BASE=http://127.0.0.1:8080
 
-# 1) 注册上游模型。model_type 决定适配器：
+# 1) 上游密钥存放在凭据里；上游模型行本身不保存密钥。
+curl -sS "$BASE/admin/credentials" \
+  -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' \
+  -d '{"name": "zhipu",
+       "secrets": [{"key": "Authorization", "value": "Bearer <上游密钥>"}]}'
+
+# 2) 注册引用该凭据的上游模型。model_type 决定适配器：
 #    - openai-completions：url 为 OpenAI 兼容基地址；网关仅在其后拼接 /chat/completions
 #      （如 OpenAI 为 .../v1，智谱为 .../api/paas/v4）
 #    - anthropic-messages：url 为 host（网关拼接 /v1/messages）
-curl -sS "$BASE/admin/models" \
+curl -sS "$BASE/admin/provider-models" \
   -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' \
   -d '{
         "provider": "zhipu",
         "model_id": "glm-5.1",
         "model_name": "GLM-5.1",
         "url": "https://open.bigmodel.cn/api/paas/v4",
-        "api_key": "<上游密钥>",
+        "credential_id": 1,
         "model_type": "openai-completions"
       }'
 
-# 2) 创建数据面密钥的所属用户
+# 3) 创建下游服务模型（客户端发送的公开名），再把上游挂成它的关联边。
+#    只有一条候选时 decision 策略直接短路选它（decision_model_id 仍是必填配置项）。
+curl -sS "$BASE/admin/service-models" \
+  -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' \
+  -d "{
+        \"name\": \"glm-5.1\",
+        \"routing_strategy\": \"decision\",
+        \"routing_strategy_args\": \"{\\\"decision_model_id\\\": 2}\"
+      }"
+
+curl -sS "$BASE/admin/service-models/3/targets" \
+  -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' \
+  -d '{"provider_model_id": 2}'
+
+# 4) 创建数据面密钥的所属用户，并签发绑定下游服务模型的密钥
+#    （sk- 明文只返回这一次）。
 curl -sS "$BASE/admin/users" \
   -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' \
   -d '{"username": "demo"}'
 
-# 3) 签发绑定该模型的密钥，sk- 明文只返回这一次
 curl -sS "$BASE/admin/keys" \
   -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' \
-  -d '{"name": "demo-key", "user_id": 2,
-       "bindings": [{"ai_model_id": 1, "role": "primary"}]}'
+  -d '{"name": "demo-key", "user_id": 5,
+       "bindings": [{"service_model_id": 3}]}'
 
-# 4) 用 sk- 密钥经网关转发请求。同一 token 也可用 x-api-key 走 Anthropic 兼容入站
+# 5) 用 sk- 密钥经网关转发请求，指名下游服务模型。同一 token 也可用
+#    x-api-key 走 Anthropic 兼容入站。
 curl -sS "$BASE/v1/chat/completions" \
   -H "Authorization: Bearer sk-..." -H 'Content-Type: application/json' \
-  -d '{"model": "GLM-5.1", "messages": [{"role": "user", "content": "hello"}]}'
+  -d '{"model": "glm-5.1", "messages": [{"role": "user", "content": "hello"}]}'
 
 curl -sS "$BASE/v1/messages" \
   -H "x-api-key: sk-..." -H 'Content-Type: application/json' \
-  -d '{"model": "GLM-5.1", "max_tokens": 64,
+  -d '{"model": "glm-5.1", "max_tokens": 64,
        "messages": [{"role": "user", "content": "hello"}]}'
 ```
 
-请求体的 `model` 会与该密钥绑定的 `model_id` 做大小写不敏感匹配；同名模型存在多个
-来源时，用 `provider/model_id` 前缀指定来源（如 `qcloudlkeap/deepseek-v3.2`）——前缀
-也可用保存绑定时生成的拼接形态 `{provider}-{model_id}`（如 `example-glm-4-plus/glm-4-plus`）。
-完全不带 `model` 则回退到绑定的 primary 模型。请求体加入 `"stream": true` 即走 SSE。`GET /v1/models`
-列出该密钥已启用的模型，`GET /healthz` 是免鉴权的存活探针。
+请求体的 `model` 必须是**下游服务模型**名，按归一化 `name_key` 匹配（大小写不敏感，
+`/` 与 `:` 视为 `-`）。没有 `provider/model_id` 前缀匹配，也没有 primary 回退：不带
+`model` 即 `400 model is required`。响应体回显下游名（`glm-5.1`），实际服务请求的上游
+`model_id` 经 `X-AIGate-Routed-Model` 告知（fallback 生效时 `X-AIGate-Fallback-Model`）。
+请求体加入 `"stream": true` 即走 SSE。`GET /v1/models` 列出该密钥已启用的下游模型，
+`GET /healthz` 是免鉴权的存活探针。
 
 ## 生产部署（MySQL）
 

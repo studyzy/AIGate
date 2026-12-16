@@ -45,14 +45,20 @@ mysql -h 127.0.0.1 -P 3306 -u root \
 mysql -h 127.0.0.1 -P 3306 -u root aigate < sql/init.sql
 ```
 
-`sql/init.sql` creates every table (`users`, `ai_models`, `api_keys`,
-`api_key_models`, `llm_usage_logs`, `daily_usage_summaries`, `user_groups`,
+`sql/init.sql` creates every table (23 tables: `users`, `provider_models`,
+`api_keys`, `llm_usage_logs`, `daily_usage_summaries`, `user_groups`,
 `settings`, `credentials`, `webhooks`, `webhook_deliveries`, `response_states`,
-`ai_model_prices`, `billing_calendar`, `currency_rates`, `model_routers`,
-`mcp_servers`, `api_key_mcp_servers`, `mcp_tool_calls`) and seeds the
+`ai_model_prices`, `billing_calendar`, `currency_rates`,
+`service_models`, `service_model_targets`, `api_key_service_models`,
+`mcp_servers`, `api_key_mcp_servers`, `mcp_tool_calls`, `guardrails`,
+`guardrail_bindings`, `guardrail_runs`) and seeds the
 singleton `settings` row used for global defaults.
-The last three tables are the MCP gateway's
-server registry, per-key grants and tool-call audit (see [docs/mcp.md](mcp.md)).
+`provider_models` holds upstream deployments, `service_models` the public
+downstream names, `service_model_targets` the routing edges and
+`api_key_service_models` key visibility. The three `mcp_*` tables are the MCP
+gateway's server registry, per-key grants and tool-call audit (see
+[docs/mcp.md](mcp.md)); the three `guardrail*` tables are the guardrail engine's
+configuration, bindings and run audit (see [docs/guardrail.zh-CN.md](guardrail.zh-CN.md)).
 
 Then start the gateway against the DSN. The DSN follows the
 `go-sql-driver/mysql` format and must keep `parseTime=True`:
@@ -154,9 +160,9 @@ How the fields are filled:
 
 ## Secret encryption
 
-Four columns hold secrets: `ai_models.api_key`,
-`api_key_models.api_key` (the per-binding upstream key), `credentials.secrets_json`,
-and `webhooks.secret`. All are covered by the same policy.
+Two columns hold secrets: `credentials.secrets_json` (the upstream credentials; every
+`provider_models` row references one by `credential_id`) and `webhooks.secret`.
+Model rows carry no key of their own. Both columns are covered by the same policy.
 
 | State | Behaviour |
 |-------|-----------|

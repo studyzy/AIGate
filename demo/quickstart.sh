@@ -54,8 +54,18 @@ for _ in $(seq 1 30); do
 done
 curl -fsS "$BASE/healthz" >/dev/null
 
-echo "==> creating model, user and key"
-curl -fsS -X POST "$BASE/admin/models" \
+echo "==> creating credential, provider model, service model, target, user and key"
+# 上游密钥只存在凭据里；上游模型行经 credential_id 引用它。
+curl -fsS -X POST "$BASE/admin/credentials" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "demo-credential",
+    "secrets": [{"key": "Authorization", "value": "Bearer demo-upstream-key"}]
+  }' >"$TMP_DIR/credential.json"
+CREDENTIAL_ID="$(json_field "$TMP_DIR/credential.json" id)"
+
+curl -fsS -X POST "$BASE/admin/provider-models" \
   -H "Authorization: Bearer $ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
   -d "{
@@ -63,11 +73,29 @@ curl -fsS -X POST "$BASE/admin/models" \
     \"model_id\": \"demo-model\",
     \"model_name\": \"Demo Model\",
     \"url\": \"http://host.docker.internal:$UPSTREAM_PORT/v1\",
-    \"api_key\": \"demo-upstream-key\",
+    \"credential_id\": $CREDENTIAL_ID,
     \"model_type\": \"openai-completions\",
     \"enabled\": true
-  }" >"$TMP_DIR/model.json"
-MODEL_ID="$(json_field "$TMP_DIR/model.json" id)"
+  }" >"$TMP_DIR/provider-model.json"
+PROVIDER_MODEL_ID="$(json_field "$TMP_DIR/provider-model.json" id)"
+
+# 下游服务模型是客户端请求的公开名；它经关联边指向候选上游。
+# 只有一条候选边时 decision 策略直接短路选它，不会调用决策模型；
+# decision_model_id 仍须是合法配置（指向一个 provider_models 行）。
+curl -fsS -X POST "$BASE/admin/service-models" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d "{
+    \"name\": \"demo-model\",
+    \"routing_strategy\": \"decision\",
+    \"routing_strategy_args\": \"{\\\"decision_model_id\\\": $PROVIDER_MODEL_ID}\"
+  }" >"$TMP_DIR/service-model.json"
+SERVICE_MODEL_ID="$(json_field "$TMP_DIR/service-model.json" id)"
+
+curl -fsS -X POST "$BASE/admin/service-models/$SERVICE_MODEL_ID/targets" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d "{\"provider_model_id\": $PROVIDER_MODEL_ID}" >"$TMP_DIR/target.json"
 
 curl -fsS -X POST "$BASE/admin/users" \
   -H "Authorization: Bearer $ADMIN_TOKEN" \
@@ -81,16 +109,16 @@ curl -fsS -X POST "$BASE/admin/keys" \
   -d "{
     \"name\": \"demo key\",
     \"user_id\": $USER_ID,
-    \"bindings\": [{\"ai_model_id\": $MODEL_ID, \"role\": \"primary\"}]
+    \"bindings\": [{\"service_model_id\": $SERVICE_MODEL_ID}]
   }" >"$TMP_DIR/key.json"
 API_KEY="$(json_field "$TMP_DIR/key.json" token)"
 
-echo "==> calling /v1/chat/completions with model=demo/demo-model"
+echo "==> calling /v1/chat/completions with model=demo-model"
 curl -fsS -X POST "$BASE/v1/chat/completions" \
   -H "Authorization: Bearer $API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "demo/demo-model",
+    "model": "demo-model",
     "messages": [{"role": "user", "content": "Say hello"}],
     "max_tokens": 64
   }' | python3 -m json.tool

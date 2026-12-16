@@ -57,7 +57,7 @@ On startup the gateway ensures that at least one `role=admin` user exists:
 |------|--------|
 | Storage | Only the SHA-256 hash and a display prefix (`sk-abcd1234…wxyz`) are persisted. Plaintext is never stored. |
 | One-time disclosure | The plaintext is returned exactly once — at creation and at rotation. No list or detail endpoint ever echoes it. |
-| Admin `api_key` | The upstream provider credential (`ai_models.api_key`) is never returned by any response. |
+| Upstream credentials | Stored only in `credentials.secrets_json` and referenced by `provider_models.credential_id`; plaintext is never returned by any response (see §3.2). Model rows carry no key of their own. |
 | Credential secrets | Credential values are returned masked on every read (see §3.2); the plaintext is never echoed back. |
 | Webhook secrets | Webhook secrets are write-only: the read side always returns a mask (see §3.8). |
 | Rotation | `rotate` replaces the stored token hash and prefix; the previous credential stops working immediately. |
@@ -83,7 +83,7 @@ The body is an OpenAI Chat Completions object. The gateway reads and rewrites on
 
 | Field | Type | Required | Notes |
 |-------|------|----------|-------|
-| `model` | string | no | Target model. If present and non-empty it must match a model bound to this key (see resolution rules). If absent or empty, the key's `primary` binding is used. |
+| `model` | string | **yes** | Target model. Must be non-empty and resolve to a downstream service model (`service_models.name_key`) that this key is bound to (see resolution rules). |
 | `stream` | bool | no | `true` selects SSE streaming. |
 | `max_tokens` | integer | Truncated down to the key's `max_tokens` limit when that limit is `> 0`. |
 | `max_completion_tokens` | integer | Truncated by the same ceiling. |
@@ -101,16 +101,53 @@ The body is an OpenAI Chat Completions object. The gateway reads and rewrites on
 
 **Model resolution rules**
 
-| Client `model` | Key bindings | Result |
-|----------------|--------------|--------|
-| present, matches a bound **enabled** model | — | Forward using that model's upstream `model_id`. Matching is case-insensitive, and `/` and `:` are treated as equivalent to `-`. A `provider/model_id` prefix (e.g. `qcloudlkeap/deepseek-v3.2`) disambiguates models with the same `model_id` from different providers; the prefix may also be the concatenated form written when a binding is saved (`{provider}-{model_id}`, e.g. `example-glm-4-plus/glm-4-plus`), matched the same way. |
-| present, no match | — | `400 requested model is not bound to this key`. There is **no fallback** to primary. |
-| absent or empty string | a binding has `role=primary` | Forward using the primary model. |
-| absent or empty string | no `primary` (or no enabled binding) | `400 no available model for this key`. |
+A request names a **downstream service model** (`service_models`), not an upstream row. The
+service model's `name_key` (its `name` lower-cased, trimmed and with `/` `:` normalised to `-`)
+is the only match key: case and `/`/`:`/`-` differences are absorbed by that normalisation,
+and there is **no** `provider/model_id` prefix disambiguation.
 
-Only bindings whose model is `enabled=true` participate in resolution.
+| Client `model` | Result |
+|----------------|--------|
+| absent or empty string | `400 model is required`. There is no default (primary) model. |
+| matches a **bound** enabled service model, whose candidate set is non-empty | Forward to the candidate selected by the service model's routing strategy (`routing_strategy` / `routing_strategy_args`). The served upstream is reported in `X-AIGate-Routed-Model`. |
+| no service model with that `name_key` (unknown, or disabled) | `400 unknown model`. |
+| service model exists but the key is not bound to it | `400 model not allowed for this key`. |
+| bound service model, but its candidate set is empty (most specific scope tier matched yet all its upstreams are disabled / none usable) | `400 no available upstream model for this model`. The gateway never falls back to a wider scope tier. |
 
-The same resolution, quota, and `max_tokens` logic applies to `/v1/messages`.
+A service model resolves its **candidates** from `service_model_targets` edges in the most
+specific matching scope tier, `key` > `user` > `group` > `global`; the selected candidate is
+chosen by the service model's `routing_strategy` (v1 ships the `decision` strategy, which
+asks a decision-protocol model for the cheapest candidate that fits the request; ties and any
+strategy error fall back to the first candidate ordered by `(priority, provider_model_id)`).
+Within one scope tier, priority is only an ordering hint, not a uniqueness constraint, so
+several upstreams may share a priority. The candidate set is also the fallback chain: when an
+upstream fails after retries and the selected upstream's `compat_options.fallback` is `on`,
+the next candidate is tried (see §3.11 and the `compat_options` table in §2).
+
+Three independent switches gate a candidate: `service_models.enabled`, the edge
+`service_model_targets.enabled`, and `provider_models.enabled`. A disabled downstream name is
+`unknown model`; a disabled upstream inside the matched tier surfaces as
+`no available upstream model for this model`.
+
+Upstream credentials are resolved live from the selected candidate's `credential_id` (first
+header secret). A missing, disabled or undecryptable credential is **not** a terminal error:
+the gateway logs a warning, skips that candidate and tries the next one; only when every
+candidate is unusable does the request fail with `500 internal server error`.
+
+The same resolution, quota, and `max_tokens` logic applies to `/v1/chat/completions`,
+`/v1/messages`, and `/v1/responses`.
+
+**Response headers**
+
+| Header | Meaning |
+|--------|---------|
+| `X-AIGate-Routed-Model` | The upstream `model_id` that actually served the request. |
+| `X-AIGate-Fallback-Model` | Present only when a fallback to another candidate succeeded; carries that candidate's upstream `model_id`. `X-AIGate-Routed-Model` is updated to the final target. |
+
+The response body **echoes the downstream name the client asked for** (the
+`service_models.name`); it never carries the upstream `model_id`. The same downstream-name
+echo applies to `response_states.request_model`, webhook events and `GET /v1/models` (see §2
+`GET /v1/models`).
 
 **Custom header passthrough**
 
@@ -170,10 +207,13 @@ The response uses `Content-Type: text/event-stream` with `Cache-Control: no-cach
 | 400 | `failed to read request body` | The request body could not be read. |
 | 413 | `request body too large` | The request body exceeds the data-plane limit (default 200 MiB, `-max-request-body-mb`); rejected outright, never truncated. |
 | 400 | `invalid json body` | The body is not a JSON object. |
-| 400 | `requested model is not bound to this key` | An explicit `model` did not match any enabled binding. |
-| 400 | `no available model for this key` | No `model` supplied and no enabled `primary` binding exists. |
+| 400 | `model is required` | No `model` field, or it is empty. |
+| 400 | `unknown model` | No enabled service model has this `name_key` (unknown or disabled). |
+| 400 | `model not allowed for this key` | The service model exists and is enabled, but the key is not bound to it. |
+| 400 | `no available upstream model for this model` | No usable candidate in the most specific scope tier (e.g. all its upstreams are disabled). Never falls back to a wider tier. |
+| 400 | `routing strategy is not available` | The service model's `routing_strategy` names no registered strategy (configuration error). |
 | 429 / 403 | `Global token quota exceeded` / `Model daily token quota exceeded` / `User token quota exceeded` / `Key token quota exceeded` | A quota check rejected the request. The status is `-quota-exceeded-status` (default `429`) and a `Retry-After` header is set. The body also names the measurement: `unit` (`token` or `cost`) and, for cost rules, `currency` — see §3.10. |
-| 500 | `internal server error` | Failed to resolve the model (database error). |
+| 500 | `internal server error` | Failed to resolve the model (database error), or every candidate's credential is missing/disabled/undecryptable. |
 | 500 | `streaming not supported by server` | `stream: true` but the server cannot flush the response. |
 | 502 | `failed to connect to LLM backend` | Non-streaming: DNS/connect/TLS/timeout failure reaching the upstream. Details (including upstream addresses) are logged server-side only. |
 
@@ -239,7 +279,7 @@ All errors use the Anthropic envelope:
 | Status | `error.type` | Cause |
 |--------|--------------|-------|
 | 401 | `authentication_error` | Missing or invalid/disabled key. |
-| 400 | `invalid_request_error` | Unreadable body, invalid JSON, missing `model`, or missing/zero `max_tokens`; also a translation failure. |
+| 400 | `invalid_request_error` | Unreadable body, invalid JSON, missing `model`, or missing/zero `max_tokens`; `unknown model` / `model not allowed for this key` / `no available upstream model for this model` from model resolution; also a translation failure. |
 | 413 | `invalid_request_error` | The request body exceeds the data-plane limit (default 200 MiB, `-max-request-body-mb`); rejected outright, never truncated. |
 | 429 / 403 | `rate_limit_error` | Quota exceeded (same status as configured by `-quota-exceeded-status`); a `Retry-After` header is set. |
 | 500 | `api_error` | Internal error, or streaming not supported by the server. |
@@ -272,16 +312,17 @@ List the models available to the presented key, in OpenAI list format.
 | Field | Type | Notes |
 |-------|------|-------|
 | `object` | string | Always `"list"`. |
-| `data[].id` | string | Upstream `model_id`, lower-cased. |
+| `data[].id` | string | The **downstream service model `name`** (the same name the client sends as `model`). |
 | `data[].object` | string | Always `"model"`. |
 | `data[].created` | integer | Unix seconds at request time (not a stored timestamp). |
-| `data[].owned_by` | string | The model's `provider`. |
+| `data[].owned_by` | string | Always `"aigate"`. |
 | `data[].context_window` | integer \| null | Context window in tokens, so a downstream agent can budget its prompt. `null` when not configured. |
 | `data[].max_output_tokens` | integer \| null | Largest output the model can produce. `null` when not configured. Must never be confused with the key's `max_tokens` limit, which is a gateway-side cap. |
 | `data[].supports_image` | bool | Whether the model accepts image input. `false` when not configured. |
 | `data[].effort_levels` | string[] \| null | Accepted `reasoning_effort` values, ascending (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`). `null` when not configured. |
 
-Only **enabled** bound models are returned, de-duplicated by lower-cased `model_id`.
+Only the key's bound **enabled** downstream service models are returned; each appears once under
+its `name`. There is no synthetic `auto` item.
 
 The four capability fields are **declarations only**: they are set on the model in the admin
 plane and passed through verbatim so downstream agents can size their requests. The gateway
@@ -301,7 +342,7 @@ curl http://127.0.0.1:8080/v1/models \
       "id": "glm-5.1",
       "object": "model",
       "created": 1730000000,
-      "owned_by": "zhipu",
+      "owned_by": "aigate",
       "context_window": 200000,
       "max_output_tokens": 128000,
       "supports_image": true,
@@ -363,7 +404,7 @@ below; every other field is forwarded verbatim on the passthrough path.
 
 | Field | Type | Required | Notes |
 |-------|------|----------|-------|
-| `model` | string | no | Target model. Resolution rules are identical to `/v1/chat/completions` (including primary fallback and `requested model is not bound to this key`). |
+| `model` | string | no | Target model. Resolution rules are identical to `/v1/chat/completions` (downstream service model `name_key`; `model is required` / `unknown model` / `model not allowed for this key` / `no available upstream model for this model`). |
 | `input` | string \| array | **yes** | A string, or an array of input items. On the translation path, producing no chat message at all yields `400 invalid input`. |
 | `instructions` | string | no | System prompt. Mapped to a system message on the translation path; **not** written into the conversation history snapshot (so a later turn does not re-inject it). |
 | `stream` | bool | no | `true` selects SSE streaming. |
@@ -477,7 +518,7 @@ The passthrough path relays the upstream's own Responses event stream as-is, rew
 
 **Model compatibility options (`compat_options`)**
 
-A model's `compat_options` (see §4 `POST /admin/models`) adapts `/v1/responses` traffic to its upstream. All fields are optional; an empty object means "no adaptation" and keeps the behaviour described above.
+A model's `compat_options` (see §3.1 `POST /admin/provider-models`) adapts `/v1/responses` traffic to its upstream. All fields are optional; an empty object means "no adaptation" and keeps the behaviour described above.
 
 | Field | Type | Effect |
 |-------|------|--------|
@@ -492,7 +533,7 @@ A model's `compat_options` (see §4 `POST /admin/models`) adapts `/v1/responses`
 | `repair_history` | bool | `openai-responses` models: repair history before passthrough — drop item ids in foreign formats or with a prefix that does not match the item type (strict upstreams reject them after a mid-session model switch), repair or drop malformed tool arguments, rename duplicate `call_id`s, drop `__unknown_tool__` placeholder calls and unwrap serialized `[{type=text, text=…}]` assistant text. The `messages` route always applies these repairs and also drops unpaired calls/results. |
 | `max_retries` | integer | Every data-plane route: retries (0–5, backoff 1 s then 3 s) on connection errors, `429`, `5xx` and `529` **before any byte reaches the client**. Request bodies are replayed; abandoned response bodies are drained and closed. `4xx` is never retried. |
 | `stream_idle_timeout_seconds` | integer | `messages` route: longest silence between upstream SSE events (0–3600, `0` = unlimited); on timeout the stream ends with `response.failed`. |
-| `fallback` | string | `off` (default) or `on`. When `on`, a request that still fails after `max_retries` is retried against the next `role=fallback` model bound to the key (by `sort_order`). Only happens **before the first byte is written**; `4xx` never falls back; a target whose `context_window` cannot hold the same history is skipped. The model actually used is returned in the `X-AIGate-Fallback-Model` response header. |
+| `fallback` | string | `off` (default) or `on`. When `on`, a request that still fails after `max_retries` is retried against the next candidate in the **same downstream service model's candidate set** (ordered by `(priority, provider_model_id)`, excluding the one already tried), the candidate set being the most specific matching scope tier's edges. Only happens **before the first byte is written**; `4xx` never falls back; a target whose `context_window` cannot hold the same history is skipped. The upstream actually used is in the `X-AIGate-Fallback-Model` response header, and `X-AIGate-Routed-Model` is updated to it. |
 | `breaker_threshold` | integer | Open a per-model circuit breaker after this many consecutive availability failures **within a 60 s window** (0–100, `0` = disabled). While open, the model is skipped entirely — including as a fallback target. The counter is cleared by a success, by a failure more than 60 s after the previous one, and by the cooldown elapsing (so a model that fails twice a day is never tripped, and an upstream that stays down still gets a probe after its cooldown). |
 | `breaker_cooldown_seconds` | integer | How long the breaker stays open (0–3600, default 30 when `breaker_threshold` is set). Requires `breaker_threshold`. |
 
@@ -536,7 +577,7 @@ database, so polling another instance still observes the correct status.
 | 400 | `response storage is disabled on this gateway` | Storage disabled site-wide but the client explicitly asked for `store:true`. |
 | 400 | `response storage is disabled on this gateway, previous_response_id and conversation are unavailable` | Storage disabled site-wide but a continuation field was sent. |
 | 400 | `response storage is disabled on this gateway, background is unavailable` | Storage disabled site-wide but `background:true` was requested. |
-| 400 | `requested model is not bound to this key` / `no available model for this key` | Model resolution failed (same rules as `/v1/chat/completions`). |
+| 400 | `model is required` / `unknown model` / `model not allowed for this key` / `no available upstream model for this model` | Model resolution failed (same rules as `/v1/chat/completions`). |
 | 429 / 403 | The same quota messages as `/v1/chat/completions` | Quota check rejected the request; the status comes from `-quota-exceeded-status`, with `Retry-After`. |
 | 500 | `internal server error` | Internal error (including entropy failure while generating a `resp_` ID). |
 | 502 | `failed to connect to LLM backend` / `invalid upstream response` | Cannot reach the upstream / the upstream response cannot be parsed. |
@@ -732,22 +773,24 @@ response body still carries the upstream usage verbatim. Setting
 
 ## 3. Admin plane
 
-All `/admin/*` routes require `Authorization: Bearer <ADMIN_TOKEN>` where the token belongs to a user with `role=admin`. Path `{id}` values must be positive integers; a non-numeric or zero value yields `400 invalid <model|credential|key|user|group|webhook> id`. A missing target yields `404 <model|credential|key|user|group|webhook> not found`.
+All `/admin/*` routes require `Authorization: Bearer <ADMIN_TOKEN>` where the token belongs to a user with `role=admin`. Path `{id}` values must be positive integers; a non-numeric or zero value yields `400 invalid <model|credential|key|user|group|webhook|service model|target> id`. A missing target yields `404 <model|credential|key|user|group|webhook|service model|target> not found`.
 
 See "Authentication failures" in the appendix for `401` vs `403` semantics.
 
-### 3.1 Models
+### 3.1 Provider models
 
+An **upstream provider model** (`provider_models`) is one deployable upstream: provider + one
+key + one upstream `model_id`. Its rows are what downstream service models (§3.11) route to.
 Model objects returned by the API:
 
 | Field | Type | Notes |
 |-------|------|-------|
 | `id` | integer | Server-assigned. |
-| `provider` | string | Free-form label; used as `owned_by` in `/v1/models`. |
+| `provider` | string | Free-form label. |
 | `model_id` | string | Upstream model identifier sent to the provider. |
 | `model_name` | string | Display name. |
 | `url` | string | Upstream base URL. |
-| `credential_id` | integer | Credential referenced for the upstream key; `0` means none (use `api_key`). |
+| `credential_id` | integer | Credential referenced for the upstream key; `0` means none. |
 | `model_type` | string | Upstream protocol: `openai-completions`, `anthropic-messages`, `openai-responses`, `openai-decisions`, `systemone` or `gemini-generate-content`. It also determines how `url` is joined (see "Upstream URL joining" in §8). |
 | `billing_mode` | string | Billing basis: `per_token` (default, recorded as reported) or `input_only` (completion recorded as 0). Decision `model_type`s default to `input_only` on creation. |
 | `custom_http_headers` | object \| null | Allowed headers for passthrough (string values). |
@@ -764,9 +807,12 @@ Model objects returned by the API:
 | `current_price` | object \| null | The currently effective price snapshot (the newest one whose `effective_at` is not in the future); `null` when the model has no price yet. Same shape as a price row (see §3.10). |
 | `created_at` / `updated_at` | string | RFC 3339 timestamps. |
 
-`api_key` is **never** present in any response.
+`api_key` is **never** present in any response: provider model rows store no key. The upstream key is
+resolved live from `credential_id`'s first header secret (§3.2); a missing, disabled or
+undecryptable credential makes that candidate unusable at data-plane time (`slog.Warn`, skip to
+the next candidate).
 
-#### POST /admin/models
+#### POST /admin/provider-models
 
 | Field | Type | Required | Default | Notes |
 |-------|------|----------|---------|-------|
@@ -774,7 +820,6 @@ Model objects returned by the API:
 | `model_id` | string | **yes** | — | Must be non-empty after trimming. |
 | `model_name` | string | no | `""` | |
 | `url` | string | **yes** | — | Must be non-empty after trimming. |
-| `api_key` | string | no | `""` | Upstream credential (used when `credential_id` is `0`). |
 | `credential_id` | integer | no | `0` | Must reference an existing credential, else `400 credential <id> not found`. |
 | `model_type` | string | **yes** | — | Must be `openai-completions`, `anthropic-messages`, `openai-responses`, `openai-decisions`, `systemone` or `gemini-generate-content`. |
 | `billing_mode` | string | no | derived | `per_token` or `input_only`; decision models default to `input_only`. |
@@ -782,7 +827,6 @@ Model objects returned by the API:
 | `compat_options` | object | no | `{}` | Strictly validated: unknown fields or out-of-range values yield `400` with a message naming the field (e.g. `compat_options.responses_route must be one of: chat, messages`). |
 | `quota_day` | integer | no | `-1` | |
 | `enabled` | bool | no | `true` | |
-| `user_key_required` | bool | no | `false` | BYOK mode: the model stores **no** shared key and the per-binding key is used instead. Rejected with `400` when combined with a non-empty `api_key` or a `credential_id > 0`; the flag cannot be changed after creation. |
 | `currency` | string | no | `""` | Pricing currency, ISO 4217 three letters (case-insensitive, normalised to upper case). Anything else yields `400 currency must be a 3-letter ISO 4217 code`. |
 | `enable_peak_pricing` | bool | no | `false` | |
 | `use_upstream_cost` | bool | no | `true` | |
@@ -792,7 +836,7 @@ Model objects returned by the API:
 | `effort_levels` | array of string | no | `[]` | Each entry must be a known level and must not repeat, else `400` (`effort_levels contains an unknown level: ...` / `... a duplicate level: ...`). Case-insensitive; stored in ladder order. |
 
 ```bash
-curl -X POST http://127.0.0.1:8080/admin/models \
+curl -X POST http://127.0.0.1:8080/admin/provider-models \
   -H "Authorization: Bearer <ADMIN_TOKEN>" \
   -H "Content-Type: application/json" \
   -d '{
@@ -800,7 +844,7 @@ curl -X POST http://127.0.0.1:8080/admin/models \
     "model_id": "glm-5.1",
     "model_name": "GLM-5.1",
     "url": "https://open.bigmodel.cn/api/paas/v4",
-    "api_key": "<UPSTREAM_KEY>",
+    "credential_id": 1,
     "model_type": "openai-completions",
     "quota_day": -1,
     "enabled": true
@@ -812,11 +856,11 @@ Response `201 Created` — a model object as described above.
 | Status | Condition |
 |--------|-----------|
 | 201 | Created. |
-| 400 | Invalid JSON; empty `model_id`; empty `url`; invalid `model_type`; malformed `custom_http_headers`; unknown `credential_id`; `user_key_required` combined with a shared `api_key`/credential. |
+| 400 | Invalid JSON; empty `model_id`; empty `url`; invalid `model_type`; malformed `custom_http_headers`; unknown `credential_id`. |
 | 401 / 403 | Authentication / authorisation failure. |
 | 500 | Database error. |
 
-#### GET /admin/models
+#### GET /admin/provider-models
 
 Response `200 OK`:
 
@@ -826,11 +870,11 @@ Response `200 OK`:
 
 The array is `[]` when no models exist.
 
-#### GET /admin/models/{id}
+#### GET /admin/provider-models/{id}
 
 Response `200 OK` — a single model object. `404 model not found` when absent.
 
-#### PUT /admin/models/{id}
+#### PUT /admin/provider-models/{id}
 
 Partial update. Only the fields present in the body are changed (absent fields are untouched).
 
@@ -840,14 +884,12 @@ Partial update. Only the fields present in the body are changed (absent fields a
 | `model_id` | string | Rejected with `400` if empty. |
 | `model_name` | string | |
 | `url` | string | Rejected with `400` if empty. |
-| `api_key` | string | Applied only when non-empty; an empty string is a no-op (the credential cannot be cleared). |
 | `credential_id` | integer | `> 0` must reference an existing credential; `0` detaches the reference. |
 | `model_type` | string | Must be a valid enum. |
 | `custom_http_headers` | object \| null | An object replaces the value; `null` clears it. |
 | `compat_options` | object \| null | An object replaces the whole value; `null` or `{}` clears it. Same validation as on create. |
 | `quota_day` | integer | |
 | `enabled` | bool | |
-| `user_key_required` | bool | Immutable: sending a value that differs from the current one is rejected with `400 user_key_required cannot be changed after creation`. For BYOK models, a non-empty `api_key` or `credential_id > 0` is rejected with `400`. |
 | `currency` | string | ISO 4217 three letters; `""` clears the pricing currency. Changing it invalidates the model's price cache immediately and never rewrites rows already accounted. |
 | `enable_peak_pricing` | bool | |
 | `use_upstream_cost` | bool | |
@@ -857,7 +899,7 @@ Partial update. Only the fields present in the body are changed (absent fields a
 | `effort_levels` | array of string | Replaces the whole list; `[]` clears it. Same validation as creation. |
 
 ```bash
-curl -X PUT http://127.0.0.1:8080/admin/models/1 \
+curl -X PUT http://127.0.0.1:8080/admin/provider-models/1 \
   -H "Authorization: Bearer <ADMIN_TOKEN>" \
   -H "Content-Type: application/json" \
   -d '{"enabled": false}'
@@ -868,12 +910,13 @@ Response `200 OK` — the updated model object.
 | Status | Condition |
 |--------|-----------|
 | 200 | Updated. |
-| 400 | Invalid JSON; empty `model_id`/`url`; invalid `model_type`; malformed `custom_http_headers`; unknown `credential_id`; invalid id. |
+| 400 | Invalid JSON; empty `model_id`/`url`; invalid `model_type`; malformed `custom_http_headers`; unknown `credential_id`; invalid id; changing `model_type` across the chat/decision family while the model is a target of any service model (`model is a target of N service model(s); detach it before changing model_type family`). |
 | 404 | Model not found. |
 
-#### DELETE /admin/models/{id}
+#### DELETE /admin/provider-models/{id}
 
-Deletes the model and cleans up every key binding that referenced it.
+Deletes an upstream provider model. A model still referenced by any service model target edge is
+rejected: detach those targets first.
 
 Response `200 OK`:
 
@@ -883,11 +926,12 @@ Response `200 OK`:
 
 | Status | Condition |
 |--------|-----------|
-| 200 | Deleted. |
+| 200 | Deleted (its price snapshots are deleted in the same transaction). |
 | 400 | Invalid id. |
 | 404 | Model not found. |
+| 409 | `provider model is referenced by N service model target(s); detach them before deleting`. |
 
-#### POST /admin/models/{id}/connectivity
+#### POST /admin/provider-models/{id}/connectivity
 
 Probe an upstream with a minimal request — one user message asking the model to reply with the single word `hello`, `max_tokens=8` — to check that the address is reachable, the credential is valid, and the model actually answers.
 
@@ -909,29 +953,26 @@ Probe an upstream with a minimal request — one user message asking the model t
 | `upstream_server` | The upstream returned a 5xx. |
 | `upstream_client` | The upstream returned another 4xx. |
 
-When a model has neither a credential reference nor its own `api_key`, the probe sends no
-`Authorization` header. If the upstream then answers 401, `error_kind` stays
-`invalid_api_key` but the `message` gains a trailing
+When a model has no `credential_id` reference, the probe sends no `Authorization` header. If the
+upstream then answers 401, `error_kind` stays `invalid_api_key` but the `message` gains a trailing
 `no upstream API key is configured for this model ...` hint, so a missing local key is not
 mistaken for a wrong one. An empty key alone is not a failure (local Ollama / vLLM often
 need no auth).
 
 A 2xx response alone is not treated as success: the body must parse into a non-empty assistant message, otherwise the probe fails with `upstream_client`. This keeps a gateway that answers 200 without actually calling the model from looking reachable.
 
-The outbound request uses the same SSRF protection as the data plane: a private/loopback upstream is allowed by default; start with `-allow-private-upstreams=false` for strict mode, which blocks it and classifies the failure as `network_unreachable`. The upstream key is resolved live (credential first, then the model's `api_key`); a resolution failure is a server-configuration error and returns `500` rather than a probe result.
-
-A `user_key_required` (BYOK) model has no shared key to probe: the endpoint returns `400 user_key_required model has no shared key to probe; verify it from the data plane with a binding key`.
+The outbound request uses the same SSRF protection as the data plane: a private/loopback upstream is allowed by default; start with `-allow-private-upstreams=false` for strict mode, which blocks it and classifies the failure as `network_unreachable`. The upstream key is resolved live from the credential's first header secret; a resolution failure is a server-configuration error and returns `500` rather than a probe result.
 
 Only an invalid path id (`400`) and a missing model (`404`) use the standard error envelope.
 
 | Status | Condition |
 |--------|-----------|
 | 200 | Probe completed (whether `ok` is true or false). |
-| 400 | Invalid id; the model is `user_key_required`. |
+| 400 | Invalid id. |
 | 404 | Model not found. |
 | 500 | Credential/secret resolution failed. |
 
-#### POST /admin/models/discover
+#### POST /admin/provider-models/discover
 
 List the model ids an upstream exposes, so a console can offer a picker instead of asking operators to copy `model_id` by hand.
 
@@ -940,7 +981,7 @@ Request body:
 | Field | Type | Meaning |
 |-------|------|---------|
 | `model_type` | string, required | `openai-completions`, `anthropic-messages` or `gemini-generate-content`. |
-| `url` | string, required | Same semantics as `model.url`: `openai-completions` is a base ending in `/v1`, `anthropic-messages` is the host. |
+| `url` | string, required | Same semantics as `provider_models.url`: `openai-completions` is a base ending in `/v1`, `anthropic-messages` is the host. |
 | `api_key` | string, optional | Used directly — for a key that has not been stored yet. |
 | `credential_id` | number, optional | Resolve the credential's first header secret instead of passing a key. |
 
@@ -1059,7 +1100,7 @@ Detach the models (set their `credential_id` to `0` or another credential) first
 
 ### 3.3 Keys
 
-Data-plane keys (`sk-…`) owned by a user and optionally bound to a set of models.
+Data-plane keys (`sk-…`) owned by a user and optionally bound to a set of downstream service models.
 
 Key objects returned by the API:
 
@@ -1080,17 +1121,21 @@ Key objects returned by the API:
 | `mcp_servers` | array | MCP server grants (`[]` when none); see below. |
 | `token` | string | **Only** present in the create and rotate responses. |
 
-Binding view objects:
+Binding view objects — a binding only expresses **visibility** (which downstream service models this
+key may call); routing to upstream rows is a property of the service model, not the binding:
 
 | Field | Type | Notes |
 |-------|------|-------|
-| `ai_model_id` | integer | Referenced model ID. |
-| `model_id` | string | |
-| `model_name` | string | |
-| `provider` | string | |
-| `role` | string | `primary` or `fallback`. |
-| `sort_order` | integer | Ordering hint. |
-| `has_key` | bool | Whether a per-binding upstream key is configured (required by `user_key_required` models; the value itself is never returned). |
+| `service_model_id` | integer | Referenced downstream service model ID. |
+| `name` | string | Downstream service model `name`. |
+| `name_key` | string | Normalised match key. |
+| `display_name` | string | Display name. |
+| `description` | string | Description. |
+| `enabled` | bool | Whether the downstream service model is enabled. |
+| `context_window` | integer | Declared capability. |
+| `max_output_tokens` | integer | Declared capability. |
+| `supports_image` | bool | Declared capability. |
+| `effort_levels` | string | Declared capability (comma-separated ladder). |
 
 MCP grant view objects (`mcp_servers[]`):
 
@@ -1117,14 +1162,11 @@ Each binding object:
 
 | Field | Type | Required | Notes |
 |-------|------|----------|-------|
-| `ai_model_id` | integer | **yes** | Must be `> 0` and reference an existing model. |
-| `role` | string | **yes** | `primary` or `fallback`. Any other value is rejected. |
-| `sort_order` | integer | no | Defaults to `0`. |
-| `api_key` | string | no | Per-binding upstream key for `user_key_required` (BYOK) models; ordinary models ignore it. Encrypted at rest, never echoed (only `has_key` is reported). |
+| `service_model_id` | integer | **yes** | Must be `> 0` and reference an existing downstream service model. |
 
-When `bindings` is non-empty it must contain **exactly** one `primary`, otherwise the request is rejected with `400 bindings must contain exactly one primary model`.
-
-`api_key` follows the whole-array replacement semantics of `bindings`: replacing the bindings without re-sending `api_key` clears it (`has_key` becomes `false`).
+Bindings are a **set** of downstream service model IDs: `[]` means "can call nothing". Duplicate
+IDs or `0` are rejected (`duplicate service model binding: service_model_id N` /
+`service_model_id must be > 0`). There is no `role`, `sort_order` or per-binding `api_key`.
 
 Note: the per-user `settings.user_key_limit` applies to the self-service API (§4.4), **not** to admin-created keys.
 
@@ -1138,8 +1180,8 @@ curl -X POST http://127.0.0.1:8080/admin/keys \
     "group_id": 0,
     "max_tokens": 8192,
     "bindings": [
-      {"ai_model_id": 1, "role": "primary", "sort_order": 0},
-      {"ai_model_id": 2, "role": "fallback", "sort_order": 1}
+      {"service_model_id": 1},
+      {"service_model_id": 2}
     ]
   }'
 ```
@@ -1149,7 +1191,7 @@ Response `201 Created` — a key object whose `token` field holds the one-time p
 | Status | Condition |
 |--------|-----------|
 | 201 | Created. |
-| 400 | Invalid JSON; unknown `user_id`; invalid binding role; `ai_model_id` of `0`; unknown `ai_model_id`; not exactly one `primary`; duplicate binding. |
+| 400 | Invalid JSON; unknown `user_id`; `service_model_id` of `0`; unknown `service_model_id`; duplicate binding. |
 | 401 / 403 | Authentication / authorisation failure. |
 | 500 | Database error. |
 
@@ -1375,7 +1417,7 @@ Aggregated token usage. Query parameters:
 |-----------|------|-------|
 | `group_by` | string | `date` (default), `model`, `key`, `user`, or `group`. |
 | `start` / `end` | string | `YYYY-MM-DD`, interpreted in the business timezone; `end` includes the whole day. |
-| `user_id` / `group_id` / `api_key_id` / `ai_model_id` | integer | Optional filters. |
+| `user_id` / `group_id` / `api_key_id` / `provider_model_id` / `service_model_id` | integer | Optional filters. `provider_model_id` is the upstream model that served the request; `service_model_id` is the downstream service model the request resolved to. |
 
 ```json
 {
@@ -1423,7 +1465,8 @@ Per-request usage details, newest first. Accepts the same time-range and id filt
       "api_key_id": 3,
       "user_id": 2,
       "group_id": 1,
-      "ai_model_id": 1,
+      "provider_model_id": 1,
+      "service_model_id": 2,
       "model": "glm-5.1",
       "provider": "zhipu",
       "prompt_tokens": 120,
@@ -1454,9 +1497,9 @@ Streams usage details (the same fields as `/admin/usage/logs`) as a downloadable
 | Parameter | Type | Notes |
 |-----------|------|-------|
 | `format` | string | `csv` (default) or `json`. Anything else returns `400 format must be csv or json`. |
-| `start` / `end` / `user_id` / `group_id` / `api_key_id` / `ai_model_id` | — | Same semantics as `/admin/usage/logs`. |
+| `start` / `end` / `user_id` / `group_id` / `api_key_id` / `provider_model_id` / `service_model_id` | — | Same semantics as `/admin/usage/logs`. |
 
-- `format=csv` → `text/csv` attachment with a header row (`id,api_key_id,user_id,group_id,ai_model_id,model,provider,prompt_tokens,completion_tokens,total_tokens,prompt_cache_read_tokens,prompt_cache_write_tokens,status_code,latency,cost_vendor_micros,cost_platform_micros,created_at`).
+- `format=csv` → `text/csv` attachment with a header row (`id,api_key_id,user_id,group_id,provider_model_id,service_model_id,model,provider,prompt_tokens,completion_tokens,total_tokens,prompt_cache_read_tokens,prompt_cache_write_tokens,status_code,latency,cost_vendor_micros,cost_platform_micros,created_at`).
 - `format=json` → `{"logs": [ … ]}` streamed with the same row objects as `logs` (`cost_vendor_micros`, `cost_platform_micros` and `currency` included).
 
 Money amounts are **integer micros** in both formats — see §3.10 for the unit and the meaning of the two columns.
@@ -1623,8 +1666,9 @@ Paginated delivery records for the subscription, newest first (`page` default 1,
 ### 3.9 Import
 
 Import existing data (groups, users, credentials, upstream models, downstream models, routing
-edges and keys) in one call. There is no export endpoint and no per-entity alternative — this
-is the only bulk write surface.
+edges and keys) in one call. This is the only **bulk** write surface — every entity also has its
+own `POST` endpoint, and `GET /admin/usage/export` is a usage-detail export unrelated to this
+endpoint.
 
 **Processing order** is fixed as
 `user_groups → users → credentials → provider_models → service_models → targets → keys`:
@@ -1642,7 +1686,7 @@ the same payload never duplicates data:
 | `credentials` | `name` |
 | `provider_models` | `(provider, model_id)` |
 | `service_models` | `name_key` (the normalized form of `name`) |
-| `targets` | `(service_model name_key, provider_model_id, scope, scope_id)` |
+| `targets` | `(service_model name_key, (provider, model_id), scope, scope_id)` — keyed on the upstream's **identity** `(provider, model_id)`, not on a numeric row id, so `dry_run` resolves new rows consistently |
 | `keys` | `token` (compared after hashing) |
 
 A repeated entry **inside the same payload** is treated the same way (the second one is
@@ -1757,7 +1801,7 @@ Each usage row carries two amounts, both frozen at accounting time:
 
 | Column | Currency | Meaning |
 |--------|----------|---------|
-| `cost_vendor_micros` | `ai_models.currency` of the model at accounting time | What the request cost in the provider's currency. |
+| `cost_vendor_micros` | `provider_models.currency` of the model at accounting time | What the request cost in the provider's currency. |
 | `cost_platform_micros` | `settings.platform_currency` (default `CNY`) | The same cost converted to the settlement currency, via the FX rate effective at accounting time. |
 
 Both are written once, when the request is accounted. Changing a price, a model currency,
@@ -1767,7 +1811,7 @@ When the model currency differs from the settlement currency and no rate covers 
 accounting instant, the vendor amount is still stored and the platform amount is recorded
 as `0`.
 
-Usage rows do not carry the model currency: join `ai_models.currency` for
+Usage rows do not carry the model currency: join `provider_models.currency` for
 `cost_vendor_micros`. That is why a summary row's `currency` describes only
 `cost_platform_micros` / the `group_by=model` amounts, and why `cost_vendor_micros` is `0`
 outside `group_by=model`.
@@ -1827,8 +1871,8 @@ one tier set per request:
 
 | Route | Purpose |
 |-------|---------|
-| `GET /admin/models/{id}/prices` | List price snapshots, newest first: `{"prices": [...]}`. |
-| `POST /admin/models/{id}/prices` | Append a snapshot; `201` with the row. `effective_at` (RFC 3339) is required; `currency` defaults to the model's. A duplicate `effective_at` for the same model returns `409`. |
+| `GET /admin/provider-models/{id}/prices` | List price snapshots, newest first: `{"prices": [...]}`. |
+| `POST /admin/provider-models/{id}/prices` | Append a snapshot; `201` with the row. `effective_at` (RFC 3339) is required; `currency` defaults to the model's. A duplicate `effective_at` for the same model returns `409`. |
 | `DELETE /admin/model-prices/{id}` | Delete a price row by **price** id: `{"ok": true}`. |
 | `GET /admin/billing-calendar?year=2026[&month=10]` | Registered dates for the year (or month): `{"year": 2026, "days": [...]}`. `year` defaults to the current business-timezone year. |
 | `PUT /admin/billing-calendar` | Upsert by date: `{"days": [{"date": "2026-10-01", "is_workday": false, "note": "国庆"}]}`. Non-empty array, unique dates, `is_workday` required on every entry; responds with the same shape. |
@@ -1846,7 +1890,7 @@ so the next request already sees the new price, calendar or rate — no restart 
 
 ```bash
 # Price a model at 1 CNY / 0.3 CNY (cache hit) per million tokens, peak twice the off-peak
-curl -X POST http://127.0.0.1:8080/admin/models/1/prices \
+curl -X POST http://127.0.0.1:8080/admin/provider-models/1/prices \
   -H "Authorization: Bearer <ADMIN_TOKEN>" \
   -H "Content-Type: application/json" \
   -d '{
@@ -1898,51 +1942,83 @@ the measurement:
 `currency` is present only for `cost` rules and is the platform settlement currency. On
 `/v1/messages` the envelope stays Anthropic-shaped and carries no extra keys.
 
-### 3.11 Model routing
+### 3.11 Service models (downstream model names and routing)
 
-A **model router** is one routing rule: a name, a **strategy**, strategy-private
-`config` JSON, a **scope** plus scope id, a **priority**, and an enabled flag. Only
-requests naming `model: "auto"` are routed; a request naming a real model is never
-touched.
+A **service model** (`service_models`) is the public, stable model name clients send as
+`model`. It owns the routing configuration (a strategy plus its private JSON config) and the set
+of candidate upstreams attached via **target edges** (`service_model_targets`). There is no
+separate routing-rule table and no `auto` pseudo-model: every request names a service model, and
+each service model is 1:1 with its routing configuration.
 
-**Which rule applies.** The most specific scope wins — `key` > `user` > `group` >
-`global`; within one scope the lowest `priority` wins and duplicates are rejected at
-write time. An ungrouped key (`group_id = 0`) never matches a `group` rule. If no rule
-applies, `auto` returns `400 model auto is not available`.
+**Service model object**
 
-**Strategies are pluggable.** `GET /admin/model-routers/strategies` publishes each
-strategy's config field list so a client can render a form without hardcoding any
-strategy. Fields carry `key`, `type` (`string` | `int` | `bool` | `enum` | `model`),
-`title`, `description`, `default`, `enum`, `min`, `max` and `required`.
+| Field | Type | Notes |
+|-------|------|-------|
+| `id` | integer | Server-assigned. |
+| `name` | string | Public name; echoed back to clients. `name_key` is derived from it. |
+| `name_key` | string | Read-only normalised match key (`name` lower-cased, trimmed, `/` and `:` → `-`), globally unique. The data plane matches only on it. |
+| `display_name` / `description` | string | Optional. |
+| `enabled` | bool | Disabled service models resolve to `unknown model`. |
+| `routing_strategy` | string | Registered strategy name (v1: `decision`). |
+| `routing_strategy_args` | string | Strategy-private config JSON. |
+| `context_window` / `max_output_tokens` / `supports_image` / `effort_levels` | int / int / bool / string[] | Capability declarations, shown by `/v1/models` only, never enforced. |
+| `created_at` / `updated_at` | string | RFC 3339 timestamps. |
+
+**Target edge object**
+
+| Field | Type | Notes |
+|-------|------|-------|
+| `id` | integer | Server-assigned. |
+| `service_model_id` | integer | Owning service model. |
+| `provider_model_id` | integer | Upstream `provider_models.id`. |
+| `scope` / `scope_id` | string / integer | `global` (default, scope_id `0`), `key`, `user` or `group`; unknown scope → `400`. |
+| `priority` | integer | Ordering hint within a scope tier; several edges may share a priority. |
+| `enabled` | bool | Edge-level switch. |
+| `created_at` / `updated_at` | string | RFC 3339 timestamps. |
+
+The edge uniqueness constraint is `(service_model_id, provider_model_id, scope, scope_id)`: the
+same upstream cannot appear twice in the same scope tier. Across tiers it may.
+
+**Routes**
 
 | Route | Purpose |
 |-------|---------|
-| `GET /admin/model-routers` | List rules in match order: `{"routers": [...]}`. |
-| `GET /admin/model-routers/strategies` | Available strategies and their config fields: `{"strategies": [...]}`. `503` when the data plane is not wired. |
-| `POST /admin/model-routers` | Create: `{"name", "strategy", "config", "scope", "scope_id", "priority", "enabled"}` → `201`. `enabled` defaults to `true`. `config` may be an object or its JSON string. |
-| `GET /admin/model-routers/{id}` | One rule. |
-| `PUT /admin/model-routers/{id}` | Partial update; `null`/absent fields are unchanged. Updating `enabled` alone does not disturb scope or priority. |
-| `DELETE /admin/model-routers/{id}` | Delete: `204`. Requests it routed fall back to their key's primary model. |
-| `POST /admin/model-routers/{id}/preview` | Run this rule's strategy for a real key without sending anything upstream: `{"api_key_id", "request": {...}}` → `{"router_id", "strategy", "ai_model_id", "model_id", "cause", "fallback"}`. |
+| `GET /admin/service-models` | List service models: `{"service_models": [...]}`. |
+| `POST /admin/service-models` | Create: `{"name", "display_name", "description", "enabled", "routing_strategy", "routing_strategy_args", "context_window", "max_output_tokens", "supports_image", "effort_levels"}` → `201`. `enabled` defaults to `true`. Duplicate `name_key` → `409 a service model with the same name already exists`. |
+| `GET /admin/service-models/{id}` | One service model. |
+| `PUT /admin/service-models/{id}` | Partial update; absent fields unchanged. Strategy config is re-validated; normalised config is written back. |
+| `DELETE /admin/service-models/{id}` | Delete: `204`. In the same transaction clears its target edges, key bindings and `guardrail_bindings.scope=model` bindings. |
+| `GET /admin/service-models/strategies` | Available strategies and their config fields: `{"strategies": [...]}`. `503` when the data plane is not wired. |
+| `POST /admin/service-models/{id}/preview` | Run this service model's strategy for a real key without sending a forwarding request: `{"api_key_id", "request": {...}}` → `{"service_model_id", "strategy", "provider_model_id", "model_id", "model_name", "cause", "detail"}`. `cause` is one of `single_candidate` / `short_circuit` / `llm_classifier` / `first_candidate` (the strategy produced no usable answer, so the first candidate by `(priority, provider_model_id)` is used). For the `decision` strategy this really calls the decision model. |
+| `GET /admin/service-models/{id}/targets` | List edges: `{"targets": [...]}`. |
+| `POST /admin/service-models/{id}/targets` | Create an edge: `{"provider_model_id", "scope", "scope_id", "priority", "enabled"}` → `201`. Duplicate four-tuple → `409 this provider model is already a target in the same scope`; unknown `provider_model_id` → `400 provider model N not found`. |
+| `PUT /admin/service-models/{id}/targets/{target_id}` | Partial update of an edge owned by service model `{id}`; a target belonging to another service model yields `404 target not found`. |
+| `DELETE /admin/service-models/{id}/targets/{target_id}` | Delete an edge: `204`. |
 
-**Validation.** Structural checks (name and strategy present, legal scope, scope id
-required for non-global scopes, unique `(scope, scope_id, priority)`) happen in the
-admin plane; the strategy's own validator checks the config (required fields, unknown
-fields, ranges). Both run before the row is written, so a misconfigured rule is a `400`
-rather than a runtime surprise. `config` is normalized by the strategy on write, so the
-stored JSON is self-describing.
+**Strategies are pluggable.** `GET /admin/service-models/strategies` publishes each strategy's
+config field list so a client can render a form without hardcoding any strategy. Fields carry
+`key`, `type` (`string` | `int` | `bool` | `enum` | `model`), `title`, `description`,
+`default`, `enum`, `min`, `max` and `required`.
 
-**Strategies.** `decision` asks a decision-protocol model which bound candidate is the
-cheapest that can still handle the request. Its config: `decision_model_id` (required,
-an `ai_models` id whose `model_type` is a decision protocol), `max_candidates`,
-`max_short_tokens`, `max_context_tokens`, `max_chars`, `timeout_ms`,
+**Validation.** Structural checks in the admin plane — name required, strategy required and
+registered (`400 unknown routing strategy: <name>`), capability values non-negative, scope
+legal — plus the strategy's own validator (required, unknown and out-of-range fields) both run
+before writing, so a misconfigured service model is a `400` rather than a runtime surprise.
+`routing_strategy_args` is normalised by the strategy on write.
+
+**Strategies.** `decision` asks a decision-protocol model which candidate is the cheapest that
+can still handle the request. Its config: `decision_model_id` (required, a `provider_models.id`
+whose `model_type` is a decision protocol — a site-level ID that is not itself a candidate),
+`max_candidates`, `max_short_tokens`, `max_context_tokens`, `max_chars`, `timeout_ms`,
 `cooldown_seconds`, `short_circuit_enabled`.
 
 **Billing and observability.** The decision call is recorded in usage detail with
-`count_toward_quota = 0`: its cost is visible but it does not consume the user's quota.
-`llm_usage_logs.router_id` records which rule served a request, and the routed model and
-rule are returned in the `X-AIGate-Routed-Model` and `X-AIGate-Router-Id` response
-headers. The response body still echoes `"auto"` as asked.
+`count_toward_quota = 0`: its cost is visible but it does not consume the user's quota. Usage
+rows record both `provider_model_id` (the upstream that served the request) and
+`service_model_id` (the downstream name). The served upstream `model_id` is reported in the
+`X-AIGate-Routed-Model` response header (and `X-AIGate-Fallback-Model` when a fallback applied);
+the response body echoes the downstream `name` the client asked for. Earlier builds also
+returned a router identifier header; that header is gone, and usage has no `router_id` column.
 
 ### 3.12 Request Logs
 
@@ -2161,7 +2237,10 @@ Four kinds are registered: `keyword` (local keywords/regex), `llm_judge` (LLM ju
 | `created_at` / `updated_at` | string | RFC 3339 timestamps. |
 
 **Binding object**: `id`, `guardrail_id`, `scope` (`site` / `model` / `key`), `target_id`
-(`0` for `site`), `enabled`, `created_at`. Deleting a model or key also deletes its bindings.
+(`0` for `site`), `enabled`, `created_at`. `scope=model` refers to a **downstream service model**
+(`service_models.id`), so binding a guardrail to a public name does not drift when its routing
+candidates change. Deleting a service model or key also deletes its bindings in the same
+transaction.
 
 **Run object** (`guardrail_runs`): `id`, `request_id`, `api_key_id`, `user_id`, `group_id`,
 `model`, `guardrail_id`, `guardrail_name`, `kind`, `stage`, `action`, `latency_ms`,
@@ -2291,8 +2370,8 @@ Statuses: `400` (invalid body / parameter), `401`, `403`, `404` (unknown templat
 #### PUT /admin/guardrails/{id}/bindings
 
 Whole-set replacement; `bindings` is required and may be `[]` to unbind everything.
-`scope` ∈ `site|model|key`; `scope=site` requires `target_id=0`, `model`/`key` must reference
-an existing target; `(scope, target_id)` must not repeat. Response `200 OK` —
+`scope` ∈ `site|model|key`; `scope=site` requires `target_id=0`, `model` (`service_models.id`) /
+`key` (`api_keys.id`) must reference an existing target; `(scope, target_id)` must not repeat. Response `200 OK` —
 `{"bindings": [...]}` with the stored rows.
 
 #### POST /admin/guardrails/{id}/test
@@ -2401,7 +2480,7 @@ Per-rule view of the target user's effective quota rules (resolved through the g
 `/api/user/keys` lets a user mint and manage their own data-plane keys. Three guardrails apply:
 
 - **Count limit** — `settings.user_key_limit` (default `5`; `0` = unlimited). Exceeding it returns `400 key limit reached (limit N)`.
-- **Model scope** — a new or updated key may only bind models that already appear in **any** of the user's existing keys. Binding a model outside that set returns `400 model not available for this user`; if the user has no bindable models at all, it returns `400 no available models, please contact an administrator`.
+- **Model scope** — a new or updated key may only bind downstream service models that already appear in **any** of the user's existing keys. Binding a service model outside that set returns `400 model not available for this user`; if the user has no bindable models at all, it returns `400 no available models, please contact an administrator`.
 - **MCP grant scope** — `mcp_servers` (§3.3) is readable on the user plane; on create or update it may only select servers and tools already granted to the user's existing keys (a per-user union, not a site-wide one). Exceeding it returns `403 mcp server not available for this user` or `403 mcp tool not available for this user`. The whole request is validated before any write.
 
 Isolation: a key that is missing **or** owned by someone else returns `404 key not found`, so ids cannot be probed.
@@ -2416,7 +2495,7 @@ The key object is the same shape as the admin key object (§3.3). `token` is ret
 |-------|------|----------|---------|-------|
 | `name` | string | no | `""` | |
 | `max_tokens` | integer | no | `0` | `<= 0` means no cap. |
-| `bindings` | array | no | none | `{ai_model_id, role, sort_order, api_key?}`; exactly one `primary` when non-empty, and every model must be within the user's scope. The optional `api_key` is the user's own upstream key for BYOK models (encrypted at rest, never echoed). |
+| `bindings` | array | no | none | `[{service_model_id}]`; every entry must be within the user's scope (a downstream service model already bound by one of the user's existing keys). |
 | `mcp_servers` | array | no | none | `[{server_id, allowed_tools}]`; must stay within the union of the user's existing grants. Empty `allowed_tools` means "all tools of this server" but cannot widen a narrowed tool ceiling. |
 
 `token_quota_rules` is **read-only** on the user plane: the field is returned by the key APIs but attempts to set it are ignored (only administrators can configure key-level quotas).
@@ -2426,7 +2505,7 @@ curl -X POST http://127.0.0.1:8080/api/user/keys \
   -H "Authorization: Bearer <USER_TOKEN>" \
   -H "Content-Type: application/json" \
   -d '{"name": "my-key", "max_tokens": 4096,
-       "bindings": [{"ai_model_id": 1, "role": "primary"}]}'
+       "bindings": [{"service_model_id": 1}]}'
 ```
 
 Response `201 Created` — the key object with a one-time `token`.
@@ -2690,7 +2769,7 @@ The gateway can encrypt secret columns at rest with AES-256-GCM:
 
 | Topic | Detail |
 |-------|--------|
-| Covered columns | `ai_models.api_key`, `api_key_models.api_key` (per-binding upstream key), `credentials.secrets_json`, `webhooks.secret`. |
+| Covered columns | `credentials.secrets_json`, `webhooks.secret`. Model rows carry no key of their own; upstream keys live only in the credential vault. |
 | Ciphertext format | `enc:v1:` + base64(nonce ‖ ciphertext); a value with the prefix is treated as ciphertext, anything else as plaintext. |
 | Master key | 64 hex characters or base64 decoding to 32 bytes (`-master-key` / `AIGATE_MASTER_KEY`). |
 | Not configured | Values are stored in plaintext and a warning is logged at startup; reads still work. |
@@ -2712,8 +2791,8 @@ See [docs/deploy.md](deploy.md) for the full runbook, including the warning to b
 
 #### Upstream URL joining
 
-`ai_models.model_type` has three values, and their `url` semantics **differ from each other** —
-check them one by one when configuring a model:
+`provider_models.model_type` has several values, and their `url` semantics **differ from each
+other** — check them one by one when configuring a model:
 
 | `model_type` | `url` should be | The gateway actually requests |
 |--------------|-----------------|-------------------------------|
