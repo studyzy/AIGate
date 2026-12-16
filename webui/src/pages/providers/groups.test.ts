@@ -7,7 +7,7 @@ function row(over: Partial<ProviderModel>): ProviderModel {
   return {
     id: 1, provider: "openai", model_id: "gpt-4o", model_name: "GPT-4o", url: "https://up/v1",
     credential_id: 1, model_type: "openai-completions", billing_mode: "per_token",
-    custom_http_headers: null, quota_day: -1, enabled: true, currency: "USD",
+    custom_http_headers: null, compat_options: {}, quota_day: -1, enabled: true, currency: "USD",
     enable_peak_pricing: false, use_upstream_cost: true, context_window: 0, max_output_tokens: 0,
     supports_image: false, effort_levels: [], current_price: null, created_at: "", updated_at: "",
     ...over,
@@ -46,5 +46,9 @@ describe("provider groups", () => {
     expect(priceStatus(priced)).toEqual({ kind: "ok", currency: "USD" });
     expect(priceStatus([priced[0], rows[1]])).toEqual({ kind: "inconsistent" });
     expect(modelConfigInconsistent([rows[0], row({ id: 2, context_window: 1000 })])).toBe(true);
+    expect(modelConfigInconsistent([
+      row({ id: 1, compat_options: { max_retries: 1 } }),
+      row({ id: 2, compat_options: { max_retries: 2 } }),
+    ])).toBe(true);
   });
 });

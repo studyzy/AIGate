@@ -35,7 +35,7 @@ export function modelConfigInconsistent(rows: ProviderModel[]): boolean {
     JSON.stringify([
       r.model_name, r.model_type, r.billing_mode, r.quota_day, r.currency,
       r.enable_peak_pricing, r.use_upstream_cost, r.context_window, r.max_output_tokens,
-      r.supports_image, r.effort_levels, r.custom_http_headers,
+      r.supports_image, r.effort_levels, r.custom_http_headers, r.compat_options,
     ]);
   const base = sig(rows[0]);
   return rows.some((r) => sig(r) !== base);

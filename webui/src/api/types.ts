@@ -16,6 +16,7 @@ export interface ProviderModel {
   model_type: string;
   billing_mode: string;
   custom_http_headers: Record<string, string> | null;
+  compat_options?: Record<string, unknown>;
   quota_day: number;
   enabled: boolean;
   /** 模型计价币种（ISO 4217 三位大写）；空串表示未配置，不参与金额记账。 */
