@@ -451,10 +451,15 @@ func (h *Handler) chatStreamAttempt(
 		out = echo
 		flush = echo
 	}
-	sw := &streamWriter{ResponseWriter: out, flusher: flush}
+	am := h.beginAttemptMetrics(ctx, target, true)
+	outcome := routemetrics.OutcomeFailure
+	defer func() { am.finish(outcome) }()
+
+	sw := &streamWriter{ResponseWriter: observeFirstWrite(out, am), flusher: flush}
 	result, statusCode, err := p.ChatCompletionStream(
 		ctx, target.APIKey, target.URL, target.ModelID, body, sw, flush, customHeaders,
 	)
+	outcome = attemptHealthOutcome(statusCode, err, err == nil, ctx)
 	if echo != nil {
 		echo.Finish()
 	}
@@ -490,9 +495,14 @@ func (h *Handler) chatAttempt(
 	customHeaders map[string]string,
 	start time.Time,
 ) (attemptOutcome, *provider.CompletionResult, int) {
+	am := h.beginAttemptMetrics(ctx, target, false)
+	outcome := routemetrics.OutcomeFailure
+	defer func() { am.finish(outcome) }()
+
 	result, statusCode, err := p.ChatCompletion(
 		ctx, target.APIKey, target.URL, target.ModelID, body, customHeaders,
 	)
+	outcome = attemptHealthOutcome(statusCode, err, err == nil, ctx)
 	if err != nil {
 		failure := classifyUpstreamError(ctx, statusCode, err)
 		return attemptOutcome{failure: &failure, err: err}, nil, statusCode

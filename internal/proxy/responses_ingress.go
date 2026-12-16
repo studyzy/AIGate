@@ -57,6 +57,7 @@ import (
 	"aigate/internal/httpx"
 	"aigate/internal/model"
 	"aigate/internal/provider"
+	"aigate/internal/routemetrics"
 )
 
 const (
@@ -580,16 +581,20 @@ func (h *Handler) forwardViaChatConversion(
 			responsesStreamTranslator: newResponsesStreamTranslatorWithTools(w, flusher, requestedModel, respID, tools),
 			w:                         w,
 		}
+		am := h.beginAttemptMetrics(ctx, resolved, true)
+		outcome := routemetrics.OutcomeFailure
+		defer func() { am.finish(outcome) }()
 		result, statusCode, err := p.ChatCompletionStream(
 			ctx,
 			resolved.APIKey,
 			resolved.URL,
 			resolved.ModelID,
 			body,
-			tw,
+			observeFirstWrite(tw, am),
 			flusher,
 			customHeaders,
 		)
+		outcome = attemptHealthOutcome(statusCode, err, err == nil, ctx)
 		if err != nil && tw.UpstreamCompleted() {
 			// 上游已给出终态（[DONE] 驱动的 response.completed 已写给客户端）之后才读出错：
 			// 典型是客户端收到终态后立即断开导致 context canceled。这一轮是完整成功的，
@@ -649,6 +654,9 @@ func (h *Handler) forwardViaChatConversion(
 		return attemptOutcome{committed: true}
 	}
 
+	am := h.beginAttemptMetrics(ctx, resolved, false)
+	outcome := routemetrics.OutcomeFailure
+	defer func() { am.finish(outcome) }()
 	result, statusCode, err := p.ChatCompletion(
 		ctx,
 		resolved.APIKey,
@@ -657,6 +665,7 @@ func (h *Handler) forwardViaChatConversion(
 		body,
 		customHeaders,
 	)
+	outcome = attemptHealthOutcome(statusCode, err, err == nil, ctx)
 	if err != nil {
 		slog.Error("upstream request error", "error", err, "model", resolved.ModelID)
 		failure := classifyUpstreamError(ctx, statusCode, err)
@@ -861,8 +870,12 @@ func (h *Handler) forwardResponsesPassthrough(
 	if isStream {
 		timeout = responsesIngressStreamTimeout
 	}
+	am := h.beginAttemptMetrics(ctx, resolved, isStream)
+	outcome := routemetrics.OutcomeFailure
+	defer func() { am.finish(outcome) }()
 	resp, err := h.openResponsesPassthrough(ctx, resolved, outBody, upstreamHeaders(r, resolved), timeout)
 	if err != nil {
+		outcome = attemptHealthOutcome(statusOrZero(resp), err, false, ctx)
 		slog.Error("responses upstream request error", "error", err, "model", resolved.ModelID)
 		failure := classifyUpstreamError(ctx, 0, err)
 		return attemptOutcome{failure: &failure, err: err}
@@ -873,6 +886,7 @@ func (h *Handler) forwardResponsesPassthrough(
 	if resp.StatusCode >= http.StatusBadRequest && provider.IsRetryableStatus(resp.StatusCode) {
 		failure := upstreamFailure{retryable: true, status: resp.StatusCode}
 		if fallbackEnabled(resolved) {
+			outcome = attemptHealthOutcome(resp.StatusCode, nil, false, ctx)
 			return attemptOutcome{failure: &failure}
 		}
 	}
@@ -880,6 +894,7 @@ func (h *Handler) forwardResponsesPassthrough(
 	// 非流式（或流式请求遇到上游错误）：JSON 原样回传（仅改写 id）。
 	if !isStream || resp.StatusCode >= http.StatusBadRequest {
 		respBody, readErr := provider.ReadUpstreamBody(resp.Body)
+		outcome = attemptHealthOutcome(resp.StatusCode, readErr, readErr == nil, ctx)
 		if readErr != nil {
 			slog.Error("read responses upstream response failed", "error", readErr, "model", resolved.ModelID)
 			httpx.WriteError(w, http.StatusBadGateway, msgResponsesInvalidUpstream)
@@ -904,6 +919,7 @@ func (h *Handler) forwardResponsesPassthrough(
 	// 流式：SSE 头就绪后逐行透传，仅在终态事件上改写 id 并抓取 usage。
 	flusher, ok := w.(http.Flusher)
 	if !ok {
+		outcome = routemetrics.OutcomeNeutral
 		httpx.WriteError(w, http.StatusInternalServerError, msgStreamNotSupported)
 		return attemptOutcome{committed: true}
 	}
@@ -914,13 +930,14 @@ func (h *Handler) forwardResponsesPassthrough(
 	w.WriteHeader(resp.StatusCode)
 
 	sink := &responsesPassthroughStream{
-		w:             w,
+		w:             observeFirstWrite(w, am),
 		flusher:       flusher,
 		gatewayID:     respID,
 		requestedName: requestedModel,
 		store:         state.store,
 	}
-	_, _ = io.Copy(sink, resp.Body)
+	_, copyErr := io.Copy(sink, resp.Body)
+	outcome = attemptHealthOutcome(resp.StatusCode, copyErr, copyErr == nil, ctx)
 	sink.close()
 	// takeTerminal 是「消费即清」：取走终态快照后 stream 不再持有引用。
 	if terminal := sink.takeTerminal(); terminal != nil {

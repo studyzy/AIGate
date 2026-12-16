@@ -45,6 +45,7 @@ import (
 
 	"aigate/internal/model"
 	"aigate/internal/provider"
+	"aigate/internal/routemetrics"
 )
 
 // responseBackgroundSweepInterval 是「重启遗留行」检查的周期。
@@ -303,8 +304,12 @@ func (h *Handler) runResponseBackgroundConversion(
 		return
 	}
 
+	am := h.beginAttemptMetrics(ctx, bg.resolved, false)
+	outcome := routemetrics.OutcomeFailure
+	defer func() { am.finish(outcome) }()
 	result, statusCode, err := p.ChatCompletion(
 		ctx, bg.resolved.APIKey, bg.resolved.URL, bg.resolved.ModelID, body, bg.customHeaders)
+	outcome = attemptHealthOutcome(statusCode, err, err == nil, ctx)
 	if err != nil {
 		slog.Error("background upstream request error", "error", err, "model", bg.resolved.ModelID,
 			"response_id", bg.respID)
@@ -361,8 +366,13 @@ func (h *Handler) runResponseBackgroundStream(
 		responsesStreamTranslator: newResponsesStreamTranslatorWithTools(sink, sink, bg.requestedModel, bg.respID, tools),
 		w:                         sink,
 	}
+	am := h.beginAttemptMetrics(ctx, bg.resolved, true)
+	outcome := routemetrics.OutcomeFailure
+	defer func() { am.finish(outcome) }()
 	result, statusCode, err := p.ChatCompletionStream(
-		ctx, bg.resolved.APIKey, bg.resolved.URL, bg.resolved.ModelID, body, tw, sink, bg.customHeaders)
+		ctx, bg.resolved.APIKey, bg.resolved.URL, bg.resolved.ModelID, body,
+		observeFirstWrite(tw, am), sink, bg.customHeaders)
+	outcome = attemptHealthOutcome(statusCode, err, err == nil, ctx)
 	if err != nil {
 		slog.Error("background upstream stream error", "error", err,
 			"model", bg.resolved.ModelID, "response_id", bg.respID)
@@ -386,6 +396,7 @@ func (h *Handler) runResponseBackgroundStream(
 	terminal := tw.TakeTerminal()
 	if len(terminal) == 0 {
 		// 上游中断：网关合成的 completed 不是本轮结果，不落库、状态记 failed（Ruling 16）。
+		outcome = routemetrics.OutcomeFailure
 		reason := "upstream stream interrupted"
 		h.finishResponseBackground(persist, bg.respID, model.ResponseStateStatusFailed, reason,
 			nil, failedResponseBody(bg.respID, reason))
@@ -447,8 +458,12 @@ func (h *Handler) runResponseBackgroundPassthrough(
 			req.Header.Set(k, v)
 		}
 	}
+	am := h.beginAttemptMetrics(ctx, bg.resolved, false)
+	outcome := routemetrics.OutcomeFailure
+	defer func() { am.finish(outcome) }()
 	resp, err := provider.DoSSRFProtectedRequest(req, h.ResponseBackgroundTimeout())
 	if err != nil {
+		outcome = attemptHealthOutcome(0, err, false, ctx)
 		slog.Error("background responses upstream request error", "error", err,
 			"model", bg.resolved.ModelID, "response_id", bg.respID)
 		h.finishResponseBackground(persist, bg.respID, model.ResponseStateStatusFailed, msgUpstreamConnect,
@@ -458,6 +473,7 @@ func (h *Handler) runResponseBackgroundPassthrough(
 	defer resp.Body.Close()
 
 	respBody, readErr := provider.ReadUpstreamBody(resp.Body)
+	outcome = attemptHealthOutcome(resp.StatusCode, readErr, readErr == nil, ctx)
 	if readErr != nil {
 		slog.Error("read background responses upstream body failed", "error", readErr,
 			"model", bg.resolved.ModelID, "response_id", bg.respID)

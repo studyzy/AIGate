@@ -26,6 +26,7 @@ import (
 
 	"aigate/internal/model"
 	"aigate/internal/provider"
+	"aigate/internal/routemetrics"
 )
 
 // decisionQuestionName 是路由决策题的名字（决策协议的固定题面标识）。
@@ -114,12 +115,16 @@ func (h *Handler) Decide(
 
 	// 自定义头传 nil：extractCustomHeaders 的契约是「把入站请求确实带着的头回传给上游」，
 	// 用于多租户隔离；路由的决策调用没有对应的入站请求，硬塞配置值会绕过该契约。
+	am := h.beginAttemptMetrics(cctx, res, false)
+	outcome := routemetrics.OutcomeFailure
+	defer func() { am.finish(outcome) }()
 	result, derr := decider.Decide(cctx, res.APIKey, res.URL, res.ModelID, req, nil)
+	status := 0
+	if result != nil {
+		status = result.StatusCode
+	}
+	outcome = attemptHealthOutcome(status, derr, derr == nil, cctx)
 	if derr != nil || result == nil || result.StatusCode != 200 {
-		status := 0
-		if result != nil {
-			status = result.StatusCode
-		}
 		h.logDecisionCall(res, nil, status, start, serviceModelID)
 		if derr != nil {
 			return "", derr

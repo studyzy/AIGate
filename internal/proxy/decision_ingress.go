@@ -39,6 +39,7 @@ import (
 	"aigate/internal/httpx"
 	"aigate/internal/model"
 	"aigate/internal/provider"
+	"aigate/internal/routemetrics"
 )
 
 // handleDecisions 处理 OpenAI Decisions 入口。
@@ -115,6 +116,9 @@ func (h *Handler) handleDecision(w http.ResponseWriter, r *http.Request, kind in
 	}
 
 	// 5. 发送。
+	am := h.beginAttemptMetrics(r.Context(), resolved, false)
+	outcome := routemetrics.OutcomeFailure
+	defer func() { am.finish(outcome) }()
 	result, err := decider.Decide(
 		r.Context(),
 		resolved.APIKey,
@@ -123,6 +127,11 @@ func (h *Handler) handleDecision(w http.ResponseWriter, r *http.Request, kind in
 		ir,
 		upstreamHeaders(r, resolved),
 	)
+	status := 0
+	if result != nil {
+		status = result.StatusCode
+	}
+	outcome = attemptHealthOutcome(status, err, err == nil, r.Context())
 	if err != nil {
 		slog.Error("decision upstream error", "error", err, "model", resolved.ModelID)
 		h.writeDecisionBadRequest(w, kind, err)

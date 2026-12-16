@@ -29,6 +29,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -42,6 +43,7 @@ import (
 	"aigate/internal/model"
 	"aigate/internal/provider"
 	"aigate/internal/quota"
+	"aigate/internal/routemetrics"
 )
 
 const (
@@ -699,8 +701,13 @@ func (h *Handler) anthropicPassthroughAttempt(
 	if isStream {
 		timeout = anthropicStreamTimeout
 	}
+	am := h.beginAttemptMetrics(ctx, target, isStream)
+	outcome := routemetrics.OutcomeFailure
+	defer func() { am.finish(outcome) }()
+
 	resp, err := provider.DoSSRFProtectedRequest(req, timeout)
 	if err != nil {
+		outcome = attemptHealthOutcome(0, err, false, ctx)
 		// 错误细节只进日志，不回显给调用方（避免泄漏内网地址/拓扑）。
 		slog.Error("anthropic upstream request error", "error", err, "model", target.ModelID)
 		failure := classifyUpstreamError(ctx, 0, err)
@@ -710,7 +717,8 @@ func (h *Handler) anthropicPassthroughAttempt(
 
 	if resp.StatusCode >= http.StatusBadRequest && provider.IsRetryableStatus(resp.StatusCode) {
 		// 可用性问题（429/5xx）：把 body 读出来，交给调用方决定是否换模型。
-		body, _ := provider.ReadUpstreamBody(resp.Body)
+		body, readErr := provider.ReadUpstreamBody(resp.Body)
+		outcome = attemptHealthOutcome(resp.StatusCode, readErr, readErr == nil, ctx)
 		failure := upstreamFailure{retryable: true, status: resp.StatusCode}
 		if h.nextFallbackWritable(target) {
 			return attemptOutcome{failure: &failure}
@@ -726,6 +734,7 @@ func (h *Handler) anthropicPassthroughAttempt(
 	// 非流式（或流式请求遇到上游错误）：原样回传响应体与状态码。
 	if !isStream || resp.StatusCode >= http.StatusBadRequest {
 		respBody, readErr := provider.ReadUpstreamBody(resp.Body)
+		outcome = attemptHealthOutcome(resp.StatusCode, readErr, readErr == nil, ctx)
 		if readErr != nil {
 			slog.Error("read anthropic upstream response failed", "error", readErr, "model", target.ModelID)
 			writeAnthropicError(w, http.StatusBadGateway, kindAPIError, msgInvalidUpstreamResponse)
@@ -742,6 +751,8 @@ func (h *Handler) anthropicPassthroughAttempt(
 	// 流式：SSE 头就绪后逐块转发，同时轻量扫描事件累积 usage。
 	flusher, ok := w.(http.Flusher)
 	if !ok {
+		// 网关侧不支持流式，不归咎上游健康度。
+		outcome = routemetrics.OutcomeNeutral
 		writeAnthropicError(w, http.StatusInternalServerError, kindAPIError, msgStreamNotSupported)
 		return attemptOutcome{committed: true}
 	}
@@ -757,13 +768,16 @@ func (h *Handler) anthropicPassthroughAttempt(
 	if echo != nil {
 		out = echo
 	}
+	out = observeFirstWrite(out, am)
 	usage := &anthropicStreamUsage{}
 	buf := make([]byte, anthropicStreamCopyBuffer)
+	var streamErr error
 	for {
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
 			chunk := buf[:n]
 			if _, writeErr := out.Write(chunk); writeErr != nil {
+				streamErr = writeErr
 				break
 			}
 			if echo != nil {
@@ -774,9 +788,13 @@ func (h *Handler) anthropicPassthroughAttempt(
 			usage.observe(chunk)
 		}
 		if readErr != nil {
+			if !errors.Is(readErr, io.EOF) {
+				streamErr = readErr
+			}
 			break
 		}
 	}
+	outcome = attemptHealthOutcome(resp.StatusCode, streamErr, streamErr == nil, ctx)
 	if echo != nil {
 		echo.Finish()
 	}
@@ -813,9 +831,13 @@ func (h *Handler) openAIConversionAttempt(
 			anthropicStreamTranslator: newAnthropicStreamTranslator(w, flusher, downstreamName),
 			w:                         w,
 		}
+		am := h.beginAttemptMetrics(ctx, target, true)
+		outcome := routemetrics.OutcomeFailure
+		defer func() { am.finish(outcome) }()
 		result, statusCode, err := p.ChatCompletionStream(
-			ctx, target.APIKey, target.URL, target.ModelID, openAIBody, tw, flusher, customHeaders,
+			ctx, target.APIKey, target.URL, target.ModelID, openAIBody, observeFirstWrite(tw, am), flusher, customHeaders,
 		)
+		outcome = attemptHealthOutcome(statusCode, err, err == nil, ctx)
 		if err != nil {
 			failure := classifyUpstreamError(ctx, statusCode, err)
 			if tw.Wrote() {
@@ -844,9 +866,13 @@ func (h *Handler) openAIConversionAttempt(
 		return attemptOutcome{committed: true}
 	}
 
+	am := h.beginAttemptMetrics(ctx, target, false)
+	outcome := routemetrics.OutcomeFailure
+	defer func() { am.finish(outcome) }()
 	result, statusCode, err := p.ChatCompletion(
 		ctx, target.APIKey, target.URL, target.ModelID, openAIBody, customHeaders,
 	)
+	outcome = attemptHealthOutcome(statusCode, err, err == nil, ctx)
 	if err != nil {
 		failure := classifyUpstreamError(ctx, statusCode, err)
 		// 错误细节只进日志，不回显给调用方（避免泄漏内网地址/拓扑）。

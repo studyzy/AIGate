@@ -37,6 +37,7 @@ import (
 	"aigate/internal/httpx"
 	"aigate/internal/model"
 	"aigate/internal/provider"
+	"aigate/internal/routemetrics"
 )
 
 const (
@@ -278,6 +279,7 @@ func (h *Handler) runMessagesStream(
 	// 本层只保留两条**语义性**重试：思考签名失效（丢弃历史思考块再试一次）与
 	// 「上游在产出内容前断流」（换一次连接），两者都不属于可用性问题。
 	ctx = provider.WithRetryBudget(ctx, compat.MaxRetries)
+	clientStreaming, _ := reqBody["stream"].(bool)
 	signatureRetried := false
 	for {
 		conversion, err := convertResponsesToMessages(reqBody, opts)
@@ -289,23 +291,49 @@ func (h *Handler) runMessagesStream(
 			return &messagesStreamRun{convertErr: errResponsesInvalidBody}
 		}
 		conv := newMessagesStreamConverter(conversion.tools, requestedModel, respID, store)
+		am := h.beginAttemptMetrics(ctx, resolved, clientStreaming)
+		attemptSink := sink
+		if clientStreaming && am != nil {
+			attemptSink = func(frames [][]byte) {
+				if len(frames) > 0 {
+					am.markFirstWrite()
+				}
+				sink(frames)
+			}
+		}
 		resp, err := provider.OpenAnthropicMessagesStream(ctx, resolved.APIKey, resolved.URL, body, headers)
 		if err != nil {
+			am.finish(attemptHealthOutcome(0, err, false, ctx))
 			return &messagesStreamRun{conv: conv, connectErr: err}
 		}
 		if resp.StatusCode >= http.StatusBadRequest {
 			errBody, _ := io.ReadAll(io.LimitReader(resp.Body, messagesErrorBodyLimit))
 			_ = resp.Body.Close()
+			outcome := attemptHealthOutcome(resp.StatusCode, nil, true, ctx)
 			if !signatureRetried && resp.StatusCode == http.StatusBadRequest && isThinkingSignatureError(errBody) {
+				am.finish(outcome)
 				signatureRetried = true
 				opts.stripAllThinking = true
 				slog.Warn("messages upstream rejected thinking signature, retrying without history thinking",
 					"model", resolved.ModelID)
 				continue
 			}
+			am.finish(outcome)
 			return &messagesStreamRun{conv: conv, upstreamErr: &messagesUpstreamError{status: resp.StatusCode, body: errBody}}
 		}
-		retry := h.pumpMessagesStream(ctx, resp, conv, compat, sink)
+		retry := h.pumpMessagesStream(ctx, resp, conv, compat, attemptSink)
+		var outcome routemetrics.Outcome
+		switch {
+		case ctx.Err() == context.Canceled:
+			// 客户端取消不归咎上游健康度。
+			outcome = routemetrics.OutcomeNeutral
+		case retry || conv.outcome == messagesOutcomeFailed || (ctx.Err() != nil && !conv.finished()):
+			// 流中断（含产出内容前断流、空闲超时、读错误）计入失败。
+			outcome = routemetrics.OutcomeFailure
+		default:
+			outcome = attemptHealthOutcome(http.StatusOK, nil, true, ctx)
+		}
+		am.finish(outcome)
 		if retry && ctx.Err() == nil && sleepCtx(ctx, time.Second) {
 			slog.Warn("messages upstream stream broke before content, retrying", "model", resolved.ModelID)
 			continue
