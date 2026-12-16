@@ -26,6 +26,9 @@ import (
 // ErrProviderModelVariantExists 表示同组已存在相同凭据的变体行。
 var ErrProviderModelVariantExists = errors.New("a variant with this credential already exists in the model group")
 
+// ErrProviderModelGroupImmutableField 表示尝试修改模型组不可变的身份字段（provider 或 model_id）。
+var ErrProviderModelGroupImmutableField = errors.New("provider model group cannot change provider or model_id")
+
 // ProviderModelGroupTargetRefsError 表示模型组内存在被 service_model_targets 引用的变体行。
 type ProviderModelGroupTargetRefsError struct{ Count int64 }
 
@@ -92,6 +95,11 @@ func (s *Store) CreateProviderModelGroup(ctx context.Context, rows []ProviderMod
 
 // UpdateProviderModelGroup 同一事务内把 fields 应用到组内全部行，返回更新后的组内行。
 func (s *Store) UpdateProviderModelGroup(ctx context.Context, id uint, fields map[string]any) ([]ProviderModel, error) {
+	for _, field := range []string{"provider", "model_id"} {
+		if _, ok := fields[field]; ok {
+			return nil, ErrProviderModelGroupImmutableField
+		}
+	}
 	var out []ProviderModel
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		rep, _, err := findProviderModelGroupTx(tx, id)
@@ -216,6 +224,11 @@ func (s *Store) DeleteProviderModelPriceGroup(ctx context.Context, id, priceID u
 func (s *Store) AddProviderModelVariant(ctx context.Context, representativeID, credentialID uint, url string, enabled bool) (*ProviderModel, error) {
 	var created ProviderModel
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// 对代表行做无副作用 UPDATE 以获取写锁（MySQL 行锁 / SQLite 库写锁），
+		// 串行化同组变体创建，避免“先查重再插入”在并发下绕过重复凭据检查。
+		if err := tx.Exec("UPDATE provider_models SET id = id WHERE id = ?", representativeID).Error; err != nil {
+			return fmt.Errorf("lock provider model group: %w", err)
+		}
 		rep, rows, err := findProviderModelGroupTx(tx, representativeID)
 		if err != nil {
 			return err
@@ -254,13 +267,14 @@ func (s *Store) AddProviderModelVariant(ctx context.Context, representativeID, c
 			}
 		}
 		var current AIModelPrice
-		priceErr := tx.Where("provider_model_id = ? AND effective_at <= ?", rep.ID, time.Now()).
+		priceErr := tx.Where("provider_model_id = ? AND effective_at <= ?", rep.ID, time.Now().UTC()).
 			Order("effective_at DESC").First(&current).Error
 		switch {
 		case priceErr == nil:
 			copied := current
 			copied.ID = 0
 			copied.ProviderModelID = created.ID
+			copied.CreatedAt = time.Time{}
 			if err := tx.Create(&copied).Error; err != nil {
 				return fmt.Errorf("copy price to variant: %w", err)
 			}

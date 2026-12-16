@@ -109,12 +109,35 @@ func TestProviderModelGroup_CreateUpdateDelete(t *testing.T) {
 	}
 }
 
+func TestProviderModelGroup_UpdateRejectsIdentityFields(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+	rep := mustCreatePM(t, store, "p", "m", 1, -1, true)
+	for _, fields := range []map[string]any{
+		{"provider": "x"},
+		{"model_id": "y"},
+		{"provider": "x", "model_name": "Renamed"},
+	} {
+		if _, err := store.UpdateProviderModelGroup(ctx, rep.ID, fields); !errors.Is(err, model.ErrProviderModelGroupImmutableField) {
+			t.Fatalf("UpdateProviderModelGroup(%v) err = %v, want ErrProviderModelGroupImmutableField", fields, err)
+		}
+	}
+	group, err := store.ListProviderModelGroup(ctx, rep.ID)
+	if err != nil || len(group) != 1 {
+		t.Fatalf("ListProviderModelGroup = %v len=%d", err, len(group))
+	}
+	if group[0].Provider != "p" || group[0].ModelID != "m" || group[0].ModelName != "m" {
+		t.Fatalf("rows changed after rejected update: %+v", group[0])
+	}
+}
+
 func TestProviderModelGroup_AddVariantCopiesConfigAndPrice(t *testing.T) {
 	store := newTestStore(t)
 	ctx := testCtx()
 	rep := mustCreatePM(t, store, "p", "m", 1, 0, false)
+	oldCreatedAt := time.Now().UTC().Add(-24 * time.Hour)
 	if _, err := store.CreateProviderModelPriceGroup(ctx, rep.ID, model.AIModelPrice{
-		Currency: "USD", EffectiveAt: time.Now().UTC().Add(-time.Hour), PeakHours: "{}", OffpeakOutputMicros: 99,
+		Currency: "USD", EffectiveAt: time.Now().UTC().Add(-time.Hour), PeakHours: "{}", OffpeakOutputMicros: 99, CreatedAt: oldCreatedAt,
 	}); err != nil {
 		t.Fatalf("create price: %v", err)
 	}
@@ -128,6 +151,9 @@ func TestProviderModelGroup_AddVariantCopiesConfigAndPrice(t *testing.T) {
 	prices, _ := store.ListProviderModelPrices(ctx, created.ID)
 	if len(prices) != 1 || prices[0].OffpeakOutputMicros != 99 {
 		t.Fatalf("variant price copy = %+v", prices)
+	}
+	if !prices[0].CreatedAt.After(oldCreatedAt) {
+		t.Fatalf("variant price CreatedAt = %v, want fresh after %v", prices[0].CreatedAt, oldCreatedAt)
 	}
 	if _, err := store.AddProviderModelVariant(ctx, rep.ID, 2, "", true); !errors.Is(err, model.ErrProviderModelVariantExists) {
 		t.Fatalf("duplicate variant err = %v, want ErrProviderModelVariantExists", err)
