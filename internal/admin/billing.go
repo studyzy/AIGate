@@ -181,6 +181,7 @@ func parsePriceCreate(req priceCreateRequest, modelCurrency string) (*model.AIMo
 	if err != nil {
 		return nil, "effective_at must be an RFC3339 timestamp"
 	}
+	effectiveAt = effectiveAt.UTC()
 	peakHours, msg := normalizePeakHours(req.PeakHours)
 	if msg != "" {
 		return nil, msg

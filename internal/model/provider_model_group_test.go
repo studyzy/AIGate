@@ -256,3 +256,79 @@ func TestProviderModelGroup_CurrentPrices(t *testing.T) {
 		t.Fatalf("current prices = %+v", got)
 	}
 }
+
+// TestProviderModelGroup_CurrentPricesNonUTCAndHistory 覆盖非 UTC 的 now 不误选未来价目，
+// 且多条历史价目中取最新生效的一条。
+func TestProviderModelGroup_CurrentPricesNonUTCAndHistory(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+	a := mustCreatePM(t, store, "p", "cst", 1, -1, true)
+	now := time.Now().UTC()
+	for _, p := range []model.AIModelPrice{
+		{Currency: "USD", EffectiveAt: now.Add(-2 * time.Hour), PeakHours: "{}", OffpeakOutputMicros: 10},
+		{Currency: "USD", EffectiveAt: now.Add(-time.Hour), PeakHours: "{}", OffpeakOutputMicros: 20},
+		{Currency: "USD", EffectiveAt: now.Add(time.Hour), PeakHours: "{}", OffpeakOutputMicros: 30},
+	} {
+		p.ProviderModelID = a.ID
+		if err := store.CreateProviderModelPrice(ctx, &p); err != nil {
+			t.Fatalf("create price: %v", err)
+		}
+	}
+	cstNow := time.Now().In(time.FixedZone("CST", 8*3600))
+	got, err := store.ListProviderModelCurrentPrices(ctx, []uint{a.ID}, cstNow)
+	if err != nil {
+		t.Fatalf("ListProviderModelCurrentPrices: %v", err)
+	}
+	if len(got) != 1 || got[a.ID].OffpeakOutputMicros != 20 {
+		t.Fatalf("current prices with non-UTC now = %+v, want latest past snapshot (20)", got)
+	}
+}
+
+// TestProviderModelGroup_AddVariantSkipsFuturePrice 覆盖添加变体不复制未生效的未来价目，
+// 且同时存在有效价目时复制最新有效快照。
+func TestProviderModelGroup_AddVariantSkipsFuturePrice(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+	now := time.Now().UTC()
+
+	rep := mustCreatePM(t, store, "p", "future-only", 1, 0, false)
+	future := model.AIModelPrice{
+		ProviderModelID: rep.ID, Currency: "USD", EffectiveAt: now.Add(time.Hour), PeakHours: "{}", OffpeakOutputMicros: 50,
+	}
+	if err := store.CreateProviderModelPrice(ctx, &future); err != nil {
+		t.Fatalf("create future price: %v", err)
+	}
+	variant, err := store.AddProviderModelVariant(ctx, rep.ID, 2, "", true)
+	if err != nil {
+		t.Fatalf("AddProviderModelVariant: %v", err)
+	}
+	prices, err := store.ListProviderModelPrices(ctx, variant.ID)
+	if err != nil {
+		t.Fatalf("ListProviderModelPrices: %v", err)
+	}
+	if len(prices) != 0 {
+		t.Fatalf("variant copied a not-yet-effective price: %+v", prices)
+	}
+
+	rep2 := mustCreatePM(t, store, "p", "past-and-future", 1, 0, false)
+	for _, p := range []model.AIModelPrice{
+		{ProviderModelID: rep2.ID, Currency: "USD", EffectiveAt: now.Add(-time.Hour), PeakHours: "{}", OffpeakOutputMicros: 10},
+		{ProviderModelID: rep2.ID, Currency: "USD", EffectiveAt: now.Add(time.Hour), PeakHours: "{}", OffpeakOutputMicros: 50},
+	} {
+		p := p
+		if err := store.CreateProviderModelPrice(ctx, &p); err != nil {
+			t.Fatalf("create price: %v", err)
+		}
+	}
+	variant2, err := store.AddProviderModelVariant(ctx, rep2.ID, 3, "", true)
+	if err != nil {
+		t.Fatalf("AddProviderModelVariant: %v", err)
+	}
+	prices2, err := store.ListProviderModelPrices(ctx, variant2.ID)
+	if err != nil {
+		t.Fatalf("ListProviderModelPrices: %v", err)
+	}
+	if len(prices2) != 1 || prices2[0].OffpeakOutputMicros != 10 {
+		t.Fatalf("variant copied prices = %+v, want latest effective snapshot (10)", prices2)
+	}
+}

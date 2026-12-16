@@ -302,11 +302,12 @@ func (s *Store) AddProviderModelVariant(ctx context.Context, representativeID, c
 					return fmt.Errorf("patch provider model variant: %w", err)
 				}
 			}
-			var current AIModelPrice
-			priceErr := tx.Where("provider_model_id = ? AND effective_at <= ?", rep.ID, time.Now().UTC()).
-				Order("effective_at DESC").First(&current).Error
-			switch {
-			case priceErr == nil:
+			var repPrices []AIModelPrice
+			if err := tx.Where("provider_model_id = ?", rep.ID).
+				Order("effective_at DESC").Find(&repPrices).Error; err != nil {
+				return fmt.Errorf("load representative price: %w", err)
+			}
+			if current, ok := pickLatestEffectivePrice(repPrices, time.Now().UTC()); ok {
 				copied := current
 				copied.ID = 0
 				copied.ProviderModelID = created.ID
@@ -314,8 +315,6 @@ func (s *Store) AddProviderModelVariant(ctx context.Context, representativeID, c
 				if err := tx.Create(&copied).Error; err != nil {
 					return fmt.Errorf("copy price to variant: %w", err)
 				}
-			case !errors.Is(priceErr, gorm.ErrRecordNotFound):
-				return fmt.Errorf("load representative price: %w", priceErr)
 			}
 			if err := tx.First(&created, created.ID).Error; err != nil {
 				return fmt.Errorf("reload provider model variant: %w", err)
@@ -342,6 +341,24 @@ func isSQLiteBusyError(err error) bool {
 	return strings.Contains(msg, "SQLITE_BUSY") || strings.Contains(msg, "database is locked")
 }
 
+// pickLatestEffectivePrice 返回 rows 中生效时刻不晚于 now 的最新一条价目。
+// SQLite 以带偏移的字符串存储时间，SQL 比较 effective_at 会在非 UTC 边界上出错，
+// 因此统一在 Go 里按 time.Time 比较。
+func pickLatestEffectivePrice(rows []AIModelPrice, now time.Time) (AIModelPrice, bool) {
+	var best AIModelPrice
+	found := false
+	for _, row := range rows {
+		if row.EffectiveAt.After(now) {
+			continue
+		}
+		if !found || row.EffectiveAt.After(best.EffectiveAt) {
+			best = row
+			found = true
+		}
+	}
+	return best, found
+}
+
 // ListProviderModelCurrentPrices 返回 ids 中每个模型在 now 时刻生效的价目（无生效价目的 ID 不在 map 中）。
 func (s *Store) ListProviderModelCurrentPrices(ctx context.Context, ids []uint, now time.Time) (map[uint]AIModelPrice, error) {
 	out := make(map[uint]AIModelPrice)
@@ -350,13 +367,16 @@ func (s *Store) ListProviderModelCurrentPrices(ctx context.Context, ids []uint, 
 	}
 	var rows []AIModelPrice
 	if err := s.db.WithContext(ctx).
-		Where("provider_model_id IN ? AND effective_at <= ?", ids, now).
+		Where("provider_model_id IN ?", ids).
 		Order("provider_model_id ASC, effective_at DESC").
 		Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list current provider model prices: %w", err)
 	}
 	for _, row := range rows {
-		if _, ok := out[row.ProviderModelID]; !ok {
+		if row.EffectiveAt.After(now) {
+			continue
+		}
+		if prev, ok := out[row.ProviderModelID]; !ok || row.EffectiveAt.After(prev.EffectiveAt) {
 			out[row.ProviderModelID] = row
 		}
 	}

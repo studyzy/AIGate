@@ -415,7 +415,7 @@ func toModelResponsesWithPrice(r *http.Request, store *model.Store, rows []model
 	for i := range rows {
 		ids = append(ids, rows[i].ID)
 	}
-	prices, err := store.ListProviderModelCurrentPrices(r.Context(), ids, time.Now())
+	prices, err := store.ListProviderModelCurrentPrices(r.Context(), ids, time.Now().UTC())
 	if err != nil {
 		return nil, err
 	}

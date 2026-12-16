@@ -373,3 +373,50 @@ func TestModelGroups_PriceConflictRollsBackGroup(t *testing.T) {
 		t.Fatalf("representative current_price should be nil after rollback: %+v", got.CurrentPrice)
 	}
 }
+
+// TestModelGroups_CurrentPriceIgnoresFutureSnapshot 覆盖列表与组价目响应都不把
+// 尚未生效的未来价目当成 current_price。
+func TestModelGroups_CurrentPriceIgnoresFutureSnapshot(t *testing.T) {
+	srv, _, adminToken := newAdminServer(t)
+	c1 := createCredential(t, srv, adminToken, "fut-c1", []map[string]any{headerSecret("api_key", "sk-1")}, nil)
+	status, raw := doRequest(t, srv, http.MethodPost, "/admin/provider-model-groups", adminToken, createGroupReqForModel("gpt-future-price", []uint{c1.ID}))
+	assertStatus(t, status, http.StatusCreated, raw)
+	repID := mustDecode[modelGroupResp](t, raw).Models[0].ID
+
+	now := time.Now().UTC()
+	pastEffective := now.Add(-time.Hour).Format(time.RFC3339)
+	futureEffective := now.Add(time.Hour).Format(time.RFC3339)
+	pastBody := map[string]any{
+		"effective_at": pastEffective, "currency": "USD", "peak_hours": "{}",
+		"offpeak_output_micros": 111,
+	}
+	futureBody := map[string]any{
+		"effective_at": futureEffective, "currency": "USD", "peak_hours": "{}",
+		"offpeak_output_micros": 222,
+	}
+	status, raw = doRequest(t, srv, http.MethodPost, "/admin/provider-model-groups/"+itoa(repID)+"/prices", adminToken, pastBody)
+	assertStatus(t, status, http.StatusCreated, raw)
+	if got := mustDecode[modelGroupResp](t, raw); len(got.Models) != 1 || got.Models[0].CurrentPrice == nil ||
+		got.Models[0].CurrentPrice.EffectiveAt != pastEffective {
+		t.Fatalf("group current_price after past price = %+v", got.Models)
+	}
+
+	status, raw = doRequest(t, srv, http.MethodPost, "/admin/provider-model-groups/"+itoa(repID)+"/prices", adminToken, futureBody)
+	assertStatus(t, status, http.StatusCreated, raw)
+	if got := mustDecode[modelGroupResp](t, raw); len(got.Models) != 1 || got.Models[0].CurrentPrice == nil ||
+		got.Models[0].CurrentPrice.EffectiveAt != pastEffective {
+		t.Fatalf("group current_price after future price = %+v, want past snapshot (%s)", got.Models, pastEffective)
+	}
+
+	status, raw = doRequest(t, srv, http.MethodGet, "/admin/provider-models", adminToken, nil)
+	assertStatus(t, status, http.StatusOK, raw)
+	list := mustDecode[modelListResp](t, raw)
+	for _, m := range list.Models {
+		if m.ID != repID {
+			continue
+		}
+		if m.CurrentPrice == nil || m.CurrentPrice.EffectiveAt != pastEffective {
+			t.Fatalf("list current_price = %+v, want past snapshot (%s)", m.CurrentPrice, pastEffective)
+		}
+	}
+}
