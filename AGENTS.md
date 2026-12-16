@@ -20,7 +20,9 @@ make run            # 本地 SQLite 启动（dev-admin-token）
 make test           # go test ./...
 make vet            # go vet ./...
 make fmt            # gofmt -l -w .
-make test-e2e       # 需要本地 MySQL + mysql 客户端：重置 aigate_e2e 库、导入 sql/init.sql、构建二进制后跑 go test -tags e2e
+make test-e2e       # 默认 SQLite：临时库 + 网关 AutoMigrate 建表，无外部依赖；构建二进制后跑 go test -tags e2e
+make test-e2e-mysql # MySQL 方言回归：默认起 mysql:8.0 容器（需 Docker），重置 aigate_e2e 库、导入 sql/init.sql 后跑同一套用例
+make test-e2e-webui # 浏览器 e2e（Playwright chromium + 临时 SQLite + mock 上游）
 ./demo/quickstart.sh  # 需要 Docker + curl + python3：容器 + mock 上游端到端演示
 ```
 
@@ -77,13 +79,13 @@ make test-e2e       # 需要本地 MySQL + mysql 客户端：重置 aigate_e2e �
 
 - 黑盒测试放在独立包 `xxx_test`，HTTP 层经该包 `Register` + `httptest` 走真实 HTTP，只依赖导出接口；需要断内部实现时才用同包白盒测试，通常以 `_internal_test.go` 命名（如 `errors_internal_test.go`；例外：`internal/provider/ssrf_test.go` 与 `internal/event/*_test.go` 是同包白盒）。
 - 共享夹具通常放 `testing_test.go`（`admin`/`auth`/`model`/`proxy`/`quota`/`userapi`：`newTestStore` / `newTestServer`，临时 SQLite 文件库 + `t.TempDir()` + `t.Cleanup`）。
-- 端到端冒烟放 `test/e2e`：以外部黑盒方式驱动构建出的二进制，进程内起 httptest mock 上游、直连 MySQL 断言落库；带 `e2e` build tag，`make test` 不会执行，通过 `test/e2e/run.sh` 驱动。
+- 端到端冒烟放 `test/e2e`：以外部黑盒方式驱动构建出的二进制，进程内起 httptest mock 上游并直连数据库断言落库；带 `e2e` build tag，`make test` 不会执行，通过 `test/e2e/run.sh` 驱动。`make test-e2e` 默认走 SQLite（临时库，网关启动时 AutoMigrate，跑完删除）；`make test-e2e-mysql` 走 MySQL（默认起一次性 `mysql:8.0` 容器，重置 `aigate_e2e` 库并导入 `sql/init.sql`；需已安装 Docker，宿主机没有 `mysql` 客户端时自动 `docker exec` 进容器执行 SQL；设置 `AIGATE_E2E_MYSQL_USE_EXISTING=1` 可复用已有实例）。
 - 行为变更应带测试；配额、SSRF、密钥生命周期、Anthropic 转换等安全相关路径改动尤其需要。
 
 ## 数据库 schema
 
 - SQLite：启动时 `store.AutoMigrate()` 自动建表（仅本地开发）。
-- MySQL：**不自动迁移**，生产与 e2e 都导入 `sql/init.sql`。改 GORM 模型时必须同步改 `sql/init.sql`——它是全新安装的单一事实源。
+- MySQL：**不自动迁移**，生产与 MySQL e2e（`make test-e2e-mysql`）都导入 `sql/init.sql`；SQLite e2e 走 AutoMigrate。改 GORM 模型时必须同步改 `sql/init.sql`——它是全新安装的单一事实源。
 
 ## 安全红线
 

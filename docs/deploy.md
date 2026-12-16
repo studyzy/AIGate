@@ -435,15 +435,20 @@ counted rather than blocking.
 make build      # build bin/aigate
 make test       # unit tests
 make vet        # go vet
-make test-e2e   # end-to-end smoke test (requires a local MySQL)
+make test-e2e       # end-to-end smoke test on SQLite (no external service needed)
+make test-e2e-mysql # the same suite on MySQL (starts a mysql:8.0 container; requires Docker)
 ```
 
 Building from source requires **Go 1.27+** (the Go SDK and Go 1.22 routing patterns used by
 the MCP gateway are pinned to that version).
 
-`make test-e2e` resets a dedicated test database, imports `sql/init.sql`,
-builds the binary, and drives it with a mock upstream. See `test/e2e/README.md`
-for its prerequisites and environment overrides.
+`make test-e2e` builds both binaries and drives them with a mock upstream against a
+throwaway SQLite database (created by the gateway via `AutoMigrate`, deleted after the run).
+`make test-e2e-mysql` starts a disposable `mysql:8.0` container (Docker required; the host
+`mysql` client is optional because the script falls back to `docker exec`), resets the
+dedicated `aigate_e2e` database, imports `sql/init.sql`, and runs the same suite; set
+`AIGATE_E2E_MYSQL_USE_EXISTING=1` to reuse an already running MySQL service instead. See
+`test/e2e/README.md` for prerequisites and environment overrides.
 
 ## Historical: upgrading from 0.1.0 to 0.2.0 (0.2.x only; 0.4.0 has no in-place upgrade)
 

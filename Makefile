@@ -40,7 +40,7 @@ test-e2e: test-e2e-sqlite
 test-e2e-sqlite:
 	AIGATE_E2E_DB_TYPE=sqlite bash test/e2e/run.sh
 
-# 需要本地 MySQL（root 免密）与 mysql 客户端：每次重置 aigate_e2e 库并导入 sql/init.sql。
+# MySQL 方言回归：默认起 mysql:8.0 容器（需 Docker；无宿主机 mysql 客户端时用 docker exec），重置 aigate_e2e 库并导入 sql/init.sql；AIGATE_E2E_MYSQL_USE_EXISTING=1 可复用已有实例。
 test-e2e-mysql:
 	AIGATE_E2E_DB_TYPE=mysql bash test/e2e/run.sh
 

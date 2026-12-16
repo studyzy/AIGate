@@ -363,13 +363,17 @@ curl -sS "http://127.0.0.1:8080/admin/webhooks/1/deliveries?page=1&page_size=50"
 make build      # 构建 bin/aigate
 make test       # 单测
 make vet        # go vet
-make test-e2e   # 端到端冒烟（需要本地 MySQL）
+make test-e2e       # 端到端冒烟（SQLite，无外部依赖）
+make test-e2e-mysql # 同一套用例跑 MySQL（起 mysql:8.0 容器；需 Docker）
 ```
 
 从源码构建需要 **Go 1.27+**（MCP 网关使用的 Go SDK 与 1.22 路由模式以此版本为准）。
 
-`make test-e2e` 会重置专用测试库、导入 `sql/init.sql`、构建二进制，并用 mock 上游
-驱动它。前置条件与环境变量覆盖见 `test/e2e/README.md`。
+`make test-e2e` 构建两个二进制，用 mock 上游驱动，后端是临时 SQLite 库（由网关启动时
+AutoMigrate 建表，跑完删除）。`make test-e2e-mysql` 默认启动一次性 `mysql:8.0` 容器（需
+Docker；宿主机没有 `mysql` 客户端时会自动 `docker exec` 进容器执行 SQL），重置专用
+`aigate_e2e` 库、导入 `sql/init.sql` 后跑同一套用例；设置 `AIGATE_E2E_MYSQL_USE_EXISTING=1`
+可改为复用已有 MySQL 实例。前置条件与环境变量覆盖见 `test/e2e/README.md`。
 
 ### 历史版本：从 0.1.0 升级到 0.2.0（仅适用于 0.2.x；0.4.0 不提供就地升级）
 

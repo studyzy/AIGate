@@ -41,7 +41,7 @@ error; see `cliExitOK` … `cliExitTransport` in `helpers_test.go`.
 
 ```bash
 make test-e2e          # same as make test-e2e-sqlite: no external database, no mysql client needed
-make test-e2e-mysql    # starts its own MySQL container (docker + the mysql client required)
+make test-e2e-mysql    # starts its own MySQL container (Docker required; host mysql client optional)
 ```
 
 Both targets call the script below with `AIGATE_E2E_DB_TYPE` set accordingly; the script can also be
