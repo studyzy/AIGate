@@ -472,6 +472,47 @@ func TestCredentials_NameUnique(t *testing.T) {
 	assertStatus(t, status, http.StatusBadRequest, raw)
 }
 
+// TestCredentials_RenameChecksLegacyUntrimmedName 覆盖历史数据里带空白名称的凭据改名时
+// 仍做唯一性校验（不能因 trim 后等于当前名而跳过），且自身改回 trim 形式允许落库。
+func TestCredentials_RenameChecksLegacyUntrimmedName(t *testing.T) {
+	srv, store, _, adminToken := credServer(t)
+	existing := createCredential(t, srv, adminToken, "target", []map[string]any{headerSecret("api_key", "sk-a")}, nil)
+	legacy := createCredential(t, srv, adminToken, "legacy", []map[string]any{headerSecret("api_key", "sk-b")}, nil)
+	if _, err := store.UpdateCredential(context.Background(), legacy.ID, map[string]any{"name": " target "}); err != nil {
+		t.Fatalf("seed legacy untrimmed name: %v", err)
+	}
+
+	status, raw := doRequest(t, srv, http.MethodPut, "/admin/credentials/"+itoa(legacy.ID), adminToken, map[string]any{"name": "target"})
+	assertStatus(t, status, http.StatusBadRequest, raw)
+	if msg := decodeError(t, raw).Error.Message; msg != "credential name already exists" {
+		t.Fatalf("duplicate message = %q", msg)
+	}
+	stored, err := store.GetCredentialByID(context.Background(), legacy.ID)
+	if err != nil {
+		t.Fatalf("GetCredentialByID: %v", err)
+	}
+	if stored.Name != " target " {
+		t.Fatalf("legacy name changed after rejected update: %q", stored.Name)
+	}
+
+	solo := createCredential(t, srv, adminToken, "solo", []map[string]any{headerSecret("api_key", "sk-c")}, nil)
+	if _, err := store.UpdateCredential(context.Background(), solo.ID, map[string]any{"name": " solo "}); err != nil {
+		t.Fatalf("seed solo untrimmed name: %v", err)
+	}
+	status, raw = doRequest(t, srv, http.MethodPut, "/admin/credentials/"+itoa(solo.ID), adminToken, map[string]any{"name": "solo"})
+	assertStatus(t, status, http.StatusOK, raw)
+	storedSolo, err := store.GetCredentialByID(context.Background(), solo.ID)
+	if err != nil {
+		t.Fatalf("GetCredentialByID: %v", err)
+	}
+	if storedSolo.Name != "solo" {
+		t.Fatalf("trimmed name not persisted: %q", storedSolo.Name)
+	}
+	if existing.Name != "target" {
+		t.Fatalf("existing credential changed: %+v", existing)
+	}
+}
+
 // TestCredentials_EncryptedAtRest_UpdatePaths 覆盖改名/掩码回写/换密钥后原始列仍为密文。
 func TestCredentials_EncryptedAtRest_UpdatePaths(t *testing.T) {
 	srv, store, dsn, adminToken := credServer(t)

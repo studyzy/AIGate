@@ -30,6 +30,12 @@ var ErrProviderModelVariantExists = errors.New("a variant with this credential a
 // ErrProviderModelGroupImmutableField 表示尝试修改模型组不可变的身份字段（provider 或 model_id）。
 var ErrProviderModelGroupImmutableField = errors.New("provider model group cannot change provider or model_id")
 
+// ErrProviderModelGroupExists 表示 (provider, model_id) 对应的模型组已存在。
+var ErrProviderModelGroupExists = errors.New("a provider model group with this provider and model_id already exists")
+
+// ErrProviderModelPriceConflict 表示组内某行在该生效时刻已存在价目。
+var ErrProviderModelPriceConflict = errors.New("a price for this model already exists at this effective_at")
+
 // ProviderModelGroupTargetRefsError 表示模型组内存在被 service_model_targets 引用的变体行。
 type ProviderModelGroupTargetRefsError struct{ Count int64 }
 
@@ -65,44 +71,62 @@ func (s *Store) ListProviderModelGroup(ctx context.Context, id uint) ([]Provider
 	return rows, err
 }
 
-// ProviderModelGroupExists 报告 (provider, model_id) 对应的模型组是否已存在。
-func (s *Store) ProviderModelGroupExists(ctx context.Context, provider, modelID string) (bool, error) {
-	var count int64
-	if err := s.db.WithContext(ctx).Model(&ProviderModel{}).
-		Where("provider = ? AND model_id = ?", provider, modelID).
-		Count(&count).Error; err != nil {
-		return false, fmt.Errorf("check provider model group exists: %w", err)
-	}
-	return count > 0, nil
-}
-
 // CreateProviderModelGroup 同一事务内创建组内全部行；zeroPatch 用于回写 GORM default 标签跳过的零值字段。
+// 组级写锁 + 事务内存在性检查避免并发请求为同一 (provider, model_id) 建出两个组。
 func (s *Store) CreateProviderModelGroup(ctx context.Context, rows []ProviderModel, zeroPatch map[string]any) error {
 	if len(rows) == 0 {
 		return nil
 	}
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		for i := range rows {
-			if err := tx.Create(&rows[i]).Error; err != nil {
-				return fmt.Errorf("create provider model: %w", err)
+	provider, modelID := rows[0].Provider, rows[0].ModelID
+	var err error
+	// SQLite WAL 下先写后读的并发事务可能返回 SQLITE_BUSY，重试整个事务；
+	// 重新开始后能看到获胜事务已提交的组，从而命中 ErrProviderModelGroupExists。
+	for attempt := 0; attempt < 10; attempt++ {
+		err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			// 无副作用 UPDATE 获取组级写锁（MySQL 锁匹配范围 / SQLite 库写锁），
+			// 串行化同一 (provider, model_id) 的组创建。
+			if err := tx.Exec("UPDATE provider_models SET id = id WHERE provider = ? AND model_id = ?", provider, modelID).Error; err != nil {
+				return fmt.Errorf("lock provider model group: %w", err)
 			}
-		}
-		if len(zeroPatch) > 0 {
-			ids := make([]uint, 0, len(rows))
+			var count int64
+			if err := tx.Model(&ProviderModel{}).
+				Where("provider = ? AND model_id = ?", provider, modelID).
+				Count(&count).Error; err != nil {
+				return fmt.Errorf("check provider model group exists: %w", err)
+			}
+			if count > 0 {
+				return ErrProviderModelGroupExists
+			}
 			for i := range rows {
-				ids = append(ids, rows[i].ID)
-			}
-			if err := tx.Model(&ProviderModel{}).Where("id IN ?", ids).Updates(zeroPatch).Error; err != nil {
-				return fmt.Errorf("patch provider model group: %w", err)
-			}
-			for i := range rows {
-				if err := tx.First(&rows[i], rows[i].ID).Error; err != nil {
-					return fmt.Errorf("reload provider model: %w", err)
+				if err := tx.Create(&rows[i]).Error; err != nil {
+					return fmt.Errorf("create provider model: %w", err)
 				}
 			}
+			if len(zeroPatch) > 0 {
+				ids := make([]uint, 0, len(rows))
+				for i := range rows {
+					ids = append(ids, rows[i].ID)
+				}
+				if err := tx.Model(&ProviderModel{}).Where("id IN ?", ids).Updates(zeroPatch).Error; err != nil {
+					return fmt.Errorf("patch provider model group: %w", err)
+				}
+				for i := range rows {
+					if err := tx.First(&rows[i], rows[i].ID).Error; err != nil {
+						return fmt.Errorf("reload provider model: %w", err)
+					}
+				}
+			}
+			return nil
+		})
+		if err == nil || !isSQLiteBusyError(err) || ctx.Err() != nil {
+			break
 		}
-		return nil
-	})
+		for i := range rows {
+			rows[i].ID = 0
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return err
 }
 
 // UpdateProviderModelGroup 同一事务内把 fields 应用到组内全部行，返回更新后的组内行。
@@ -174,6 +198,21 @@ func (s *Store) CreateProviderModelPriceGroup(ctx context.Context, id uint, pric
 		if err != nil {
 			return err
 		}
+		ids := make([]uint, 0, len(rows))
+		for _, row := range rows {
+			ids = append(ids, row.ID)
+		}
+		// SQLite 以带偏移的字符串存储时间，唯一索引无法可靠拦截同一时刻的不同偏移写法，
+		// 因此在 Go 里按 time.Time.Equal 预检；唯一索引仍保留作为并发兜底。
+		var existing []AIModelPrice
+		if err := tx.Where("provider_model_id IN ?", ids).Find(&existing).Error; err != nil {
+			return fmt.Errorf("load group prices: %w", err)
+		}
+		for _, p := range existing {
+			if p.EffectiveAt.Equal(price.EffectiveAt) {
+				return ErrProviderModelPriceConflict
+			}
+		}
 		for _, row := range rows {
 			p := price
 			p.ID = 0
@@ -221,9 +260,22 @@ func (s *Store) DeleteProviderModelPriceGroup(ctx context.Context, id, priceID u
 		if !inGroup {
 			return gorm.ErrRecordNotFound
 		}
-		if err := tx.Where("provider_model_id IN ? AND effective_at = ?", ids, price.EffectiveAt).
-			Delete(&AIModelPrice{}).Error; err != nil {
-			return fmt.Errorf("delete group prices: %w", err)
+		// SQLite 下历史行的 effective_at 可能带不同时区偏移字符串，不能用 SQL 等值比较，
+		// 改为加载后在 Go 里按 time.Time.Equal 选出同一生效时刻的行再按 ID 删除。
+		var prices []AIModelPrice
+		if err := tx.Where("provider_model_id IN ?", ids).Find(&prices).Error; err != nil {
+			return fmt.Errorf("list group prices: %w", err)
+		}
+		deleteIDs := make([]uint, 0, len(ids))
+		for _, p := range prices {
+			if p.EffectiveAt.Equal(price.EffectiveAt) {
+				deleteIDs = append(deleteIDs, p.ID)
+			}
+		}
+		if len(deleteIDs) > 0 {
+			if err := tx.Where("id IN ?", deleteIDs).Delete(&AIModelPrice{}).Error; err != nil {
+				return fmt.Errorf("delete group prices: %w", err)
+			}
 		}
 		groupIDs = ids
 		return nil

@@ -332,3 +332,102 @@ func TestProviderModelGroup_AddVariantSkipsFuturePrice(t *testing.T) {
 		t.Fatalf("variant copied prices = %+v, want latest effective snapshot (10)", prices2)
 	}
 }
+
+// TestProviderModelGroup_CreateConcurrentDuplicate 覆盖并发创建同一 (provider, model_id) 组：
+// 仅一个成功，另一个返回 ErrProviderModelGroupExists，库里只落一组两行。
+func TestProviderModelGroup_CreateConcurrentDuplicate(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+	makeRows := func(credA, credB uint) []model.ProviderModel {
+		return []model.ProviderModel{
+			{Provider: "p", ModelID: "m", ModelName: "M", URL: "https://up/v1", CredentialID: credA, ModelType: "openai-completions", QuotaDay: -1, Enabled: true, UseUpstreamCost: true},
+			{Provider: "p", ModelID: "m", ModelName: "M", URL: "https://up/v1", CredentialID: credB, ModelType: "openai-completions", QuotaDay: -1, Enabled: true, UseUpstreamCost: true},
+		}
+	}
+	groups := [][]model.ProviderModel{makeRows(1, 2), makeRows(3, 4)}
+	errs := make([]error, len(groups))
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range groups {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			errs[i] = store.CreateProviderModelGroup(ctx, groups[i], nil)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	success, duplicate, winner := 0, 0, -1
+	for i, err := range errs {
+		switch {
+		case err == nil:
+			success++
+			winner = i
+		case errors.Is(err, model.ErrProviderModelGroupExists):
+			duplicate++
+		default:
+			t.Fatalf("unexpected concurrent create error: %v", err)
+		}
+	}
+	if success != 1 || duplicate != 1 {
+		t.Fatalf("concurrent create group: success=%d duplicate=%d errs=%v, want 1/1", success, duplicate, errs)
+	}
+	group, err := store.ListProviderModelGroup(ctx, groups[winner][0].ID)
+	if err != nil || len(group) != 2 {
+		t.Fatalf("ListProviderModelGroup = %v len=%d, want one group of 2 rows", err, len(group))
+	}
+}
+
+// TestProviderModelGroup_PriceConflictSameInstant 覆盖同一生效时刻的不同时区写法按
+// time.Time.Equal 判定冲突，不依赖 SQLite 唯一索引的字符串比较。
+func TestProviderModelGroup_PriceConflictSameInstant(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+	rep := mustCreatePM(t, store, "p", "price-conflict", 1, -1, true)
+	if _, err := store.CreateProviderModelPriceGroup(ctx, rep.ID, model.AIModelPrice{
+		Currency: "USD", EffectiveAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), PeakHours: "{}", OffpeakOutputMicros: 10,
+	}); err != nil {
+		t.Fatalf("seed price: %v", err)
+	}
+	zoned := time.Date(2026, 12, 1, 8, 0, 0, 0, time.FixedZone("CST", 8*3600))
+	if _, err := store.CreateProviderModelPriceGroup(ctx, rep.ID, model.AIModelPrice{
+		Currency: "USD", EffectiveAt: zoned, PeakHours: "{}", OffpeakOutputMicros: 20,
+	}); !errors.Is(err, model.ErrProviderModelPriceConflict) {
+		t.Fatalf("duplicate instant price err = %v, want ErrProviderModelPriceConflict", err)
+	}
+	prices, err := store.ListProviderModelPrices(ctx, rep.ID)
+	if err != nil || len(prices) != 1 {
+		t.Fatalf("prices = %v err=%v, want 1", prices, err)
+	}
+}
+
+// TestProviderModelGroup_DeletePricesAcrossOffsets 覆盖组内历史价目以不同时区偏移存储时，
+// 删除仍按 time.Time.Equal 命中同一生效时刻的全部行。
+func TestProviderModelGroup_DeletePricesAcrossOffsets(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+	rep := mustCreatePM(t, store, "p", "offsets", 1, -1, true)
+	variant, err := store.AddProviderModelVariant(ctx, rep.ID, 2, "", true)
+	if err != nil {
+		t.Fatalf("AddProviderModelVariant: %v", err)
+	}
+	atUTC := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+	p0 := model.AIModelPrice{ProviderModelID: rep.ID, Currency: "CNY", EffectiveAt: atUTC, PeakHours: "{}", OffpeakOutputMicros: 10}
+	p1 := model.AIModelPrice{ProviderModelID: variant.ID, Currency: "CNY", EffectiveAt: atUTC.In(time.FixedZone("CST", 8*3600)), PeakHours: "{}", OffpeakOutputMicros: 10}
+	if err := store.CreateProviderModelPrice(ctx, &p0); err != nil {
+		t.Fatalf("create price 0: %v", err)
+	}
+	if err := store.CreateProviderModelPrice(ctx, &p1); err != nil {
+		t.Fatalf("create price 1: %v", err)
+	}
+	if _, err := store.DeleteProviderModelPriceGroup(ctx, rep.ID, p0.ID); err != nil {
+		t.Fatalf("DeleteProviderModelPriceGroup: %v", err)
+	}
+	for _, rowID := range []uint{rep.ID, variant.ID} {
+		prices, err := store.ListProviderModelPrices(ctx, rowID)
+		if err != nil || len(prices) != 0 {
+			t.Fatalf("row %d prices after delete = %v err=%v, want 0", rowID, prices, err)
+		}
+	}
+}

@@ -1198,7 +1198,7 @@ Response `201 Created`:
 
 ### 3.2 Credentials
 
-Upstream credentials group one or more secrets and are referenced by a model's `credential_id`. At forward time the gateway resolves the credential live (no snapshot) and uses its first `location=header` secret; if the credential is missing, disabled, or has no header secret it falls back to the model's own `api_key`.
+Upstream credentials group one or more secrets and are referenced by a model's `credential_id`. The upstream key comes only from the credential's first `location=header` secret, resolved live at forward time (no snapshot); model rows store no `api_key`. A missing, disabled, undecryptable or header-less credential makes that candidate unavailable: the gateway routes around it within the candidate list, and only when every candidate is unusable does the request fail with `500 internal server error`.
 
 Credential objects returned by the API:
 
@@ -1208,7 +1208,7 @@ Credential objects returned by the API:
 | `name` | string | Unique after trimming and case-insensitive comparison. |
 | `description` | string | |
 | `secrets` | array | Secret items; `value` is always a mask. |
-| `enabled` | bool | Disabled credentials fall back to the model's `api_key`. |
+| `enabled` | bool | A disabled credential makes the referencing candidate unavailable at forward time; the gateway routes around it within candidates. |
 | `model_refs` | integer | Read-only. Number of `provider_models` rows that reference this credential. |
 | `mcp_refs` | integer | Read-only. Number of `mcp_servers` rows that reference this credential. |
 | `created_at` / `updated_at` | string | RFC 3339 timestamps. |

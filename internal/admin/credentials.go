@@ -171,7 +171,7 @@ func handleUpdateCredential(store *model.Store) http.HandlerFunc {
 				httpx.WriteError(w, http.StatusBadRequest, "name must not be empty")
 				return
 			}
-			if name != strings.TrimSpace(current.Name) {
+			if name != current.Name {
 				exists, err := store.CredentialNameExists(r.Context(), name, id)
 				if err != nil {
 					writeInternalError(w, err)

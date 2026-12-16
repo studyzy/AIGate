@@ -143,15 +143,6 @@ func handleCreateModelGroup(store *model.Store, src *billing.StoreSource) http.H
 			httpx.WriteError(w, http.StatusBadRequest, msg)
 			return
 		}
-		exists, err := store.ProviderModelGroupExists(r.Context(), base.Provider, base.ModelID)
-		if err != nil {
-			writeInternalError(w, err)
-			return
-		}
-		if exists {
-			httpx.WriteError(w, http.StatusConflict, "a provider model group with this provider and model_id already exists")
-			return
-		}
 		rows := make([]model.ProviderModel, 0, len(credIDs))
 		for _, cid := range credIDs {
 			row := *base
@@ -160,6 +151,10 @@ func handleCreateModelGroup(store *model.Store, src *billing.StoreSource) http.H
 			rows = append(rows, row)
 		}
 		if err := store.CreateProviderModelGroup(r.Context(), rows, zeroPatch); err != nil {
+			if errors.Is(err, model.ErrProviderModelGroupExists) {
+				httpx.WriteError(w, http.StatusConflict, "a provider model group with this provider and model_id already exists")
+				return
+			}
 			writeInternalError(w, err)
 			return
 		}
@@ -322,7 +317,7 @@ func handleCreateModelGroupPrice(store *model.Store, src *billing.StoreSource) h
 		}
 		rows, err := store.CreateProviderModelPriceGroup(r.Context(), id, *price)
 		if err != nil {
-			if isDuplicateWriteError(err) {
+			if errors.Is(err, model.ErrProviderModelPriceConflict) || isDuplicateWriteError(err) {
 				httpx.WriteError(w, http.StatusConflict,
 					fmt.Sprintf("a price for model %d already exists at %s", id, price.EffectiveAt.UTC().Format(time.RFC3339)))
 				return

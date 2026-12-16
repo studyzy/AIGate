@@ -1161,9 +1161,10 @@ OpenAI / Anthropic / Gemini 的老形状，把各路别名归一到这一套字�
 
 ### 3.2 凭据
 
-上游凭据把一条或多条密钥组织在一起，由模型的 `credential_id` 引用。转发时网关实时解析
-凭据（不使用快照），取首条 `location=header` 的密钥；凭据不存在、已禁用或无 header
-密钥时回退到模型自身的 `api_key`。
+上游凭据把一条或多条密钥组织在一起，由模型的 `credential_id` 引用。上游密钥只取凭据的首条
+`location=header` 密钥，并在转发时实时解析（不使用快照）；模型行不保存 `api_key`。凭据缺失、
+已禁用、解密失败或无 header 密钥时该候选不可用：网关会在候选之间绕过它尝试下一个，只有全部
+候选都不可用时才返回 `500 internal server error`。
 
 凭据对象的字段：
 
@@ -1173,7 +1174,7 @@ OpenAI / Anthropic / Gemini 的老形状，把各路别名归一到这一套字�
 | `name` | string | 去空白并忽略大小写后唯一。 |
 | `description` | string | |
 | `secrets` | array | 密钥项；`value` 恒为掩码。 |
-| `enabled` | bool | 禁用后回退模型自身 `api_key`。 |
+| `enabled` | bool | 禁用后引用该凭据的候选在转发时不可用，网关会在候选间尝试下一个。 |
 | `model_refs` | integer | 只读。引用该凭据的 `provider_models` 行数。 |
 | `mcp_refs` | integer | 只读。引用该凭据的 `mcp_servers` 行数。 |
 | `created_at` / `updated_at` | string | RFC 3339 时间戳。 |
