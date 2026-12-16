@@ -19,8 +19,12 @@ package ratelimit
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
 	"math"
 	"time"
+
+	"github.com/redis/go-redis/v9"
 )
 
 // KeyPrefix 是 Redis 计数键的固定前缀，避免与共享 Redis 中的其它业务冲突。
@@ -86,4 +90,24 @@ func RetryAfter(remaining time.Duration) time.Duration {
 		secs = 1
 	}
 	return time.Duration(secs) * time.Second
+}
+
+// New 按 URL 选择实现：空串 → 进程内 + slog.Warn；非空 → Redis 实现。
+// ParseURL 失败返回 error；Ping 失败仅 slog.Warn，不阻止启动（fail-open）。
+func New(redisURL string) (Limiter, error) {
+	if redisURL == "" {
+		slog.Warn("redis is not configured; rate limits are enforced per instance only")
+		return NewMemory(), nil
+	}
+	opts, err := redis.ParseURL(redisURL)
+	if err != nil {
+		return nil, fmt.Errorf("parse redis url: %w", err)
+	}
+	client := redis.NewClient(opts)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := client.Ping(ctx).Err(); err != nil {
+		slog.Warn("redis ping failed; rate limits fail open until redis recovers", "error", err)
+	}
+	return &redisLimiter{client: client}, nil
 }
