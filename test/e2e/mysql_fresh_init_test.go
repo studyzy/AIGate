@@ -86,6 +86,7 @@ func TestE2E_MySQLFreshInit(t *testing.T) {
 			"mcp_servers": true, "api_key_mcp_servers": true, "mcp_tool_calls": true,
 			"guardrails": true, "guardrail_bindings": true, "guardrail_runs": true,
 			"service_models": true, "service_model_targets": true, "api_key_service_models": true,
+			"api_key_model_rate_limits": true,
 		}
 		rows, err := freshDBHandle.Query("SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE()")
 		if err != nil {

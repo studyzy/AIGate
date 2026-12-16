@@ -177,3 +177,6 @@ unit tests, which can inject the accounting instant.
 - The contract is defined by the interface frozen by the main owner; when you find a deviation
   between the implementation and the contract, flag it in `test/e2e/` first and sync with the main
   owner.
+- Rate-limit cross-instance sharing is covered by the `internal/ratelimit` miniredis tests (e.g.
+  `TestRedis_ConcurrentReserveNeverExceeds`) and the proxy's injectable limiter (`newEnvWithLimiter`),
+  so the e2e environment needs no Redis.
