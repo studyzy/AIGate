@@ -37,7 +37,10 @@ type modelResponse struct {
 	BillingMode       string            `json:"billing_mode"`
 	CustomHTTPHeaders map[string]string `json:"custom_http_headers"`
 	QuotaDay          int               `json:"quota_day"`
-	Enabled           bool              `json:"enabled"`
+	// RPMLimit / TPMLimit 上游模型每分钟请求数 / token 上限（0 = 不限）。
+	RPMLimit int  `json:"rpm_limit"`
+	TPMLimit int  `json:"tpm_limit"`
+	Enabled  bool `json:"enabled"`
 	// Currency 模型计价币种（ISO 4217）；空串表示未配置，不参与金额记账。
 	Currency string `json:"currency"`
 	// EnablePeakPricing 是否启用峰谷定价（时段配置在价目快照里）。
@@ -75,6 +78,8 @@ type modelCreateRequest struct {
 	BillingMode       string           `json:"billing_mode"`
 	CustomHTTPHeaders *json.RawMessage `json:"custom_http_headers"`
 	QuotaDay          *int             `json:"quota_day"`
+	RPMLimit          *int             `json:"rpm_limit"`
+	TPMLimit          *int             `json:"tpm_limit"`
 	Enabled           *bool            `json:"enabled"`
 	Currency          string           `json:"currency"`
 	EnablePeakPricing *bool            `json:"enable_peak_pricing"`
@@ -97,6 +102,8 @@ type modelUpdateRequest struct {
 	BillingMode       *string          `json:"billing_mode"`
 	CustomHTTPHeaders *json.RawMessage `json:"custom_http_headers"`
 	QuotaDay          *int             `json:"quota_day"`
+	RPMLimit          *int             `json:"rpm_limit"`
+	TPMLimit          *int             `json:"tpm_limit"`
 	Enabled           *bool            `json:"enabled"`
 	Currency          *string          `json:"currency"`
 	EnablePeakPricing *bool            `json:"enable_peak_pricing"`
@@ -162,6 +169,8 @@ func handleCreateModel(store *model.Store, src *billing.StoreSource) http.Handle
 			CustomHTTPHeaders: headers,
 			CompatOptions:     compat,
 			QuotaDay:          -1,
+			RPMLimit:          0,
+			TPMLimit:          0,
 			Enabled:           true,
 			Currency:          currency,
 			// 缺省与列默认值一致：采信上游自报成本，不启用峰谷定价。
@@ -173,6 +182,12 @@ func handleCreateModel(store *model.Store, src *billing.StoreSource) http.Handle
 		}
 		if req.QuotaDay != nil {
 			m.QuotaDay = *req.QuotaDay
+		}
+		if req.RPMLimit != nil {
+			m.RPMLimit = *req.RPMLimit
+		}
+		if req.TPMLimit != nil {
+			m.TPMLimit = *req.TPMLimit
 		}
 		if req.Enabled != nil {
 			m.Enabled = *req.Enabled
@@ -386,6 +401,8 @@ func toModelResponse(m *model.ProviderModel) modelResponse {
 		BillingMode:       billingModeOrDefault(m.BillingMode),
 		CustomHTTPHeaders: m.GetCustomHTTPHeaders(),
 		QuotaDay:          m.QuotaDay,
+		RPMLimit:          m.RPMLimit,
+		TPMLimit:          m.TPMLimit,
 		Enabled:           m.Enabled,
 		Currency:          m.Currency,
 		EnablePeakPricing: m.EnablePeakPricing,
@@ -429,6 +446,12 @@ func validateModelCreate(req *modelCreateRequest) string {
 	if req.MaxOutputTokens != nil && *req.MaxOutputTokens < 0 {
 		return "max_output_tokens must not be negative"
 	}
+	if req.RPMLimit != nil && *req.RPMLimit < 0 {
+		return "rpm_limit must not be negative"
+	}
+	if req.TPMLimit != nil && *req.TPMLimit < 0 {
+		return "tpm_limit must not be negative"
+	}
 	if req.EffortLevels != nil {
 		if msg := model.ValidateEffortLevels(*req.EffortLevels); msg != "" {
 			return msg
@@ -445,6 +468,12 @@ func validateModelUpdate(req *modelUpdateRequest) string {
 	}
 	if req.MaxOutputTokens != nil && *req.MaxOutputTokens < 0 {
 		return "max_output_tokens must not be negative"
+	}
+	if req.RPMLimit != nil && *req.RPMLimit < 0 {
+		return "rpm_limit must not be negative"
+	}
+	if req.TPMLimit != nil && *req.TPMLimit < 0 {
+		return "tpm_limit must not be negative"
 	}
 	if req.EffortLevels != nil {
 		if msg := model.ValidateEffortLevels(*req.EffortLevels); msg != "" {
@@ -492,6 +521,12 @@ func modelUpdateFields(req *modelUpdateRequest) (map[string]any, string) {
 	}
 	if req.QuotaDay != nil {
 		fields["quota_day"] = *req.QuotaDay
+	}
+	if req.RPMLimit != nil {
+		fields["rpm_limit"] = *req.RPMLimit
+	}
+	if req.TPMLimit != nil {
+		fields["tpm_limit"] = *req.TPMLimit
 	}
 	if req.Enabled != nil {
 		fields["enabled"] = *req.Enabled

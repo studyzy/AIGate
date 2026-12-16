@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -45,6 +46,10 @@ type keyCreateRequest struct {
 	UserID          uint             `json:"user_id"`
 	GroupID         uint             `json:"group_id"`
 	MaxTokens       int              `json:"max_tokens"`
+	RPMLimit        int              `json:"rpm_limit"`         // 0 = 不限
+	TPMLimit        int              `json:"tpm_limit"`         // 0 = 不限
+	ModelRPMLimit   map[string]int   `json:"model_rpm_limit"`   // 下游名 → 上限；可空/缺省
+	ModelTPMLimit   map[string]int   `json:"model_tpm_limit"`   // 下游名 → 上限；可空/缺省
 	TokenQuotaRules *string          `json:"token_quota_rules"` // 可选：密钥级周期配额（空串 = 不限制）
 	ExpiresAt       *string          `json:"expires_at"`        // 可选，RFC3339；缺省/null = 永不过期
 	Bindings        []bindingRequest `json:"bindings"`
@@ -52,10 +57,15 @@ type keyCreateRequest struct {
 
 // keyUpdateRequest 是局部更新请求：指针字段用于区分「未传」与「零值」；
 // bindings、mcp_servers 为指针，非 nil 时整体替换（含空数组 → 清空）；
+// model_rpm_limit / model_tpm_limit 非 nil 时按指标整体替换；
 // expires_at 为 RawMessage：缺省 = 不变，显式 null = 清除。
 type keyUpdateRequest struct {
 	Name            *string                  `json:"name"`
 	MaxTokens       *int                     `json:"max_tokens"`
+	RPMLimit        *int                     `json:"rpm_limit"`
+	TPMLimit        *int                     `json:"tpm_limit"`
+	ModelRPMLimit   *map[string]int          `json:"model_rpm_limit"`
+	ModelTPMLimit   *map[string]int          `json:"model_tpm_limit"`
 	TokenQuotaRules *string                  `json:"token_quota_rules"`
 	Enabled         *bool                    `json:"enabled"`
 	ExpiresAt       json.RawMessage          `json:"expires_at"`
@@ -70,6 +80,26 @@ func handleCreateKey(store *model.Store) http.HandlerFunc {
 			httpx.WriteError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		// 所有校验/解析先完成，再执行任何写操作：非法限流配置不得留下孤儿密钥。
+		if req.RPMLimit < 0 {
+			httpx.WriteError(w, http.StatusBadRequest, "rpm_limit must not be negative")
+			return
+		}
+		if req.TPMLimit < 0 {
+			httpx.WriteError(w, http.StatusBadRequest, "tpm_limit must not be negative")
+			return
+		}
+		rpm, msg := resolveModelRateLimitMaps(r.Context(), store, req.ModelRPMLimit, "model_rpm_limit")
+		if msg != "" {
+			httpx.WriteError(w, http.StatusBadRequest, msg)
+			return
+		}
+		tpm, msg := resolveModelRateLimitMaps(r.Context(), store, req.ModelTPMLimit, "model_tpm_limit")
+		if msg != "" {
+			httpx.WriteError(w, http.StatusBadRequest, msg)
+			return
+		}
+		rateLimitRows := mergeModelRateLimitRows(nil, rpm, tpm, true, true)
 		expiresAt, err := parseCreateExpiresAt(req.ExpiresAt)
 		if err != nil {
 			httpx.WriteError(w, http.StatusBadRequest, err.Error())
@@ -105,13 +135,15 @@ func handleCreateKey(store *model.Store) http.HandlerFunc {
 			ProxyTokenHash:   hash,
 			ProxyTokenPrefix: prefix,
 			MaxTokens:        req.MaxTokens,
+			RPMLimit:         req.RPMLimit,
+			TPMLimit:         req.TPMLimit,
 			TokenQuotaRules:  rules,
 			Enabled:          true,
 			ExpiresAt:        expiresAt,
 		}
-		// 绑定与密钥行在同一事务：绑定非法（未知/重复/零值）不得留下孤儿密钥。
-		if err := store.CreateAPIKeyWithServiceModels(
-			r.Context(), key, dto.ToServiceModelIDs(req.Bindings),
+		// 绑定、限流行与密钥行在同一事务：绑定非法（未知/重复/零值）不得留下孤儿密钥。
+		if err := store.CreateAPIKeyWithServiceModelsAndRateLimits(
+			r.Context(), key, dto.ToServiceModelIDs(req.Bindings), rateLimitRows,
 		); err != nil {
 			writeMutationError(w, err)
 			return
@@ -188,6 +220,20 @@ func handleUpdateKey(store *model.Store) http.HandlerFunc {
 		if req.MaxTokens != nil {
 			fields["max_tokens"] = *req.MaxTokens
 		}
+		if req.RPMLimit != nil {
+			if *req.RPMLimit < 0 {
+				httpx.WriteError(w, http.StatusBadRequest, "rpm_limit must not be negative")
+				return
+			}
+			fields["rpm_limit"] = *req.RPMLimit
+		}
+		if req.TPMLimit != nil {
+			if *req.TPMLimit < 0 {
+				httpx.WriteError(w, http.StatusBadRequest, "tpm_limit must not be negative")
+				return
+			}
+			fields["tpm_limit"] = *req.TPMLimit
+		}
 		if req.TokenQuotaRules != nil {
 			normalized, err := normalizeKeyRules(*req.TokenQuotaRules)
 			if err != nil {
@@ -231,7 +277,37 @@ func handleUpdateKey(store *model.Store) http.HandlerFunc {
 				return
 			}
 		}
-		// 绑定与 MCP 授权各自单事务，最后更新标量字段。
+		// 按模型限流：按指标整体替换，先在内存算出最终行集（校验失败不发生任何写）。
+		var rateLimitRows []model.APIKeyModelRateLimit
+		rateLimitsProvided := req.ModelRPMLimit != nil || req.ModelTPMLimit != nil
+		if rateLimitsProvided {
+			existing, err := store.ListAPIKeyModelRateLimits(r.Context(), id)
+			if err != nil {
+				writeInternalError(w, err)
+				return
+			}
+			var rpm, tpm map[uint]int
+			if req.ModelRPMLimit != nil {
+				var msg string
+				rpm, msg = resolveModelRateLimitMaps(r.Context(), store, *req.ModelRPMLimit, "model_rpm_limit")
+				if msg != "" {
+					httpx.WriteError(w, http.StatusBadRequest, msg)
+					return
+				}
+			}
+			if req.ModelTPMLimit != nil {
+				var msg string
+				tpm, msg = resolveModelRateLimitMaps(r.Context(), store, *req.ModelTPMLimit, "model_tpm_limit")
+				if msg != "" {
+					httpx.WriteError(w, http.StatusBadRequest, msg)
+					return
+				}
+			}
+			rateLimitRows = mergeModelRateLimitRows(
+				existing, rpm, tpm, req.ModelRPMLimit != nil, req.ModelTPMLimit != nil,
+			)
+		}
+		// 绑定、MCP 授权与限流行各自单事务，最后更新标量字段。
 		if req.Bindings != nil {
 			if err := store.ReplaceKeyServiceModels(
 				r.Context(), id, dto.ToServiceModelIDs(*req.Bindings),
@@ -242,6 +318,12 @@ func handleUpdateKey(store *model.Store) http.HandlerFunc {
 		}
 		if req.MCPServers != nil {
 			if err := store.ReplaceKeyMCPServers(r.Context(), id, grants); err != nil {
+				writeMutationError(w, err)
+				return
+			}
+		}
+		if rateLimitsProvided {
+			if err := store.ReplaceAPIKeyModelRateLimits(r.Context(), id, rateLimitRows); err != nil {
 				writeMutationError(w, err)
 				return
 			}
@@ -383,4 +465,71 @@ func normalizeKeyRules(raw string) (string, error) {
 		return "", nil
 	}
 	return normalizeRulesJSON("token_quota_rules", raw)
+}
+
+// resolveModelRateLimitMaps 把「下游名 → 上限」解析成「service_model_id → 上限」，
+// 返回英文错误文案（空串 = 通过）；下游名按归一化口径匹配，与数据面一致。
+func resolveModelRateLimitMaps(
+	ctx context.Context,
+	store *model.Store,
+	in map[string]int,
+	field string,
+) (map[uint]int, string) {
+	out := make(map[uint]int, len(in))
+	for name, limit := range in {
+		if strings.TrimSpace(name) == "" {
+			return nil, field + " key must not be empty"
+		}
+		if limit < 0 {
+			return nil, field + " must not be negative"
+		}
+		svc, err := store.GetServiceModelByNameKey(ctx, model.NormalizeServiceModelName(name))
+		if err != nil {
+			// 存储故障不回显细节：按未知下游名拒绝（不外泄内部错误）。
+			if !model.IsNotFound(err) {
+				slog.Error("resolve service model name", "name", name, "error", err)
+			}
+			return nil, fmt.Sprintf("unknown service model %q", name)
+		}
+		out[svc.ID] = limit
+	}
+	return out, ""
+}
+
+// mergeModelRateLimitRows 按指标整体替换：对既有行与两张解析后映射的 ID 并集，
+// 已提供的一侧整体替换（未列出的模型清 0），未提供的一侧保持既有值；
+// 两个指标都为 0 的模型不落行（等同删除）。
+func mergeModelRateLimitRows(
+	existing []model.APIKeyModelRateLimit,
+	rpm, tpm map[uint]int,
+	rpmProvided, tpmProvided bool,
+) []model.APIKeyModelRateLimit {
+	before := make(map[uint][2]int, len(existing))
+	ids := make(map[uint]struct{}, len(existing)+len(rpm)+len(tpm))
+	for _, row := range existing {
+		before[row.ServiceModelID] = [2]int{row.RPMLimit, row.TPMLimit}
+		ids[row.ServiceModelID] = struct{}{}
+	}
+	for id := range rpm {
+		ids[id] = struct{}{}
+	}
+	for id := range tpm {
+		ids[id] = struct{}{}
+	}
+	out := make([]model.APIKeyModelRateLimit, 0, len(ids))
+	for id := range ids {
+		values := before[id]
+		row := model.APIKeyModelRateLimit{ServiceModelID: id, RPMLimit: values[0], TPMLimit: values[1]}
+		if rpmProvided {
+			row.RPMLimit = rpm[id]
+		}
+		if tpmProvided {
+			row.TPMLimit = tpm[id]
+		}
+		if row.RPMLimit == 0 && row.TPMLimit == 0 {
+			continue
+		}
+		out = append(out, row)
+	}
+	return out
 }

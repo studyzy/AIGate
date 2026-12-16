@@ -220,20 +220,24 @@ type bindingResp struct {
 }
 
 type keyResp struct {
-	ID               uint          `json:"id"`
-	Name             string        `json:"name"`
-	UserID           uint          `json:"user_id"`
-	GroupID          uint          `json:"group_id"`
-	ProxyTokenPrefix string        `json:"proxy_token_prefix"`
-	MaxTokens        int           `json:"max_tokens"`
-	TokenQuotaRules  string        `json:"token_quota_rules"`
-	Enabled          bool          `json:"enabled"`
-	ExpiresAt        *string       `json:"expires_at"`
-	ExpiredAt        *string       `json:"expired_at"`
-	CreatedAt        string        `json:"created_at"`
-	UpdatedAt        string        `json:"updated_at"`
-	Bindings         []bindingResp `json:"bindings"`
-	Token            string        `json:"token"`
+	ID               uint           `json:"id"`
+	Name             string         `json:"name"`
+	UserID           uint           `json:"user_id"`
+	GroupID          uint           `json:"group_id"`
+	ProxyTokenPrefix string         `json:"proxy_token_prefix"`
+	MaxTokens        int            `json:"max_tokens"`
+	RPMLimit         int            `json:"rpm_limit"`
+	TPMLimit         int            `json:"tpm_limit"`
+	ModelRPMLimit    map[string]int `json:"model_rpm_limit"`
+	ModelTPMLimit    map[string]int `json:"model_tpm_limit"`
+	TokenQuotaRules  string         `json:"token_quota_rules"`
+	Enabled          bool           `json:"enabled"`
+	ExpiresAt        *string        `json:"expires_at"`
+	ExpiredAt        *string        `json:"expired_at"`
+	CreatedAt        string         `json:"created_at"`
+	UpdatedAt        string         `json:"updated_at"`
+	Bindings         []bindingResp  `json:"bindings"`
+	Token            string         `json:"token"`
 }
 
 type keyListResp struct {
