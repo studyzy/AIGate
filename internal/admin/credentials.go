@@ -31,6 +31,8 @@ type credentialResponse struct {
 	Description string             `json:"description"`
 	Secrets     []model.SecretItem `json:"secrets"`
 	Enabled     bool               `json:"enabled"`
+	ModelRefs   int64              `json:"model_refs"`
+	MCPRefs     int64              `json:"mcp_refs"`
 	CreatedAt   time.Time          `json:"created_at"`
 	UpdatedAt   time.Time          `json:"updated_at"`
 }
@@ -62,6 +64,13 @@ func handleCreateCredential(store *model.Store) http.HandlerFunc {
 			httpx.WriteError(w, http.StatusBadRequest, "name is required")
 			return
 		}
+		if exists, err := store.CredentialNameExists(r.Context(), req.Name, 0); err != nil {
+			writeInternalError(w, err)
+			return
+		} else if exists {
+			httpx.WriteError(w, http.StatusBadRequest, "credential name already exists")
+			return
+		}
 		secrets, err := normalizeSecrets(req.Secrets)
 		if err != nil {
 			httpx.WriteError(w, http.StatusBadRequest, err.Error())
@@ -89,13 +98,18 @@ func handleCreateCredential(store *model.Store) http.HandlerFunc {
 			}
 			c = updated
 		}
-		writeCredentialResponse(w, http.StatusCreated, c)
+		writeCredentialResponse(w, r, store, http.StatusCreated, c)
 	}
 }
 
 func handleListCredentials(store *model.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		list, err := store.ListCredentials(r.Context())
+		if err != nil {
+			writeInternalError(w, err)
+			return
+		}
+		modelRefs, mcpRefs, err := store.CredentialRefCounts(r.Context())
 		if err != nil {
 			writeInternalError(w, err)
 			return
@@ -107,6 +121,8 @@ func handleListCredentials(store *model.Store) http.HandlerFunc {
 				writeInternalError(w, err)
 				return
 			}
+			resp.ModelRefs = modelRefs[list[i].ID]
+			resp.MCPRefs = mcpRefs[list[i].ID]
 			out = append(out, resp)
 		}
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"credentials": out})
@@ -125,7 +141,7 @@ func handleGetCredential(store *model.Store) http.HandlerFunc {
 			writeLookupError(w, err, "credential")
 			return
 		}
-		writeCredentialResponse(w, http.StatusOK, c)
+		writeCredentialResponse(w, r, store, http.StatusOK, c)
 	}
 }
 
@@ -149,9 +165,21 @@ func handleUpdateCredential(store *model.Store) http.HandlerFunc {
 
 		fields := make(map[string]any)
 		if req.Name != nil {
-			if strings.TrimSpace(*req.Name) == "" {
+			name := strings.TrimSpace(*req.Name)
+			if name == "" {
 				httpx.WriteError(w, http.StatusBadRequest, "name must not be empty")
 				return
+			}
+			if name != strings.TrimSpace(current.Name) {
+				exists, err := store.CredentialNameExists(r.Context(), name, id)
+				if err != nil {
+					writeInternalError(w, err)
+					return
+				}
+				if exists {
+					httpx.WriteError(w, http.StatusBadRequest, "credential name already exists")
+					return
+				}
 			}
 			fields["name"] = *req.Name
 		}
@@ -187,7 +215,7 @@ func handleUpdateCredential(store *model.Store) http.HandlerFunc {
 			writeLookupError(w, err, "credential")
 			return
 		}
-		writeCredentialResponse(w, http.StatusOK, c)
+		writeCredentialResponse(w, r, store, http.StatusOK, c)
 	}
 }
 
@@ -231,13 +259,25 @@ func handleDeleteCredential(store *model.Store) http.HandlerFunc {
 	}
 }
 
-// writeCredentialResponse 掩码后写出凭据响应（掩码失败视为内部错误）。
-func writeCredentialResponse(w http.ResponseWriter, status int, c *model.Credential) {
+// writeCredentialResponse 掩码后写出凭据响应（掩码或引用统计失败视为内部错误）。
+func writeCredentialResponse(w http.ResponseWriter, r *http.Request, store *model.Store, status int, c *model.Credential) {
 	resp, err := toCredentialResponse(c)
 	if err != nil {
 		writeInternalError(w, err)
 		return
 	}
+	modelRefs, err := store.CountModelCredentialRefs(r.Context(), c.ID)
+	if err != nil {
+		writeInternalError(w, err)
+		return
+	}
+	mcpRefs, err := store.CountMCPCredentialRefs(r.Context(), c.ID)
+	if err != nil {
+		writeInternalError(w, err)
+		return
+	}
+	resp.ModelRefs = modelRefs
+	resp.MCPRefs = mcpRefs
 	httpx.WriteJSON(w, status, resp)
 }
 

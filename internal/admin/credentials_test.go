@@ -88,6 +88,8 @@ type credentialResp struct {
 	Description string             `json:"description"`
 	Secrets     []model.SecretItem `json:"secrets"`
 	Enabled     bool               `json:"enabled"`
+	ModelRefs   int64              `json:"model_refs"`
+	MCPRefs     int64              `json:"mcp_refs"`
 	CreatedAt   string             `json:"created_at"`
 	UpdatedAt   string             `json:"updated_at"`
 }
@@ -402,5 +404,103 @@ func TestCredentials_RoutesRequireAdmin(t *testing.T) {
 		if status != http.StatusForbidden {
 			t.Errorf("%s %s want 403, got %d, body: %s", req.method, req.path, status, raw)
 		}
+	}
+}
+
+// TestCredentials_RefCounts 覆盖凭据响应中的模型/MCP 引用统计（详情与列表一致）。
+func TestCredentials_RefCounts(t *testing.T) {
+	srv, store, _, adminToken := credServer(t)
+	cred := createCredential(t, srv, adminToken, "counted", []map[string]any{headerSecret("api_key", "sk-count")}, nil)
+	createModelWithCredential(t, srv, adminToken, "counted-model", cred.ID)
+	if err := store.CreateMCPServer(context.Background(), &model.MCPServer{
+		Name: "mcp_counted", Transport: "http", URL: "https://mcp.example/mcp",
+		AuthMode: "credential", CredentialID: cred.ID,
+	}); err != nil {
+		t.Fatalf("create mcp server: %v", err)
+	}
+
+	status, raw := doRequest(t, srv, http.MethodGet, "/admin/credentials/"+itoa(cred.ID), adminToken, nil)
+	assertStatus(t, status, http.StatusOK, raw)
+	got := mustDecode[credentialResp](t, raw)
+	if got.ModelRefs != 1 || got.MCPRefs != 1 {
+		t.Fatalf("detail refs = (%d, %d), want (1, 1)", got.ModelRefs, got.MCPRefs)
+	}
+
+	status, raw = doRequest(t, srv, http.MethodGet, "/admin/credentials", adminToken, nil)
+	assertStatus(t, status, http.StatusOK, raw)
+	list := mustDecode[credentialListResp](t, raw)
+	if len(list.Credentials) != 1 || list.Credentials[0].ModelRefs != 1 || list.Credentials[0].MCPRefs != 1 {
+		t.Fatalf("list refs = %+v", list.Credentials)
+	}
+}
+
+// TestCredentials_NameUnique 覆盖创建与改名重名拦截（trim + 忽略大小写）。
+func TestCredentials_NameUnique(t *testing.T) {
+	srv, _, _, adminToken := credServer(t)
+	createCredential(t, srv, adminToken, "OpenAI Main", []map[string]any{headerSecret("api_key", "sk-a")}, nil)
+
+	status, raw := doRequest(t, srv, http.MethodPost, "/admin/credentials", adminToken, map[string]any{
+		"name":    "  openai main  ",
+		"secrets": []map[string]any{headerSecret("api_key", "sk-b")},
+	})
+	assertStatus(t, status, http.StatusBadRequest, raw)
+
+	other := createCredential(t, srv, adminToken, "Other", []map[string]any{headerSecret("api_key", "sk-c")}, nil)
+	status, raw = doRequest(t, srv, http.MethodPut, "/admin/credentials/"+itoa(other.ID), adminToken, map[string]any{"name": "OPENAI MAIN"})
+	assertStatus(t, status, http.StatusBadRequest, raw)
+
+	status, raw = doRequest(t, srv, http.MethodPut, "/admin/credentials/"+itoa(other.ID), adminToken, map[string]any{"name": "other"})
+	assertStatus(t, status, http.StatusOK, raw)
+}
+
+// TestCredentials_EncryptedAtRest_UpdatePaths 覆盖改名/掩码回写/换密钥后原始列仍为密文。
+func TestCredentials_EncryptedAtRest_UpdatePaths(t *testing.T) {
+	srv, store, dsn, adminToken := credServer(t)
+	withTestMasterKey(t, testMasterKey)
+	const plain = "sk-update-encrypted"
+	created := createCredential(t, srv, adminToken, "enc-up", []map[string]any{headerSecret("Authorization", plain)}, nil)
+	db := openRawDB(t, dsn)
+	assertSealed := func(step string) {
+		t.Helper()
+		var row model.Credential
+		if err := db.First(&row, created.ID).Error; err != nil {
+			t.Fatalf("%s: read raw row: %v", step, err)
+		}
+		if !strings.HasPrefix(row.SecretsJSON, crypto.CiphertextPrefix) {
+			t.Fatalf("%s: persisted secrets_json not ciphertext: %q", step, row.SecretsJSON)
+		}
+		if strings.Contains(row.SecretsJSON, plain) {
+			t.Fatalf("%s: plaintext found in ciphertext: %q", step, row.SecretsJSON)
+		}
+	}
+	assertSealed("create")
+
+	status, raw := doRequest(t, srv, http.MethodPut, "/admin/credentials/"+itoa(created.ID), adminToken, map[string]any{"name": "enc-up-renamed"})
+	assertStatus(t, status, http.StatusOK, raw)
+	assertSealed("rename")
+
+	status, raw = doRequest(t, srv, http.MethodPut, "/admin/credentials/"+itoa(created.ID), adminToken, map[string]any{
+		"secrets": []map[string]any{headerSecret("Authorization", model.MaskSecret(plain))},
+	})
+	assertStatus(t, status, http.StatusOK, raw)
+	assertSealed("masked-writeback")
+	stored, err := store.GetCredentialByID(context.Background(), created.ID)
+	if err != nil {
+		t.Fatalf("GetCredentialByID: %v", err)
+	}
+	if v, err := stored.FirstHeaderSecretValue(); err != nil || v != plain {
+		t.Fatalf("masked write-back lost plaintext: (%q, %v)", v, err)
+	}
+
+	status, raw = doRequest(t, srv, http.MethodPut, "/admin/credentials/"+itoa(created.ID), adminToken, map[string]any{
+		"secrets": []map[string]any{headerSecret("Authorization", "sk-brand-new")},
+	})
+	assertStatus(t, status, http.StatusOK, raw)
+	var row model.Credential
+	if err := db.First(&row, created.ID).Error; err != nil {
+		t.Fatalf("read raw row: %v", err)
+	}
+	if !strings.HasPrefix(row.SecretsJSON, crypto.CiphertextPrefix) || strings.Contains(row.SecretsJSON, "sk-brand-new") {
+		t.Fatalf("new secret not encrypted: %q", row.SecretsJSON)
 	}
 }

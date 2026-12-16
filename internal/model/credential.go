@@ -252,3 +252,48 @@ func (s *Store) CountCredentialRefs(ctx context.Context, credID uint) (int64, er
 	}
 	return models + servers, nil
 }
+
+// CredentialNameExists 判断是否存在同名凭据（trim 后忽略大小写）；excludeID 非 0 时排除自身。
+// 不用数据库唯一索引：容忍存量重名数据，只在创建与改名写入口拦截。
+func (s *Store) CredentialNameExists(ctx context.Context, name string, excludeID uint) (bool, error) {
+	q := s.db.WithContext(ctx).Model(&Credential{}).
+		Where("LOWER(name) = LOWER(?)", strings.TrimSpace(name))
+	if excludeID > 0 {
+		q = q.Where("id <> ?", excludeID)
+	}
+	var n int64
+	if err := q.Count(&n).Error; err != nil {
+		return false, fmt.Errorf("check credential name: %w", err)
+	}
+	return n > 0, nil
+}
+
+// CredentialRefCounts 批量返回每个凭据被 provider_models 与 mcp_servers 引用的行数。
+func (s *Store) CredentialRefCounts(ctx context.Context) (modelRefs, mcpRefs map[uint]int64, err error) {
+	modelRefs = make(map[uint]int64)
+	mcpRefs = make(map[uint]int64)
+	var rows []struct {
+		CredentialID uint
+		Count        int64
+	}
+	if err := s.db.WithContext(ctx).Model(&ProviderModel{}).
+		Select("credential_id, COUNT(*) AS count").
+		Where("credential_id > 0").
+		Group("credential_id").Scan(&rows).Error; err != nil {
+		return nil, nil, fmt.Errorf("count model credential refs: %w", err)
+	}
+	for _, r := range rows {
+		modelRefs[r.CredentialID] = r.Count
+	}
+	rows = nil
+	if err := s.db.WithContext(ctx).Model(&MCPServer{}).
+		Select("credential_id, COUNT(*) AS count").
+		Where("credential_id > 0").
+		Group("credential_id").Scan(&rows).Error; err != nil {
+		return nil, nil, fmt.Errorf("count mcp credential refs: %w", err)
+	}
+	for _, r := range rows {
+		mcpRefs[r.CredentialID] = r.Count
+	}
+	return modelRefs, mcpRefs, nil
+}
