@@ -207,7 +207,7 @@ func buildChoices(priced []pricedCandidate) []provider.DecisionOption {
 	var known []int64
 	for _, p := range priced {
 		if p.ok {
-			known = append(known, p.micros)
+			known = append(known, p.nanos)
 		}
 	}
 	cheapest, priciest := int64(-1), int64(-1)
@@ -272,9 +272,9 @@ func describeCandidate(p pricedCandidate, cheapest, priciest int64) string {
 		b.WriteString("price unknown")
 	case cheapest >= 0 && cheapest == priciest:
 		b.WriteString("only priced candidate")
-	case p.micros == cheapest:
+	case p.nanos == cheapest:
 		b.WriteString("cheapest available")
-	case p.micros == priciest:
+	case p.nanos == priciest:
 		b.WriteString("most expensive")
 	default:
 		b.WriteString("medium price")
@@ -285,7 +285,7 @@ func describeCandidate(p pricedCandidate, cheapest, priciest int64) string {
 	return b.String()
 }
 
-// pickCheapest 返回已定价候选中比价标量最小者；无已定价候选时退回第一个（按候选集顺序）。
+// pickCheapest 返回已定价候选中比价标量（CostNanos）最小者；无已定价候选时退回第一个（按候选集顺序）。
 //
 // 这是短路的落点：本地已判定任务简单，选最便宜的即可，不需要问决策模型。
 func pickCheapest(priced []pricedCandidate) model.Candidate {
@@ -295,7 +295,7 @@ func pickCheapest(priced []pricedCandidate) model.Candidate {
 		if !p.ok {
 			continue
 		}
-		if best == nil || p.micros < best.micros {
+		if best == nil || p.nanos < best.nanos {
 			best = p
 		}
 	}

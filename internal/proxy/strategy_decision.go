@@ -195,9 +195,9 @@ func (decisionStrategy) ValidateConfig(ctx context.Context, raw string) (json.Ra
 // pricedCandidate 是带比价标量的候选，仅用于排序。
 type pricedCandidate struct {
 	candidate model.Candidate
-	// micros 是比价标量；ok=false 表示无价目或无法折算，排在已定价候选之后。
-	micros int64
-	ok     bool
+	// nanos 是比价标量（CostNanos，以模型币种计）；ok=false 表示无生效价目，排在已定价候选之后。
+	nanos int64
+	ok    bool
 }
 
 // Select 实现 Strategy：短路 → 决策模型 → 结论。
@@ -292,7 +292,7 @@ func askDecisionModel(
 	return choice, nil
 }
 
-// priceCandidates 给每个候选算比价标量，并按「已定价在前、价格升序」排序。
+// priceCandidates 给每个候选算比价标量（ComparablePrice 返回的 CostNanos，模型币种纳元），并按「已定价在前、价格升序」排序。
 //
 // 取价失败不阻断路由：该候选标为未知价格，排在已定价候选之后。
 func priceCandidates(ctx context.Context, candidates []model.Candidate, now time.Time, deps StrategyDeps) ([]pricedCandidate, error) {
@@ -304,7 +304,7 @@ func priceCandidates(ctx context.Context, candidates []model.Candidate, now time
 			if err != nil {
 				slog.Warn("load router candidate price failed", "error", err, "provider_model_id", c.ProviderModelID)
 			} else if nanos, ok := billing.ComparablePrice(prices, now); ok {
-				pc.micros, pc.ok = nanos, true
+				pc.nanos, pc.ok = nanos, true
 			}
 		}
 		out = append(out, pc)
@@ -316,7 +316,7 @@ func priceCandidates(ctx context.Context, candidates []model.Candidate, now time
 		if !out[i].ok {
 			return false
 		}
-		return out[i].micros < out[j].micros
+		return out[i].nanos < out[j].nanos
 	})
 	return out, nil
 }

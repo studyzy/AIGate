@@ -85,10 +85,12 @@ func (w *UsageWriter) Start() {
 	})
 }
 
-// bill 在落库前就地补齐 entry 的两个金额列与计价币种。
+// bill 在落库前就地补齐 entry 的全部计价元数据：两个金额列（CostVendorNanos、
+// CostPlatformNanos）、Currency、PriceID、PricingPeriod、FXRateMicros 与 PricingSource。
 //
 // 记账完整性：计价失败也绝不丢行——引擎在仅缺汇率时仍返回模型币种金额，
 // 原样落库后只告警平台金额记 0；完全没有生效价目时才两列都记 0。
+// 金额溢出饱和到 MaxInt64 时仅告警，落库保留饱和值。
 // 未装配 biller 时直接返回，行为与引入计价前一致。
 func (w *UsageWriter) bill(ctx context.Context, entry *model.LLMUsageLog) {
 	if w.biller == nil {
