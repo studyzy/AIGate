@@ -146,13 +146,13 @@ export function DashboardPage() {
             <div className="h-64" data-testid="dashboard-chart">
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={chartData}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid, #e2e8f0)" />
                   <XAxis dataKey="date" fontSize={12} />
                   <YAxis fontSize={12} />
                   <Tooltip />
                   <Legend />
-                  <Line type="monotone" dataKey="requests" name={t("dashboard.requests")} stroke="#2563eb" dot={false} />
-                  <Line type="monotone" dataKey="tokens" name={t("dashboard.tokens")} stroke="#10b981" dot={false} />
+                  <Line type="monotone" dataKey="requests" name={t("dashboard.requests")} stroke="var(--chart-requests, #2563eb)" dot={false} />
+                  <Line type="monotone" dataKey="tokens" name={t("dashboard.tokens")} stroke="var(--chart-tokens, #10b981)" dot={false} />
                 </LineChart>
               </ResponsiveContainer>
             </div>
