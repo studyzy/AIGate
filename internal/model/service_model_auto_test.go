@@ -471,3 +471,68 @@ func TestRenameProviderModelSyncsAutoKey(t *testing.T) {
 		t.Fatalf("targets after rename = %+v", targets)
 	}
 }
+
+func TestBackfillAutoServiceModelsOnce(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+	for _, id := range []string{"m1", "m1", "m2"} {
+		m := newTestProviderModel(id)
+		m.Provider = "legacy"
+		if err := store.CreateProviderModel(ctx, m); err != nil {
+			t.Fatalf("create legacy model: %v", err)
+		}
+	}
+	created, err := store.BackfillAutoServiceModels(ctx)
+	if err != nil || created != 2 {
+		t.Fatalf("BackfillAutoServiceModels = (%d, %v), want (2, nil)", created, err)
+	}
+	svc, err := store.GetServiceModelByNameKey(ctx, "legacy-m1")
+	if err != nil {
+		t.Fatalf("backfilled service: %v", err)
+	}
+	if svc.AutoKey == nil {
+		t.Fatal("backfilled service must have auto_key")
+	}
+	targets, _ := store.ListServiceModelTargets(ctx, svc.ID)
+	if len(targets) != 2 {
+		t.Fatalf("m1 targets = %+v", targets)
+	}
+	st, _ := store.GetSettings(ctx)
+	if !st.AutoServiceModelBackfillV1 {
+		t.Fatal("backfill marker not set")
+	}
+	if err := store.DeleteServiceModel(ctx, svc.ID); err != nil {
+		t.Fatalf("delete backfilled service: %v", err)
+	}
+	created2, err := store.BackfillAutoServiceModels(ctx)
+	if err != nil || created2 != 0 {
+		t.Fatalf("second backfill = (%d, %v), want (0, nil)", created2, err)
+	}
+	if _, err := store.GetServiceModelByNameKey(ctx, "legacy-m1"); err == nil {
+		t.Fatal("backfill resurrected a deleted service model")
+	}
+}
+
+func TestBackfillSkipsManualNameConflict(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+	if err := store.CreateServiceModel(ctx, &model.ServiceModel{Name: "legacy/m1", Enabled: true, RoutingStrategy: "simple-shuffle"}); err != nil {
+		t.Fatalf("create manual service: %v", err)
+	}
+	m := newTestProviderModel("m1")
+	m.Provider = "legacy"
+	if err := store.CreateProviderModel(ctx, m); err != nil {
+		t.Fatalf("create legacy model: %v", err)
+	}
+	if _, err := store.BackfillAutoServiceModels(ctx); err != nil {
+		t.Fatalf("backfill: %v", err)
+	}
+	svc, err := store.GetServiceModelByNameKey(ctx, "legacy-m1")
+	if err != nil || svc.AutoKey != nil {
+		t.Fatalf("manual service changed = %+v err=%v", svc, err)
+	}
+	targets, _ := store.ListServiceModelTargets(ctx, svc.ID)
+	if len(targets) != 0 {
+		t.Fatalf("manual service got auto targets: %+v", targets)
+	}
+}

@@ -165,6 +165,54 @@ func (s *Store) EnsureAutoServiceModelForGroup(ctx context.Context, provider, mo
 	return out, err
 }
 
+// BackfillAutoServiceModels 一次性回填存量上游模型组；返回新建的 ServiceModel 数。
+// 由 settings.auto_service_model_backfill_v1 标记保证只运行一次。
+func (s *Store) BackfillAutoServiceModels(ctx context.Context) (int, error) {
+	st, err := s.GetSettings(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if st.AutoServiceModelBackfillV1 {
+		return 0, nil
+	}
+	var models []ProviderModel
+	if err := s.db.WithContext(ctx).Order("provider ASC, model_id ASC, id ASC").Find(&models).Error; err != nil {
+		return 0, fmt.Errorf("list provider models for backfill: %w", err)
+	}
+	type groupKey struct{ provider, modelID string }
+	groups := make(map[groupKey][]ProviderModel)
+	order := make([]groupKey, 0)
+	for _, m := range models {
+		k := groupKey{m.Provider, m.ModelID}
+		if _, ok := groups[k]; !ok {
+			order = append(order, k)
+		}
+		groups[k] = append(groups[k], m)
+	}
+	created := 0
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		for _, k := range order {
+			res, err := ensureAutoServiceModelsTx(tx, groups[k])
+			if err != nil {
+				return err
+			}
+			if res.Created {
+				created++
+			}
+			if res.Skipped {
+				slog.Warn("auto service model backfill skipped: name key already taken",
+					"provider", k.provider, "model_id", k.modelID)
+			}
+		}
+		return tx.Model(&Setting{}).Where("id = ?", 1).
+			Update("auto_service_model_backfill_v1", true).Error
+	})
+	if err != nil {
+		return 0, err
+	}
+	return created, nil
+}
+
 // ProviderModelTargetRefsError 表示上游模型仍被手工候选边引用，拒绝删除。
 type ProviderModelTargetRefsError struct{ Count int64 }
 

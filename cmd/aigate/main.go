@@ -132,6 +132,13 @@ func run() error {
 		return nil
 	}
 
+	// 存量上游模型组一次性回填自动路由实例；失败仅告警，下次启动重试。
+	if created, err := store.BackfillAutoServiceModels(context.Background()); err != nil {
+		slog.Warn("auto service model backfill failed; will retry next start", "error", err)
+	} else if created > 0 {
+		slog.Info("auto service model backfill created service models", "count", created)
+	}
+
 	if err := bootstrapAdmin(context.Background(), store, cfg.InitAdminToken); err != nil {
 		return err
 	}
