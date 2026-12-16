@@ -103,7 +103,7 @@ func buildPriceCorrectionSnapshot(h model.AIModelPrice, base BasePrice, rates []
 		ID:              h.ID,
 		ProviderModelID: h.ProviderModelID,
 		Currency:        h.Currency,
-		EffectiveAt:     h.EffectiveAt.UTC().Format(time.RFC3339),
+		EffectiveAt:     h.EffectiveAt.UTC().Format(time.RFC3339Nano),
 		PeakHours:       peakHours,
 		Base: priceCorrectionBaseJSON{
 			InputNanos:      base.Input,
@@ -140,10 +140,15 @@ func CorrectPrice(ctx context.Context, store *model.Store, priceID uint, in Pric
 	if in.Base.Input < 0 || in.Base.Output < 0 || in.Base.CacheRead < 0 || in.Base.CacheWrite < 0 {
 		return PriceCorrectionResult{}, model.NewValidationError("base prices must not be negative")
 	}
-	newSchedule, err := ParsePeakSchedule(in.PeakHours)
+	normalizedPeakHours, err := NormalizePeakHours(in.PeakHours)
 	if err != nil {
 		return PriceCorrectionResult{}, model.NewValidationError("invalid peak_hours: %v", err)
 	}
+	newSchedule, err := ParsePeakSchedule(normalizedPeakHours)
+	if err != nil {
+		return PriceCorrectionResult{}, model.NewValidationError("invalid peak_hours: %v", err)
+	}
+	in.PeakHours = normalizedPeakHours
 
 	var res PriceCorrectionResult
 	err = store.WithTx(ctx, func(tx *model.Store) error {
@@ -221,13 +226,10 @@ func CorrectPrice(ctx context.Context, store *model.Store, priceID uint, in Pric
 				tok := ToTokens(row.PromptCacheReadTokens, row.PromptCacheWriteTokens, row.PromptTokens, row.CompletionTokens)
 				period := row.PricingPeriod
 				if peakChanged && period != "" {
+					// 不可评估时保持 peak：与数据面一致 fail-closed 取高峰价。
 					period = model.PricingPeriodPeak
-					if peak, evaluable := IsPeak(row.CreatedAt, newSchedule, cal); evaluable {
-						if peak {
-							period = model.PricingPeriodPeak
-						} else {
-							period = model.PricingPeriodOffpeak
-						}
+					if peak, evaluable := IsPeak(row.CreatedAt, newSchedule, cal); evaluable && !peak {
+						period = model.PricingPeriodOffpeak
 					}
 				}
 				vendor := CostNanos(tok, in.Base, in.Rates, period)
@@ -235,7 +237,7 @@ func CorrectPrice(ctx context.Context, store *model.Store, priceID uint, in Pric
 				if row.FXRateMicros > 0 {
 					platform = ConvertNanos(vendor, row.FXRateMicros)
 				}
-				if err := tx.UpdateUsageLogCosts(ctx, row.ID, vendor, platform, period); err != nil {
+				if err := tx.UpdateUsageLogCosts(ctx, row.ID, priceID, vendor, platform, period); err != nil {
 					return err
 				}
 				if row.CountsTowardQuota() && row.TotalTokens > 0 {
@@ -263,30 +265,11 @@ func CorrectPrice(ctx context.Context, store *model.Store, priceID uint, in Pric
 		res.AffectedUsageCount = affected
 		res.SkippedUpstreamCount = skippedUpstream
 
-		keys := make([]dailyDeltaKey, 0, len(deltas))
-		for k := range deltas {
-			keys = append(keys, k)
+		orderedDeltas := make([]model.DailyUsageCostDelta, 0, len(deltas))
+		for _, d := range deltas {
+			orderedDeltas = append(orderedDeltas, d)
 		}
-		sort.Slice(keys, func(i, j int) bool {
-			a, b := keys[i], keys[j]
-			if !a.Date.Equal(b.Date) {
-				return a.Date.Before(b.Date)
-			}
-			if a.UserID != b.UserID {
-				return a.UserID < b.UserID
-			}
-			if a.APIKeyID != b.APIKeyID {
-				return a.APIKeyID < b.APIKeyID
-			}
-			if a.ProviderModelID != b.ProviderModelID {
-				return a.ProviderModelID < b.ProviderModelID
-			}
-			return a.ServiceModelID < b.ServiceModelID
-		})
-		orderedDeltas := make([]model.DailyUsageCostDelta, 0, len(keys))
-		for _, k := range keys {
-			orderedDeltas = append(orderedDeltas, deltas[k])
-		}
+		// 排序统一由 ApplyDailyUsageCostDeltas 按聚合键完成。
 		if err := tx.ApplyDailyUsageCostDeltas(ctx, orderedDeltas); err != nil {
 			return err
 		}

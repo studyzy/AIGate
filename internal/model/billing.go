@@ -511,10 +511,13 @@ func (s *Store) CountUnexpectedPricingSource(ctx context.Context, priceID uint) 
 	return n, nil
 }
 
-// UpdateUsageLogCosts 按 ID 更新一条用量明细的金额与时段；未命中行视为数据不一致返回错误。
-func (s *Store) UpdateUsageLogCosts(ctx context.Context, id uint, vendorNanos, platformNanos int64, pricingPeriod string) error {
+// UpdateUsageLogCosts 按 ID 与 price_id 守卫更新一条用量明细的金额与时段。
+//
+// MySQL 对「值未变化」的 UPDATE 返回 RowsAffected=0，不能直接当作未命中：
+// RowsAffected=0 时再按 (id, price_id) 查一次存在性，不存在返回错误，存在则视为成功。
+func (s *Store) UpdateUsageLogCosts(ctx context.Context, id, priceID uint, vendorNanos, platformNanos int64, pricingPeriod string) error {
 	res := s.db.WithContext(ctx).Model(&LLMUsageLog{}).
-		Where("id = ?", id).
+		Where("id = ? AND price_id = ?", id, priceID).
 		Updates(map[string]any{
 			"cost_vendor_nanos":   vendorNanos,
 			"cost_platform_nanos": platformNanos,
@@ -524,7 +527,15 @@ func (s *Store) UpdateUsageLogCosts(ctx context.Context, id uint, vendorNanos, p
 		return fmt.Errorf("update usage log costs: %w", res.Error)
 	}
 	if res.RowsAffected == 0 {
-		return fmt.Errorf("update usage log costs: usage log %d not found", id)
+		var count int64
+		if err := s.db.WithContext(ctx).Model(&LLMUsageLog{}).
+			Where("id = ? AND price_id = ?", id, priceID).
+			Count(&count).Error; err != nil {
+			return fmt.Errorf("update usage log costs: check usage log %d: %w", id, err)
+		}
+		if count == 0 {
+			return fmt.Errorf("update usage log costs: usage log %d for price %d not found", id, priceID)
+		}
 	}
 	return nil
 }

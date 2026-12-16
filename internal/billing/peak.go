@@ -16,6 +16,7 @@ package billing
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 )
@@ -54,6 +55,61 @@ func ParsePeakSchedule(raw string) (PeakSchedule, error) {
 		return PeakSchedule{}, fmt.Errorf("parse peak schedule: %w", err)
 	}
 	return s, nil
+}
+
+// NormalizePeakHours 校验并规范化 peak_hours，返回可落库/比较的规范 JSON 文本。
+//
+// 空串、JSON null 与 "{}" 表示无时段配置，统一返回 "{}"；其余必须通过
+// ParsePeakSchedule，且时区为可解析的 IANA 名称、windows 非空、每个窗口的 days
+// 至少含一个 0..6 的值、start/end 为合法 HH:MM（含 24:00）——任何一条不满足都
+// 返回错误，避免落库后在运行期不可评估而 fail-closed 取高峰价。
+func NormalizePeakHours(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "null" || trimmed == "{}" {
+		return "{}", nil
+	}
+	sched, err := ParsePeakSchedule(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("peak_hours must be a JSON object with timezone and windows")
+	}
+	if sched.Timezone == "" && len(sched.Windows) == 0 {
+		return "{}", nil
+	}
+	if sched.Timezone == "" {
+		return "", fmt.Errorf("peak_hours.timezone is required when windows are configured")
+	}
+	if _, err := loadLocation(sched.Timezone); err != nil {
+		return "", fmt.Errorf("peak_hours.timezone must be a valid IANA time zone name")
+	}
+	if len(sched.Windows) == 0 {
+		return "", fmt.Errorf("peak_hours.windows must not be empty when timezone is configured")
+	}
+	for i, win := range sched.Windows {
+		validDay := false
+		for _, d := range win.Days {
+			if d >= 0 && d <= 6 {
+				validDay = true
+				break
+			}
+		}
+		if !validDay {
+			return "", fmt.Errorf("peak_hours.windows[%d].days must include at least one day in 0..6", i)
+		}
+		if !validClock(win.Start) || !validClock(win.End) {
+			return "", fmt.Errorf("peak_hours.windows[%d] start and end must be HH:MM", i)
+		}
+	}
+	encoded, err := json.Marshal(sched)
+	if err != nil {
+		return "", fmt.Errorf("peak_hours cannot be encoded")
+	}
+	return string(encoded), nil
+}
+
+// validClock 校验 "HH:MM"：口径与 parseClockMinutes 一致，24:00 作为当日结束时刻合法。
+func validClock(s string) bool {
+	_, ok := parseClockMinutes(s)
+	return ok
 }
 
 // parseClockMinutes 把 "HH:MM" 解析为当天的分钟数。

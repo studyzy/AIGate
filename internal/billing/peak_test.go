@@ -112,6 +112,56 @@ func TestIsPeak_UnevaluableSchedules(t *testing.T) {
 	}
 }
 
+func TestNormalizePeakHours_CanonicalAndEmpty(t *testing.T) {
+	const canonical = `{"timezone":"Asia/Shanghai","windows":[{"days":[1,2],"start":"09:00","end":"24:00"}]}`
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"empty", "", "{}"},
+		{"whitespace", " \n\t ", "{}"},
+		{"null", "null", "{}"},
+		{"empty object", " { } ", "{}"},
+		{"zero schedule", `{"timezone":"","windows":[]}`, "{}"},
+		{"canonical", canonical, canonical},
+		{
+			"reformatted",
+			"{\n  \"windows\": [{\"end\": \"24:00\", \"start\": \"09:00\", \"days\": [1, 2]}],\n  \"timezone\": \"Asia/Shanghai\"\n}",
+			canonical,
+		},
+	}
+	for _, tc := range cases {
+		got, err := NormalizePeakHours(tc.in)
+		if err != nil {
+			t.Errorf("%s: unexpected error %v", tc.name, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("%s: NormalizePeakHours(%q) = %q, want %q", tc.name, tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestNormalizePeakHours_RejectsInvalidSchedules(t *testing.T) {
+	cases := map[string]string{
+		"malformed json":        `{`,
+		"windows without tz":    `{"windows":[{"days":[1],"start":"09:00","end":"12:00"}]}`,
+		"tz without windows":    `{"timezone":"UTC","windows":[]}`,
+		"invalid timezone":      `{"timezone":"Not/AZone","windows":[{"days":[1],"start":"09:00","end":"12:00"}]}`,
+		"no valid day":          `{"timezone":"UTC","windows":[{"days":[7,9],"start":"09:00","end":"12:00"}]}`,
+		"missing days":          `{"timezone":"UTC","windows":[{"start":"09:00","end":"12:00"}]}`,
+		"bad start clock":       `{"timezone":"UTC","windows":[{"days":[1],"start":"9:00","end":"12:00"}]}`,
+		"bad end clock 24:01":   `{"timezone":"UTC","windows":[{"days":[1],"start":"09:00","end":"24:01"}]}`,
+		"bad end clock hour 25": `{"timezone":"UTC","windows":[{"days":[1],"start":"09:00","end":"25:00"}]}`,
+	}
+	for name, raw := range cases {
+		if got, err := NormalizePeakHours(raw); err == nil {
+			t.Errorf("%s: NormalizePeakHours(%q) = %q, want error", name, raw, got)
+		}
+	}
+}
+
 func TestParseClockMinutes_Accepts24(t *testing.T) {
 	if _, ok := parseClockMinutes("24:00"); !ok {
 		t.Fatal("24:00 must be accepted as end-of-day")

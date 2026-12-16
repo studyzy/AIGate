@@ -731,3 +731,45 @@ func TestCountTowardQuota_ExcludedFromAllQuotaSums(t *testing.T) {
 		t.Fatalf("daily summary rows = %d, want 1 (uncounted rows skip the rollup)", got)
 	}
 }
+
+// UpdateUsageLogCosts 按 (id, price_id) 守卫：值未变化重复写入成功（MySQL RowsAffected=0 语义），
+// 错误 price_id 或未知 id 返回错误且不改行。
+func TestUpdateUsageLogCosts_PriceGuardAndUnchangedValues(t *testing.T) {
+	s := newTestStore(t)
+	ctx := testCtx()
+	const priceID = 42
+	entry := &model.LLMUsageLog{
+		ProviderModelID:   1,
+		PriceID:           priceID,
+		PricingSource:     model.PricingSourceComputed,
+		PricingPeriod:     model.PricingPeriodOffpeak,
+		CostVendorNanos:   100,
+		CostPlatformNanos: 200,
+		CreatedAt:         time.Now().UTC(),
+	}
+	if err := s.InsertUsageLog(ctx, entry); err != nil {
+		t.Fatalf("insert usage: %v", err)
+	}
+	if err := s.UpdateUsageLogCosts(ctx, entry.ID, priceID, 300, 400, model.PricingPeriodPeak); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	// 相同值再写一次：即使驱动返回 RowsAffected=0 也必须成功。
+	if err := s.UpdateUsageLogCosts(ctx, entry.ID, priceID, 300, 400, model.PricingPeriodPeak); err != nil {
+		t.Fatalf("update with unchanged values: %v", err)
+	}
+	// price_id 不匹配：不得命中改行。
+	if err := s.UpdateUsageLogCosts(ctx, entry.ID, priceID+1, 999, 999, model.PricingPeriodOffpeak); err == nil {
+		t.Fatal("update with mismatched price_id must fail")
+	}
+	if err := s.UpdateUsageLogCosts(ctx, entry.ID+999, priceID, 1, 1, ""); err == nil {
+		t.Fatal("update with unknown usage id must fail")
+	}
+	rows, err := s.ListUsageLogsByPriceSource(ctx, priceID, model.PricingSourceComputed, 0, 10)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("rows = %+v err=%v", rows, err)
+	}
+	if rows[0].CostVendorNanos != 300 || rows[0].CostPlatformNanos != 400 ||
+		rows[0].PricingPeriod != model.PricingPeriodPeak {
+		t.Fatalf("row after rejected updates = %+v", rows[0])
+	}
+}
