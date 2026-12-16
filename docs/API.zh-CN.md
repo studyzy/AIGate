@@ -1020,8 +1020,6 @@ curl -X PUT http://127.0.0.1:8080/admin/provider-models/1 \
 `string[]`，失败响应不变。解析器同时接受 DeepSeek 标准格式、能力字段格式以及
 OpenAI / Anthropic / Gemini 的老形状，把各路别名归一到这一套字段。
 
-只有 2xx 不算通过：响应体必须能解析出非空的助手消息，否则按 `upstream_client` 判失败，避免「网关回了 200 但没真正调用模型」被当成连通。
-
 出站请求复用数据面 SSRF 防护：私网/回环地址默认放行，启动加 `-allow-private-upstreams=false` 收紧后才会被拦截，归类为 `network_unreachable`。
 
 | 状态码 | 条件 |
@@ -1037,14 +1035,14 @@ OpenAI / Anthropic / Gemini 的老形状，把各路别名归一到这一套字�
 **字段归属：**
 
 - **模型级（组共享）字段** —— `model_name`、`model_type`、`billing_mode`、`custom_http_headers`、`compat_options`、`quota_day`、`currency`、`enable_peak_pricing`、`use_upstream_cost`、`context_window`、`max_output_tokens`、`supports_image`、`effort_levels` —— 每组只配置一次，并在同一事务内写入全部变体行。
-- **变体级字段** —— `credential_id`、`url`、`enabled` —— 属于各自行；通过新增变体或 `PUT /admin/provider-models/{id}` 维护，组更新接口不会修改它们。
+- **变体级字段** —— `credential_id`、`url`、`enabled` —— 属于各自行；通过新增变体或 `PUT /admin/provider-models/{id}` 维护，组更新接口不会修改它们；`enabled` 也可在创建模型组时设置（作用于全部新建变体）。
 - `provider` 与 `model_id` 是组身份，组更新接口不接收也不修改它们。
 
 模型组的所有写操作都在单个事务内完成：要么全部变体成功，要么全部不生效。删除组会在同一事务内删除全部变体及其价目快照；只要有变体仍被下游服务模型的关联边引用，就整体拒绝。组价目的新增/删除同样事务性作用到每个变体；新增变体时对组加锁，串行化同组并发写，避免重复凭据校验被绕过。
 
 ##### POST /admin/provider-model-groups
 
-按去重后的 `credential_ids` 每条创建一个变体。请求体字段与 `POST /admin/provider-models` 相同，只是用 `credential_ids` 取代 `credential_id`，其余字段应用到每个创建行。`provider`、`model_id`、`url`、`model_type` 与 `credential_ids` 必填。
+按去重后的 `credential_ids` 每条创建一个变体。请求体字段与 `POST /admin/provider-models` 相同，只是用 `credential_ids` 取代 `credential_id`，其余字段应用到每个创建行。`model_id`、`url`、`model_type` 与 `credential_ids` 必填；`provider` 可选，缺省为空串 `""`。
 
 `credential_ids` 必须是非空数组；重复 ID 去重并保留首次出现顺序；`0`（无凭据）不能与正数 ID 混用；每个正数 ID 必须引用存在的凭据（否则 `400 credential <id> not found`）。
 
@@ -1253,7 +1251,7 @@ curl -X POST http://127.0.0.1:8080/admin/credentials \
 }
 ```
 
-请先解除引用（把模型的 `credential_id` 置 `0` 或改指其它凭据）。
+请先解除引用（把模型的 `credential_id` 置 `0` 或改指其它凭据，并解除 MCP 服务器的引用）。
 
 | 状态码 | 条件 |
 |--------|------|

@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Tencent Cloud AIGate
-  version: 0.3.0
+  version: 0.3.1
   description: |
     Tencent Cloud AIGate 是自托管的 LLM API 网关，同一二进制内置 `/ui/` 管理控制台。四个平面：
 
@@ -4880,6 +4880,8 @@ components:
       properties:
         provider:
           type: string
+          default: ""
+          description: 可选，缺省为空串。
         model_id:
           type: string
         model_name:
@@ -4938,7 +4940,7 @@ components:
           items:
             type: string
             enum: [none, minimal, low, medium, high, xhigh, max]
-      required: [provider, model_id, url, model_type, credential_ids]
+      required: [model_id, url, model_type, credential_ids]
 
     ModelGroupUpdateRequest:
       type: object
@@ -4956,6 +4958,8 @@ components:
         custom_http_headers:
           type: object
           nullable: true
+          additionalProperties:
+            type: string
         compat_options:
           $ref: '#/components/schemas/ModelCompatOptions'
         quota_day:

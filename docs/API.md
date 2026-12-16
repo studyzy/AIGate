@@ -1050,7 +1050,8 @@ resolves the whole group through that row's `(provider, model_id)`.
   the group and written to every variant row in the same transaction.
 - **Variant-level fields** — `credential_id`, `url`, `enabled` — belong to each row. They are
   maintained through variant creation or `PUT /admin/provider-models/{id}` and are not changed by
-  the group update endpoint.
+  the group update endpoint. `enabled` may also be set when creating a group (applies to every
+  created variant).
 - `provider` and `model_id` identify the group and cannot be changed through the group update
   endpoint (the request body does not include them).
 
@@ -1064,8 +1065,8 @@ duplicate-credential check cannot be bypassed.
 
 Creates one variant per deduplicated entry in `credential_ids`. The request body uses the same
 fields as `POST /admin/provider-models`, except `credential_ids` replaces `credential_id`; all
-other fields apply to every created row. `provider`, `model_id`, `url`, `model_type` and
-`credential_ids` are required.
+other fields apply to every created row. `model_id`, `url`, `model_type` and `credential_ids`
+are required; `provider` is optional and defaults to `""`.
 
 `credential_ids` must be a non-empty array. Duplicate IDs are removed keeping first-seen order;
 `0` (no credential) must not be mixed with positive IDs; each positive ID must reference an
@@ -1285,7 +1286,7 @@ Deletes the credential. If any model or MCP server still references it, the requ
 }
 ```
 
-Detach the models (set their `credential_id` to `0` or another credential) first.
+Detach the models (set their `credential_id` to `0` or another credential) and MCP servers first.
 
 | Status | Condition |
 |--------|-----------|
