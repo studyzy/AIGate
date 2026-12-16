@@ -322,8 +322,29 @@ curl http://127.0.0.1:8080/v1/messages \
 | `data[].max_output_tokens` | integer \| null | 模型单次最多能产出的 token 数；未配置时为 `null`。不要与密钥级 `max_tokens`（网关侧上限）混淆。 |
 | `data[].supports_image` | bool | 是否支持图片输入；未配置时为 `false`。 |
 | `data[].effort_levels` | string[] \| null | 支持的 `reasoning_effort` 取值，升序（`none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`）；未配置时为 `null`。 |
+| `data[].name` | string | 显示名（`model_name`），为空时回退 `id`。 |
+| `data[].display_name` | string | 与 `name` 同值；Claude Code 网关发现读取的别名。 |
+| `data[].context_length` | integer | 与 `context_window` 同值；未配置时省略。 |
+| `data[].max_input_tokens` | integer | 派生的输入上限：`context_window - max_output_tokens`，未配输出上限时取 `context_window`；减法结果 `<= 0` 或未配置时省略。这是**派生值**，不是上游数字的透传。 |
+| `data[].input` / `data[].input_modalities` | string[] | `supports_image` 为 true 时 `["text","image"]`，否则 `["text"]`。 |
+| `data[].output_modalities` | string[] | 恒为 `["text"]`。 |
+| `data[].mode` | string | 恒为 `"chat"`（网关只转发对话请求）。 |
+| `data[].effort.supported_levels` | string[] | `effort_levels` 去掉 `none`；未配置、或只配了 `none`（过滤后无可下发档位）时省略。 |
+| `data[].supported_reasoning_levels` / `data[].reasoning.supported_efforts` | string[] | `effort_levels` 去掉 `minimal`（保留 `none` 作为关闭开关）；未配置或过滤后无档位时省略。 |
 
 只返回该密钥绑定的**启用**下游服务模型，每个以其 `name` 出现一次；不再注入合成的 `auto` 项。
+
+**从 `max_input_tokens` 是真实输入上限的上游拉取时**，该数字会被当作上下文窗口，
+因此下游 `max_input_tokens` 等于它减去模型的输出上限。`POST /admin/provider-models/discover` 返回的是上游
+声明的原值，若上游那两个数字是输入上限而非总容量，保存前请先核对 `model_info`。
+
+上述别名都是同一组能力真值的投影。由身份或网关行为即可推出的字段（`name`、`display_name`、
+`input`、`input_modalities`、`output_modalities`、`mode`）每行都发；能力派生字段
+（`context_length`、`max_input_tokens`、`effort`、`supported_reasoning_levels`、`reasoning`）
+在真值未配置、或过滤后已无可下发档位时**省略**，不会下发 `null`/空数组/空对象。`context_window` 的语义是
+**输入与输出 token 合计**（[DeepSeek 官方定义](https://api-docs.deepseek.com/zh-cn/api/list-models.md)），
+`context_length` 与它同值。`auto` 伪模型仍只发四个骨架字段。网关没有默认档位的真值，
+因此不下发 `default_level` / `default_effort`。
 
 这四个能力字段是**纯声明**：在管理面配置，原样下发，供下游 Agent 自行决定请求规模。
 网关不据此做任何强制——不会因提示过长、含图片或 `reasoning_effort` 不在列表里而拒绝请求；
@@ -523,7 +544,7 @@ response.created → response.in_progress
    `status: queued`，**立即返回该对象**（HTTP `200`）。
 2. 后台任务把状态推进为 `in_progress`，最终落到 `completed` / `failed`（或取消后的 `cancelled`）。
 3. 客户端用 `GET /v1/responses/{id}` 轮询。`POST` 的回包与后台写回之前的 `GET` 是**同一行、
-   逐字相同**的内容。
+   原样相同**的内容。
 4. 任务总时长受 `-response-background-timeout` 限制（默认 `30m`）。
 
 `background: true` 要求落库（结果要有地方存放）：`store` 恒为 `true`，显式 `store: false` 返回
@@ -992,6 +1013,12 @@ curl -X PUT http://127.0.0.1:8080/admin/provider-models/1 \
 |------|------|
 | `{"ok": true, "models": ["gpt-4o", …]}` | 上游 `/models` 返回的模型 ID 列表。 |
 | `{"ok": false, "error_kind": "…", "message": "…"}` | `error_kind` 与连通性探测同一枚举。 |
+
+成功时还会返回 `model_info`：解析后的能力真值形状数组（`id`，以及可选的 `name`、
+`context_window`、`max_output_tokens`、`supports_image`、`effort_levels`），与 `models` 一一对应、
+顺序一致；只包含上游确实声明过的字段，上游只给 id 时每项也只有 `id`。`models` 仍是
+`string[]`，失败响应不变。解析器同时接受 DeepSeek 标准格式、能力字段格式以及
+OpenAI / Anthropic / Gemini 的老形状，把各路别名归一到这一套字段。
 
 只有 2xx 不算通过：响应体必须能解析出非空的助手消息，否则按 `upstream_client` 判失败，避免「网关回了 200 但没真正调用模型」被当成连通。
 
@@ -1905,7 +1932,7 @@ curl -X POST http://127.0.0.1:8080/admin/currency-rates \
 | `""` / `"token"`（缺省） | `SUM(total_tokens)` —— 存量规则行为完全不变。 |
 | `"cost"` | `SUM(cost_platform_micros)` 与 `limit × 1000000` 比较；`limit` 是结算币种的**整单位**金额，上限 `9000000000000`。 |
 
-其余取值写入时被拒绝。`unit=token`（含空串）会被规范化掉，故存量规则文本逐字节不变。
+其余取值写入时被拒绝。`unit=token`（含空串）会被规范化掉，故存量规则文本原样节不变。
 逐条规则的视图里怎么体现见 `/api/user/quota`（§4.2）。
 
 #### 配额拒绝带 `unit` 与 `currency`

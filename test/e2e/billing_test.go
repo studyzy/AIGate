@@ -720,6 +720,26 @@ func TestE2E_Billing_ModelCapabilitiesInModelList(t *testing.T) {
 	if !ok || len(levels) != 3 || levels[0] != "low" || levels[1] != "medium" || levels[2] != "high" {
 		t.Fatalf("%s effort_levels = %v, want [low medium high]", richName, rich["effort_levels"])
 	}
+	// 别名超集：常量/身份类别名字段每行都在，能力派生字段由同一份真值投影。
+	// name/display_name 是对外的下游服务名（service_models.name），不是上游 model_name。
+	if rich["name"] != richName || rich["display_name"] != richName || rich["mode"] != "chat" {
+		t.Fatalf("cap-rich identity aliases = %v / %v / %v, want name/display_name=%q", rich["name"], rich["display_name"], rich["mode"], richName)
+	}
+	if rich["context_length"] != float64(200000) || rich["max_input_tokens"] != float64(136000) {
+		t.Fatalf("cap-rich context_length / max_input_tokens = %v / %v", rich["context_length"], rich["max_input_tokens"])
+	}
+	modalities, ok := rich["input_modalities"].([]any)
+	if !ok || len(modalities) != 2 || modalities[0] != "text" || modalities[1] != "image" {
+		t.Fatalf("cap-rich input_modalities = %v", rich["input_modalities"])
+	}
+	effort, ok := rich["effort"].(map[string]any)
+	if !ok {
+		t.Fatalf("cap-rich effort = %v, want object", rich["effort"])
+	}
+	supported, ok := effort["supported_levels"].([]any)
+	if !ok || len(supported) != 3 || supported[0] != "low" || supported[1] != "medium" || supported[2] != "high" {
+		t.Fatalf("cap-rich effort.supported_levels = %v", effort["supported_levels"])
+	}
 
 	bare, ok := byID[bareName]
 	if !ok {
@@ -732,6 +752,11 @@ func TestE2E_Billing_ModelCapabilitiesInModelList(t *testing.T) {
 	}
 	if bare["supports_image"] != false {
 		t.Fatalf("%s supports_image = %v, want false", bareName, bare["supports_image"])
+	}
+	for _, field := range []string{"context_length", "max_input_tokens", "effort", "supported_reasoning_levels", "reasoning"} {
+		if v, present := bare[field]; present {
+			t.Fatalf("cap-bare %s should be omitted, got %v", field, v)
+		}
 	}
 }
 

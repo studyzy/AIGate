@@ -18,6 +18,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -659,6 +660,161 @@ func TestListModels(t *testing.T) {
 		resp := e.getModels(t, "")
 		assertErrorResponse(t, resp, http.StatusUnauthorized, "missing API key")
 	})
+}
+
+// listModelEntries 解析 /v1/models 的 data 数组，供别名断言复用。
+func listModelEntries(t *testing.T, e *env, token string) []map[string]any {
+	t.Helper()
+	resp := e.getModels(t, token)
+	assertStatus(t, resp, http.StatusOK)
+	var payload struct {
+		Data []map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(readBody(t, resp)), &payload); err != nil {
+		t.Fatalf("decode models payload: %v", err)
+	}
+	return payload.Data
+}
+
+// aliasStrings 把 JSON 数组转成字符串切片，便于逐项比对。
+func aliasStrings(t *testing.T, v any) []string {
+	t.Helper()
+	items, ok := v.([]any)
+	if !ok {
+		t.Fatalf("value = %v, want an array", v)
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		s, ok := item.(string)
+		if !ok {
+			t.Fatalf("array item = %v, want string", item)
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// aliasModel 建一个带能力声明的下游名并绑定密钥，返回 /v1/models 的单个条目。
+func aliasModel(t *testing.T, id, modelName string, window, maxOutput int, image bool, efforts string) map[string]any {
+	t.Helper()
+	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
+	upstream := mustCreateProviderModel(t, e.store, newProviderModel(id, e.upstream.URL))
+	svc := &model.ServiceModel{
+		Name:                modelName,
+		DisplayName:         modelName,
+		Enabled:             true,
+		RoutingStrategy:     "decision",
+		RoutingStrategyArgs: "{}",
+		ContextWindow:       window,
+		MaxOutputTokens:     maxOutput,
+		SupportsImage:       image,
+		EffortLevels:        efforts,
+	}
+	if svc.Name == "" {
+		svc.Name = id
+	}
+	if err := e.store.CreateServiceModel(ctx(), svc); err != nil {
+		t.Fatalf("create service model %q: %v", svc.Name, err)
+	}
+	mustAddTarget(t, e.store, svc.ID, upstream.ID, 0)
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+	mustBindServiceModels(t, e.store, key.ID, svc.ID)
+	entries := listModelEntries(t, e, token)
+	if len(entries) != 1 {
+		t.Fatalf("data len = %d, want 1: %+v", len(entries), entries)
+	}
+	return entries[0]
+}
+
+// TestListModels_Aliases_Configured 覆盖真值齐备时全部别名与 A1 派生口径。
+func TestListModels_Aliases_Configured(t *testing.T) {
+	got := aliasModel(t, "alias-rich", "Rich Model", 200000, 64000, true, "none,low,high")
+	if got["name"] != "Rich Model" || got["display_name"] != "Rich Model" {
+		t.Fatalf("name/display_name = %v / %v", got["name"], got["display_name"])
+	}
+	if got["context_window"] != float64(200000) || got["context_length"] != float64(200000) {
+		t.Fatalf("context_window/context_length = %v / %v", got["context_window"], got["context_length"])
+	}
+	if got["max_input_tokens"] != float64(136000) || got["max_output_tokens"] != float64(64000) {
+		t.Fatalf("max_input_tokens/max_output_tokens = %v / %v", got["max_input_tokens"], got["max_output_tokens"])
+	}
+	if got["supports_image"] != true || got["mode"] != "chat" {
+		t.Fatalf("supports_image/mode = %v / %v", got["supports_image"], got["mode"])
+	}
+	wantImage := []string{"text", "image"}
+	if gotInput := aliasStrings(t, got["input"]); !slices.Equal(gotInput, wantImage) {
+		t.Fatalf("input = %v, want %v", gotInput, wantImage)
+	}
+	if gotInput := aliasStrings(t, got["input_modalities"]); !slices.Equal(gotInput, wantImage) {
+		t.Fatalf("input_modalities = %v, want %v", gotInput, wantImage)
+	}
+	if gotOutput := aliasStrings(t, got["output_modalities"]); !slices.Equal(gotOutput, []string{"text"}) {
+		t.Fatalf("output_modalities = %v, want [text]", gotOutput)
+	}
+	effort, ok := got["effort"].(map[string]any)
+	if !ok {
+		t.Fatalf("effort = %v, want object", got["effort"])
+	}
+	if levels := aliasStrings(t, effort["supported_levels"]); !slices.Equal(levels, []string{"low", "high"}) {
+		t.Fatalf("effort.supported_levels = %v, want [low high]", levels)
+	}
+	reasoning, ok := got["reasoning"].(map[string]any)
+	if !ok {
+		t.Fatalf("reasoning = %v, want object", got["reasoning"])
+	}
+	for _, key := range []string{"supported_reasoning_levels", "reasoning.supported_efforts"} {
+		var values any
+		if key == "supported_reasoning_levels" {
+			values = got[key]
+		} else {
+			values = reasoning["supported_efforts"]
+		}
+		if levels := aliasStrings(t, values); !slices.Equal(levels, []string{"none", "low", "high"}) {
+			t.Fatalf("%s = %v, want [none low high]", key, levels)
+		}
+	}
+	if levels := aliasStrings(t, got["effort_levels"]); !slices.Equal(levels, []string{"none", "low", "high"}) {
+		t.Fatalf("effort_levels = %v, want [none low high]", levels)
+	}
+}
+
+// TestListModels_Aliases_Unconfigured 覆盖能力派生别名省略、常量别名仍在。
+func TestListModels_Aliases_Unconfigured(t *testing.T) {
+	got := aliasModel(t, "alias-bare", "", 0, 0, false, "")
+	for _, key := range []string{"name", "display_name"} {
+		if got[key] != "alias-bare" {
+			t.Fatalf("%s = %v, want alias-bare", key, got[key])
+		}
+	}
+	if got["mode"] != "chat" {
+		t.Fatalf("mode = %v, want chat", got["mode"])
+	}
+	for _, key := range []string{"input", "input_modalities", "output_modalities"} {
+		if values := aliasStrings(t, got[key]); !slices.Equal(values, []string{"text"}) {
+			t.Fatalf("%s = %v, want [text]", key, values)
+		}
+	}
+	for _, key := range []string{"context_length", "max_input_tokens", "effort", "supported_reasoning_levels", "reasoning"} {
+		if _, present := got[key]; present {
+			t.Fatalf("%s should be omitted, got %v", key, got[key])
+		}
+	}
+	for _, key := range []string{"context_window", "max_output_tokens", "effort_levels"} {
+		if v, present := got[key]; !present || v != nil {
+			t.Fatalf("%s = %v (present=%v), want explicit null", key, v, present)
+		}
+	}
+	if got["supports_image"] != false {
+		t.Fatalf("supports_image = %v, want false", got["supports_image"])
+	}
+}
+
+// TestListModels_Aliases_NonPositiveInputBudget 覆盖减法非正时省略 max_input_tokens。
+func TestListModels_Aliases_NonPositiveInputBudget(t *testing.T) {
+	got := aliasModel(t, "alias-inverted", "", 1000, 2000, false, "")
+	if _, present := got["max_input_tokens"]; present {
+		t.Fatalf("max_input_tokens should be omitted, got %v", got["max_input_tokens"])
+	}
 }
 
 // ---------------------------------------------------------------------------

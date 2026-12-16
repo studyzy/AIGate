@@ -77,7 +77,22 @@ async function runBatch<T>(items: T[], fn: (item: T) => Promise<unknown>): Promi
   }
   return failed;
 }
-type DiscoverResult = { ok: boolean; models?: string[]; error_kind?: string; message?: string };
+// DiscoveredModel 是上游模型列表解析后的能力真值形状，字段名与 POST /admin/provider-models 一致。
+type DiscoveredModel = {
+  id: string;
+  name?: string;
+  context_window?: number;
+  max_output_tokens?: number;
+  supports_image?: boolean;
+  effort_levels?: string[];
+};
+type DiscoverResult = {
+  ok: boolean;
+  models?: string[];
+  model_info?: DiscoveredModel[];
+  error_kind?: string;
+  message?: string;
+};
 
 /** 厂商只是模型上的字符串字段，分组全部在前端按 provider 归并。 */
 function groupByProvider(models: ProviderModel[]): ProviderGroup[] {
@@ -371,6 +386,7 @@ function ProviderDrawer({ group, onClose }: { group: ProviderGroup | null; onClo
   const [credentialName, setCredentialName] = useState("");
   const [keys, setKeys] = useState<SecretItem[]>([{ key: "api_key", value: "", location: "header" }]);
   const [fetched, setFetched] = useState<string[] | null>(null);
+  const [fetchedMeta, setFetchedMeta] = useState<Map<string, DiscoveredModel>>(new Map());
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [pending, setPending] = useState<PendingModel[]>([]);
   const [manualOpen, setManualOpen] = useState(false);
@@ -429,6 +445,7 @@ function ProviderDrawer({ group, onClose }: { group: ProviderGroup | null; onClo
       const candidates = list.filter((id) => !existingIDs.has(id));
       // 上游常一次返回上百个模型；超过上限就默认不勾，让用户显式选择，避免一次点击创建大量模型。
       setFetched(list);
+      setFetchedMeta(new Map((res.model_info ?? []).map((info) => [info.id, info])));
       setSelected(new Set(candidates.length > MAX_AUTO_SELECT ? [] : candidates));
       toast(t("provider.fetched", { count: list.length }), "success");
     } catch (err) {
@@ -538,7 +555,21 @@ function ProviderDrawer({ group, onClose }: { group: ProviderGroup | null; onClo
       const toCreate: Array<Record<string, unknown>> = [
         ...(fetched ?? [])
           .filter((id) => selected.has(id) && !takenIDs.has(id))
-          .map((id) => ({ provider: name, model_id: id, model_name: id, url, model_type: modelType, enabled: true })),
+          .map((id) => {
+            const meta = fetchedMeta.get(id);
+            return {
+              provider: name,
+              model_id: id,
+              model_name: meta?.name || id,
+              url,
+              model_type: modelType,
+              enabled: true,
+              context_window: meta?.context_window ?? 0,
+              max_output_tokens: meta?.max_output_tokens ?? 0,
+              supports_image: meta?.supports_image ?? false,
+              effort_levels: meta?.effort_levels ?? [],
+            };
+          }),
         ...pending.filter((p) => !existingIDs.has(p.modelId)).map((p) => ({
           provider: name,
           model_id: p.modelId,
@@ -827,10 +858,32 @@ function ProviderDrawer({ group, onClose }: { group: ProviderGroup | null; onClo
             <div className="max-h-56 space-y-1 overflow-y-auto">
               {fetched.map((id) => {
                 const exists = takenIDs.has(id);
+                const meta = fetchedMeta.get(id);
+                // 上游只给了 id 时没有可展示的能力，不渲染占位摘要（避免每行都是「— · — · —」）。
+                const hasCapabilities =
+                  meta !== undefined &&
+                  Boolean(meta.name || meta.context_window || meta.max_output_tokens || meta.supports_image || meta.effort_levels?.length);
                 return (
                   <label key={id} className="flex items-center gap-2 text-sm">
-                    <input type="checkbox" checked={exists || selected.has(id)} disabled={exists} onChange={() => toggle(id)} />
+                    <input
+                      type="checkbox"
+                      aria-label={id}
+                      checked={exists || selected.has(id)}
+                      disabled={exists}
+                      onChange={() => toggle(id)}
+                    />
                     <span className="font-mono text-xs">{id}</span>
+                    {meta && hasCapabilities ? (
+                      <span className="truncate text-xs text-slate-500" data-testid={"fetch-meta-" + id}>
+                        {meta.name ? meta.name + " · " : ""}
+                        {t("provider.capabilitiesSummary", {
+                          context: meta.context_window ?? "—",
+                          output: meta.max_output_tokens ?? "—",
+                          efforts: meta.effort_levels?.join(",") || "—",
+                        })}
+                        {meta.supports_image ? " · " + t("provider.imageSupported") : ""}
+                      </span>
+                    ) : null}
                     {exists ? <span className="text-xs text-slate-400">{t("provider.existing")}</span> : null}
                   </label>
                 );

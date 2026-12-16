@@ -26,6 +26,7 @@ export const en = {
   "provider.nameHint": "Leave blank to reuse the model ID",
   "provider.tokenHint": "Leave blank for no limit; 128K / 1M shorthand is accepted",
   "provider.capabilitiesSummary": "Window {context} · Output {output} · Effort {efforts}",
+  "provider.imageSupported": "Image",
   "provider.existingModels": "Existing models ({count})",
   "provider.existing": "already added",
   "provider.keepKeyHint": "Leave the masked value unchanged to keep the stored key",

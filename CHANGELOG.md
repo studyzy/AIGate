@@ -103,6 +103,19 @@ automatic migration and no dual-write compatibility layer.
 
 ### Added
 
+- **Model metadata aliases.** Upstream `/models` listings are now normalised into one capability
+  truth shape (id, display name, context window, max output, image support, effort levels),
+  accepting capability-rich responses as well as the legacy OpenAI / Anthropic /
+  Gemini shapes. `POST /admin/models/discover` returns those parsed values in a new `model_info`
+  array while `models` stays a `string[]`, and the console shows a capability summary per fetched
+  model and saves it with the selected models. `GET /v1/models` now projects the same truth into
+  the aliases downstream agents read (`name`, `display_name`, `context_length`,
+  `max_input_tokens`, `input` / `input_modalities`, `output_modalities`, `mode`, `effort`,
+  `supported_reasoning_levels`, `reasoning`) on top of the unchanged four capability fields.
+  `max_input_tokens` is a derived input ceiling (`context_window - max_output_tokens`), never a
+  pass-through of an upstream value; non-positive results are omitted. Capability-derived aliases
+  are omitted when unconfigured, identity/constant aliases are always present. No schema change.
+  See `docs/API.md` §2 (`GET /v1/models`) and §3.1 (`POST /admin/models/discover`).
 - **MCP gateway (M1).** An opt-in `-mcp-enabled` / `AIGATE_MCP_ENABLED` switch (default `false`)
   registers `/mcp`, `/mcp/{name}`, `/mcp/sse` and `/mcp/enabled`, aggregating registered upstream
   MCP servers behind `sk-` key authentication with per-key server/tool grants, server-prefixed
