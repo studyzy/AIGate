@@ -115,6 +115,65 @@ type modelUpdateRequest struct {
 	CompatOptions     *json.RawMessage `json:"compat_options"`
 }
 
+// buildModelFromCreateRequest 校验并构造创建用的模型基础字段（不含 credential_id）。
+// 返回 (模型基础行, 零值补丁, 错误消息)；错误消息非空时为 400。
+func buildModelFromCreateRequest(req *modelCreateRequest) (*model.ProviderModel, map[string]any, string) {
+	if msg := validateModelCreate(req); msg != "" {
+		return nil, nil, msg
+	}
+	headers, _, err := resolveCustomHeaders(req.CustomHTTPHeaders)
+	if err != nil {
+		return nil, nil, err.Error()
+	}
+	compat, _, err := resolveCompatOptions(req.CompatOptions)
+	if err != nil {
+		return nil, nil, err.Error()
+	}
+	currency, ok := normalizeCurrency(req.Currency)
+	if !ok {
+		return nil, nil, "currency must be a 3-letter ISO 4217 code"
+	}
+	billingMode, msg := resolveBillingMode(req.ModelType, req.BillingMode)
+	if msg != "" {
+		return nil, nil, msg
+	}
+	m := &model.ProviderModel{
+		Provider: req.Provider, ModelID: req.ModelID, ModelName: req.ModelName,
+		URL: req.URL, ModelType: req.ModelType, BillingMode: billingMode,
+		CustomHTTPHeaders: headers, CompatOptions: compat,
+		QuotaDay: -1, Enabled: true, Currency: currency,
+		RPMLimit:          0,
+		TPMLimit:          0,
+		UseUpstreamCost:   req.UseUpstreamCost == nil || *req.UseUpstreamCost,
+		EnablePeakPricing: req.EnablePeakPricing != nil && *req.EnablePeakPricing,
+	}
+	if req.QuotaDay != nil {
+		m.QuotaDay = *req.QuotaDay
+	}
+	if req.RPMLimit != nil {
+		m.RPMLimit = *req.RPMLimit
+	}
+	if req.TPMLimit != nil {
+		m.TPMLimit = *req.TPMLimit
+	}
+	if req.Enabled != nil {
+		m.Enabled = *req.Enabled
+	}
+	if req.ContextWindow != nil {
+		m.ContextWindow = *req.ContextWindow
+	}
+	if req.MaxOutputTokens != nil {
+		m.MaxOutputTokens = *req.MaxOutputTokens
+	}
+	if req.SupportsImage != nil {
+		m.SupportsImage = *req.SupportsImage
+	}
+	if req.EffortLevels != nil {
+		m.EffortLevels = model.JoinEffortLevels(*req.EffortLevels)
+	}
+	return m, modelZeroValuePatch(*req), ""
+}
+
 // handleCreateModel 创建模型；成功后失效该模型的计价缓存（币种/开关即刻对数据面生效）。
 func handleCreateModel(store *model.Store, src *billing.StoreSource) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -123,18 +182,9 @@ func handleCreateModel(store *model.Store, src *billing.StoreSource) http.Handle
 			httpx.WriteError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		if msg := validateModelCreate(&req); msg != "" {
+		m, patch, msg := buildModelFromCreateRequest(&req)
+		if msg != "" {
 			httpx.WriteError(w, http.StatusBadRequest, msg)
-			return
-		}
-		headers, _, err := resolveCustomHeaders(req.CustomHTTPHeaders)
-		if err != nil {
-			httpx.WriteError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		compat, _, err := resolveCompatOptions(req.CompatOptions)
-		if err != nil {
-			httpx.WriteError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		if req.CredentialID != nil && *req.CredentialID > 0 {
@@ -148,61 +198,8 @@ func handleCreateModel(store *model.Store, src *billing.StoreSource) http.Handle
 				return
 			}
 		}
-		currency, ok := normalizeCurrency(req.Currency)
-		if !ok {
-			httpx.WriteError(w, http.StatusBadRequest, "currency must be a 3-letter ISO 4217 code")
-			return
-		}
-
-		billingMode, msg := resolveBillingMode(req.ModelType, req.BillingMode)
-		if msg != "" {
-			httpx.WriteError(w, http.StatusBadRequest, msg)
-			return
-		}
-		m := &model.ProviderModel{
-			Provider:          req.Provider,
-			ModelID:           req.ModelID,
-			ModelName:         req.ModelName,
-			URL:               req.URL,
-			ModelType:         req.ModelType,
-			BillingMode:       billingMode,
-			CustomHTTPHeaders: headers,
-			CompatOptions:     compat,
-			QuotaDay:          -1,
-			RPMLimit:          0,
-			TPMLimit:          0,
-			Enabled:           true,
-			Currency:          currency,
-			// 缺省与列默认值一致：采信上游自报成本，不启用峰谷定价。
-			UseUpstreamCost:   req.UseUpstreamCost == nil || *req.UseUpstreamCost,
-			EnablePeakPricing: req.EnablePeakPricing != nil && *req.EnablePeakPricing,
-		}
 		if req.CredentialID != nil {
 			m.CredentialID = *req.CredentialID
-		}
-		if req.QuotaDay != nil {
-			m.QuotaDay = *req.QuotaDay
-		}
-		if req.RPMLimit != nil {
-			m.RPMLimit = *req.RPMLimit
-		}
-		if req.TPMLimit != nil {
-			m.TPMLimit = *req.TPMLimit
-		}
-		if req.Enabled != nil {
-			m.Enabled = *req.Enabled
-		}
-		if req.ContextWindow != nil {
-			m.ContextWindow = *req.ContextWindow
-		}
-		if req.MaxOutputTokens != nil {
-			m.MaxOutputTokens = *req.MaxOutputTokens
-		}
-		if req.SupportsImage != nil {
-			m.SupportsImage = *req.SupportsImage
-		}
-		if req.EffortLevels != nil {
-			m.EffortLevels = model.JoinEffortLevels(*req.EffortLevels)
 		}
 		if err := store.CreateProviderModel(r.Context(), m); err != nil {
 			writeInternalError(w, err)
@@ -210,7 +207,7 @@ func handleCreateModel(store *model.Store, src *billing.StoreSource) http.Handle
 		}
 		// 带 default 标签的零值字段在 INSERT 时会被 GORM 跳过（enabled=false / quota_day=0）：
 		// 显式给出这些零值的请求补一次定向更新，避免落成库默认值（use_upstream_cost=false 同理）。
-		if patch := modelZeroValuePatch(req); len(patch) > 0 {
+		if len(patch) > 0 {
 			updated, err := store.UpdateProviderModel(r.Context(), m.ID, patch)
 			if err != nil {
 				writeInternalError(w, err)
@@ -231,9 +228,10 @@ func handleListModels(store *model.Store) http.HandlerFunc {
 			writeInternalError(w, err)
 			return
 		}
-		out := make([]modelResponse, 0, len(list))
-		for i := range list {
-			out = append(out, toModelResponse(&list[i]))
+		out, err := toModelResponsesWithPrice(r, store, list)
+		if err != nil {
+			writeInternalError(w, err)
+			return
 		}
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"models": out})
 	}
@@ -426,6 +424,28 @@ func toModelResponseWithPrice(r *http.Request, store *model.Store, m *model.Prov
 	}
 	resp.CurrentPrice = price
 	return resp, nil
+}
+
+// toModelResponsesWithPrice 批量补当前价目后转成对外表示（列表与组接口共用）。
+func toModelResponsesWithPrice(r *http.Request, store *model.Store, rows []model.ProviderModel) ([]modelResponse, error) {
+	ids := make([]uint, 0, len(rows))
+	for i := range rows {
+		ids = append(ids, rows[i].ID)
+	}
+	prices, err := store.ListProviderModelCurrentPrices(r.Context(), ids, time.Now().UTC())
+	if err != nil {
+		return nil, err
+	}
+	out := make([]modelResponse, 0, len(rows))
+	for i := range rows {
+		resp := toModelResponse(&rows[i])
+		if p, ok := prices[rows[i].ID]; ok {
+			pr := toPriceResponse(&p)
+			resp.CurrentPrice = &pr
+		}
+		out = append(out, resp)
+	}
+	return out, nil
 }
 
 // validateModelCreate 校验模型创建请求的纯字段约束，返回错误消息（空串表示通过）。

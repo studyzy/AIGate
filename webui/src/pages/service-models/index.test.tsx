@@ -76,6 +76,7 @@ const STRATEGIES: RouterStrategy[] = [
 ];
 
 let TARGETS: ServiceModelTarget[] = [];
+let UPSTREAMS: ProviderModel[] = [];
 
 vi.mock("@/lib/api", () => ({
   api: vi.fn((path: string, init?: { method?: string; body?: string }) => {
@@ -84,7 +85,10 @@ vi.mock("@/lib/api", () => ({
       return Promise.resolve({ service_models: [SERVICE_MODEL] });
     }
     if (url === "/admin/service-models/strategies") return Promise.resolve({ strategies: STRATEGIES });
-    if (url === "/admin/provider-models") return Promise.resolve({ models: [UPSTREAM] });
+    if (url === "/admin/provider-models") return Promise.resolve({ models: UPSTREAMS });
+    if (url === "/admin/credentials") {
+      return Promise.resolve({ credentials: [{ id: 1, name: "cred-one" }] });
+    }
     if (url === "/admin/service-models/5/targets" && !init?.method) {
       return Promise.resolve({ targets: TARGETS });
     }
@@ -139,6 +143,7 @@ describe("service model page", () => {
   beforeEach(() => {
     setLang("en");
     vi.mocked(api).mockClear();
+    UPSTREAMS = [UPSTREAM];
     TARGETS = [
       {
         id: 21,
@@ -207,6 +212,54 @@ describe("service model page", () => {
     fireEvent.change(within(dialog).getByTestId("service-model-context-window"), { target: { value: "abc" } });
     expect(within(dialog).getByText(/Enter a non-negative integer/)).toBeTruthy();
     expect(save.disabled).toBe(true);
+  });
+
+  it("shows the credential name on upstream candidates and target rows", async () => {
+    renderPage();
+    const dialog = await openTargets();
+    const select = (await within(dialog).findByTestId("new-target-provider")) as HTMLSelectElement;
+    await waitFor(() => {
+      expect(select.querySelector('option[value="9"]')?.textContent).toBe("GPT-4o snapshot · cred-one (#9)");
+    });
+    await waitFor(() => {
+      expect(within(dialog).getByTestId("target-provider-9").textContent).toContain(
+        "GPT-4o snapshot · cred-one",
+      );
+    });
+  });
+
+  it("labels an upstream without a credential as local/no-auth", async () => {
+    UPSTREAMS = [{ ...UPSTREAM, id: 10, model_name: "Local model", credential_id: 0 }];
+    TARGETS = [{ ...TARGETS[0], id: 22, provider_model_id: 10 }];
+    renderPage();
+    const dialog = await openTargets();
+    const select = (await within(dialog).findByTestId("new-target-provider")) as HTMLSelectElement;
+    await waitFor(() => {
+      expect(select.querySelector('option[value="10"]')?.textContent).toBe(
+        "Local model · No credential (local, no auth) (#10)",
+      );
+    });
+    await waitFor(() => {
+      expect(within(dialog).getByTestId("target-provider-10").textContent).toContain(
+        " · No credential (local, no auth)",
+      );
+    });
+  });
+
+  it("omits the credential suffix when the credential is unknown", async () => {
+    UPSTREAMS = [{ ...UPSTREAM, id: 11, model_name: "Unknown cred model", credential_id: 99 }];
+    TARGETS = [{ ...TARGETS[0], id: 23, provider_model_id: 11 }];
+    renderPage();
+    const dialog = await openTargets();
+    const select = (await within(dialog).findByTestId("new-target-provider")) as HTMLSelectElement;
+    await waitFor(() => {
+      expect(select.querySelector('option[value="11"]')?.textContent).toBe("Unknown cred model (#11)");
+    });
+    await waitFor(() => {
+      const row = within(dialog).getByTestId("target-provider-11").textContent ?? "";
+      expect(row).toContain("Unknown cred model");
+      expect(row).not.toContain(" · ");
+    });
   });
 
   it("does not narrow a global edge until a scope id is supplied", async () => {

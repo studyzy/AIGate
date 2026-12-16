@@ -882,7 +882,7 @@ OpenAI 入口返回 `{"type":"refusal","name":...}`；System One 上游的 422 `
 | `max_output_tokens` | integer | 模型单次最多能产出的 token 数；`0` 表示未配置。纯能力声明，经 `GET /v1/models` 下发，**不参与任何强制逻辑**（输出上限只由密钥级 `max_tokens` 决定）。 |
 | `supports_image` | bool | 是否支持图片输入。纯能力声明，不拦截含图请求。 |
 | `effort_levels` | string[] | 支持的 `reasoning_effort` 等级，按阶梯升序归一化（`none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`）；`[]` 表示未配置。纯能力声明，不按等级校验请求。 |
-| `current_price` | object \| null | 当前生效的价目快照（`effective_at` 不晚于当前时刻的最新一条）；无价目时为 `null`。形状同价目行（见 §3.10）。 |
+| `current_price` | object \| null | 当前生效的价目快照（`effective_at` 不晚于当前时刻的最新一条）；无价目时为 `null`。形状同价目行（见 §3.10）。单模型读取、列表与模型组接口均会填充，包括 `GET /admin/provider-models`。 |
 | `created_at` / `updated_at` | string | RFC 3339 时间戳。 |
 
 `api_key` **绝不**出现在任何响应中：上游模型行不保存密钥。上游密钥从 `credential_id`
@@ -947,7 +947,7 @@ curl -X POST http://127.0.0.1:8080/admin/provider-models \
 {"models": [ /* 模型对象 */ ]}
 ```
 
-无模型时数组为 `[]`。
+无模型时数组为 `[]`。每个模型对象的 `current_price` 都会填充（当前生效的快照，或 `null`），与单模型读取一致。
 
 #### GET /admin/provider-models/{id}
 
@@ -1062,10 +1062,10 @@ curl -X PUT http://127.0.0.1:8080/admin/provider-models/1 \
 |------|------|------|
 | `model_type` | string，必填 | `openai-completions`、`anthropic-messages` 或 `gemini-generate-content`。 |
 | `url` | string，必填 | 与 `model.url` 语义一致：`openai-completions` 是带 `/v1` 的 base，`anthropic-messages` 是 host。 |
-| `api_key` | string，可选 | 直接使用（适用于尚未落库的新密钥）。 |
-| `credential_id` | number，可选 | 改用已保存凭据的第一个 header 密钥。 |
+| `api_key` | string，可选 | 直接使用（适用于尚未落库的新密钥）；保留兼容。 |
+| `credential_id` | number，可选 | 改用已保存凭据的第一个 header 密钥；`0` 表示不使用凭据。 |
 
-两种密钥来源必须给一个；同时给时以 `api_key` 为准。
+两种密钥来源都是可选的；同时给时以 `api_key` 为准。当 `api_key` 为空且 `credential_id` 为 `0`（或未传）时，以匿名请求上游 `/models`，不发送 `Authorization` 头。
 
 返回沿用连通性探测的口径：一律 HTTP `200`，成功/失败体现在 body：
 
@@ -1080,31 +1080,163 @@ curl -X PUT http://127.0.0.1:8080/admin/provider-models/1 \
 `string[]`，失败响应不变。解析器同时接受 DeepSeek 标准格式、能力字段格式以及
 OpenAI / Anthropic / Gemini 的老形状，把各路别名归一到这一套字段。
 
-只有 2xx 不算通过：响应体必须能解析出非空的助手消息，否则按 `upstream_client` 判失败，避免「网关回了 200 但没真正调用模型」被当成连通。
-
 出站请求复用数据面 SSRF 防护：私网/回环地址默认放行，启动加 `-allow-private-upstreams=false` 收紧后才会被拦截，归类为 `network_unreachable`。
 
 | 状态码 | 条件 |
 |--------|------|
 | 200 | 探测完成（无论 `ok` 真假）。 |
-| 400 | `model_type`/`url` 非法、未给密钥来源、或凭据没有 header 密钥。 |
-| 404 | `credential_id` 不存在。 |
+| 400 | `model_type`/`url` 非法，或正数 `credential_id` 对应的凭据没有 header 密钥。 |
+| 404 | 正数 `credential_id` 不存在。 |
+
+#### 模型组
+
+**模型组**是共享 `(provider, model_id)` 的一组 `provider_models` 行：一个逻辑上游模型可带一个或多个凭据/URL 变体。每个变体仍是一行普通的上游模型；下文 `{id}` 可以是组内任意一行的 ID，服务端按该行的 `(provider, model_id)` 解析整组。
+
+**字段归属：**
+
+- **模型级（组共享）字段** —— `model_name`、`model_type`、`billing_mode`、`custom_http_headers`、`compat_options`、`quota_day`、`currency`、`enable_peak_pricing`、`use_upstream_cost`、`context_window`、`max_output_tokens`、`supports_image`、`effort_levels` —— 每组只配置一次，并在同一事务内写入全部变体行。
+- **变体级字段** —— `credential_id`、`url`、`enabled` —— 属于各自行；通过新增变体或 `PUT /admin/provider-models/{id}` 维护，组更新接口不会修改它们；`enabled` 也可在创建模型组时设置（作用于全部新建变体）。
+- `provider` 与 `model_id` 是组身份，组更新接口不接收也不修改它们。
+
+模型组的所有写操作都在单个事务内完成：要么全部变体成功，要么全部不生效。删除组会在同一事务内删除全部变体及其价目快照；只要有变体仍被下游服务模型的关联边引用，就整体拒绝。组价目的新增/删除同样事务性作用到每个变体；新增变体时对组加锁，串行化同组并发写，避免重复凭据校验被绕过。
+
+##### POST /admin/provider-model-groups
+
+按去重后的 `credential_ids` 每条创建一个变体。请求体字段与 `POST /admin/provider-models` 相同，只是用 `credential_ids` 取代 `credential_id`，其余字段应用到每个创建行。`model_id`、`url`、`model_type` 与 `credential_ids` 必填；`provider` 可选，缺省为空串 `""`。
+
+`credential_ids` 必须是非空数组；重复 ID 去重并保留首次出现顺序；`0`（无凭据）不能与正数 ID 混用；每个正数 ID 必须引用存在的凭据（否则 `400 credential <id> not found`）。
+
+响应 `201 Created`：
+
+```json
+{"models": [ /* 每个去重后的 credential_id 对应一个模型对象，顺序一致 */ ]}
+```
+
+| 状态码 | 条件 |
+|--------|------|
+| 201 | 已创建。 |
+| 400 | JSON 非法；必填字段缺失/非法；`credential_ids` 为空；`0` 与真实凭据混用；凭据不存在。 |
+| 401 / 403 | 鉴权 / 授权失败。 |
+| 409 | 相同 `provider` 与 `model_id` 的模型组已存在。 |
+| 500 | 数据库错误。 |
+
+##### PUT /admin/provider-model-groups/{id}
+
+在一个事务内把请求体里的模型级字段应用到组内全部变体，并返回更新后的整组。请求体接受与 `PUT /admin/provider-models/{id}` 相同的字段，但去掉 `provider`、`model_id`、`url`、`credential_id` 与 `enabled`（身份字段和变体级字段不在请求体中，也不会被修改）。当任一变体仍被下游服务模型的关联边引用时，跨 chat/decision 族修改 `model_type` 返回 `400`。
+
+响应 `200 OK`：
+
+```json
+{"models": [ /* 更新后的模型对象，均带 current_price */ ]}
+```
+
+| 状态码 | 条件 |
+|--------|------|
+| 200 | 已更新。 |
+| 400 | JSON 非法；id 非法；字段取值非法；`custom_http_headers`/`compat_options` 格式错误；被下游引用时跨族改 `model_type`。 |
+| 401 / 403 | 鉴权 / 授权失败。 |
+| 404 | 模型/模型组不存在。 |
+| 500 | 数据库错误。 |
+
+##### DELETE /admin/provider-model-groups/{id}
+
+在一个事务内删除组内全部变体及其全部价目快照。只要任一变体仍被下游服务模型的关联边引用，就不删除任何行并返回 `409 provider model is referenced by N service model target(s); detach them before deleting`。
+
+响应 `200 OK`：
+
+```json
+{"ok": true}
+```
+
+| 状态码 | 条件 |
+|--------|------|
+| 200 | 已删除。 |
+| 400 | id 非法。 |
+| 401 / 403 | 鉴权 / 授权失败。 |
+| 404 | 模型/模型组不存在。 |
+| 409 | 仍被一个或多个下游服务模型的关联边引用。 |
+| 500 | 数据库错误。 |
+
+##### POST /admin/provider-model-groups/{id}/prices
+
+在一个事务内为组内每个变体追加同一条价目快照。请求体与 `POST /admin/provider-models/{id}/prices` 完全相同（整数微元、`peak_hours` 规则等）。任一变体在该 `effective_at` 已有价目时返回 `409 a price for model <id> already exists at <RFC3339>`。
+
+响应 `201 Created`：
+
+```json
+{"models": [ /* 整组模型对象，均带 current_price */ ]}
+```
+
+| 状态码 | 条件 |
+|--------|------|
+| 201 | 已为全部变体追加。 |
+| 400 | JSON 非法；id 非法；价目字段非法。 |
+| 401 / 403 | 鉴权 / 授权失败。 |
+| 404 | 模型/模型组不存在。 |
+| 409 | 该 `effective_at` 已有价目。 |
+| 500 | 数据库错误。 |
+
+##### DELETE /admin/provider-model-groups/{id}/prices/{price_id}
+
+在一个事务内删除组内每个变体在 `price_id` 对应 `effective_at` 的价目快照。`price_id` 必须属于组内某一行，否则返回 `404 price not found`。
+
+响应 `200 OK`：
+
+```json
+{"ok": true}
+```
+
+| 状态码 | 条件 |
+|--------|------|
+| 200 | 整组已删除。 |
+| 400 | id 或 `price_id` 非法。 |
+| 401 / 403 | 鉴权 / 授权失败。 |
+| 404 | 模型/模型组不存在，或价目不属于该组。 |
+| 500 | 数据库错误。 |
+
+##### POST /admin/provider-model-groups/{id}/variants
+
+在一个事务内为模型组新增一个凭据变体。新行复制目标行的全部模型级字段，复制代表行当前生效的价目快照（如有），`url` 省略/为空时缺省用代表行的 `url`。
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|------|--------|------|
+| `credential_id` | integer | **是** | — | 必须引用存在的凭据；`0` 表示无凭据；不能与组内其它变体的 `credential_id` 重复。 |
+| `url` | string | 否 | 代表行的 `url` | 空白时复制代表行的 `url`。 |
+| `enabled` | bool | 否 | `true` | |
+
+响应 `201 Created`：
+
+```json
+{"model": { /* 新建的变体，带 current_price */ }}
+```
+
+| 状态码 | 条件 |
+|--------|------|
+| 201 | 变体已创建。 |
+| 400 | JSON 非法；id 非法；缺少 `credential_id`；凭据不存在。 |
+| 401 / 403 | 鉴权 / 授权失败。 |
+| 404 | 模型/模型组不存在。 |
+| 409 | `a variant with this credential already exists in the model group`。 |
+| 500 | 数据库错误。 |
 
 ### 3.2 凭据
 
-上游凭据把一条或多条密钥组织在一起，由模型的 `credential_id` 引用。转发时网关实时解析
-凭据（不使用快照），取首条 `location=header` 的密钥；凭据不存在、已禁用或无 header
-密钥时回退到模型自身的 `api_key`。
+上游凭据把一条或多条密钥组织在一起，由模型的 `credential_id` 引用。上游密钥只取凭据的首条
+`location=header` 密钥，并在转发时实时解析（不使用快照）；模型行不保存 `api_key`。凭据缺失、
+已禁用、解密失败或无 header 密钥时该候选不可用：网关会在候选之间绕过它尝试下一个，只有全部
+候选都不可用时才返回 `500 internal server error`。
 
 凭据对象的字段：
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
 | `id` | integer | 服务端分配。 |
-| `name` | string | |
+| `name` | string | 去空白并忽略大小写后唯一。 |
 | `description` | string | |
 | `secrets` | array | 密钥项；`value` 恒为掩码。 |
-| `enabled` | bool | 禁用后回退模型自身 `api_key`。 |
+| `enabled` | bool | 禁用后引用该凭据的候选在转发时不可用，网关会在候选间尝试下一个。 |
+| `model_refs` | integer | 只读。引用该凭据的 `provider_models` 行数。 |
+| `mcp_refs` | integer | 只读。引用该凭据的 `mcp_servers` 行数。 |
 | `created_at` / `updated_at` | string | RFC 3339 时间戳。 |
 
 密钥项对象：
@@ -1119,7 +1251,7 @@ OpenAI / Anthropic / Gemini 的老形状，把各路别名归一到这一套字�
 
 | 字段 | 类型 | 必填 | 默认值 | 说明 |
 |------|------|------|--------|------|
-| `name` | string | **是** | — | 去空白后必须非空。 |
+| `name` | string | **是** | — | 去空白后必须非空；去空白并忽略大小写后必须唯一，重名返回 `400 credential name already exists`。 |
 | `description` | string | 否 | `""` | |
 | `secrets` | array | 否 | 无 | 每项 `key` 必填；`location` 必须为 `header`。 |
 | `enabled` | bool | 否 | `true` | |
@@ -1140,7 +1272,7 @@ curl -X POST http://127.0.0.1:8080/admin/credentials \
 | 状态码 | 条件 |
 |--------|------|
 | 201 | 已创建。 |
-| 400 | JSON 非法；`name` 为空；某条密钥 `key` 为空或 `location` 非 `header`。 |
+| 400 | JSON 非法；`name` 为空；`name` 重名（`credential name already exists`）；某条密钥 `key` 为空或 `location` 非 `header`。 |
 | 500 | 数据库错误。 |
 
 #### GET /admin/credentials
@@ -1159,7 +1291,7 @@ curl -X POST http://127.0.0.1:8080/admin/credentials \
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
-| `name` | string | 为空返回 `400`。 |
+| `name` | string | 为空返回 `400`。去空白后与当前名称不同时才校验唯一性（去空白并忽略大小写，排除自身），重名返回 `400 credential name already exists`。 |
 | `description` | string | |
 | `secrets` | array | 出现时**整体替换**；不传则该字段不动。 |
 | `enabled` | bool | |
@@ -1168,7 +1300,7 @@ curl -X POST http://127.0.0.1:8080/admin/credentials \
 
 #### DELETE /admin/credentials/{id}
 
-删除凭据。若仍有模型引用它，请求被拒绝并返回 `409`，message 含引用数量：
+删除凭据。若仍有模型或 MCP 服务器引用它，请求被拒绝并返回 `409`，message 含引用数量（`credential is referenced by N model(s); detach them before deleting` 或 `credential is referenced by N mcp server(s); detach them before deleting`）：
 
 ```json
 {
@@ -1180,13 +1312,13 @@ curl -X POST http://127.0.0.1:8080/admin/credentials \
 }
 ```
 
-请先解除引用（把模型的 `credential_id` 置 `0` 或改指其它凭据）。
+请先解除引用（把模型的 `credential_id` 置 `0` 或改指其它凭据，并解除 MCP 服务器的引用）。
 
 | 状态码 | 条件 |
 |--------|------|
 | 200 | 已删除（`{"ok": true}`）。 |
 | 404 | 凭据不存在。 |
-| 409 | 仍被一个或多个模型引用。 |
+| 409 | 仍被一个或多个模型或 MCP 服务器引用。 |
 
 ### 3.3 密钥
 

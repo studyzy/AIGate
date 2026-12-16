@@ -81,18 +81,26 @@ func ListModels(ctx context.Context, modelType, apiKey, apiBase string) ([]Disco
 	}
 	base := strings.TrimRight(apiBase, "/")
 	target := base + "/models"
-	auth := func(h http.Header) { h.Set("Authorization", "Bearer "+apiKey) }
+	auth := func(h http.Header) {
+		if apiKey != "" {
+			h.Set("Authorization", "Bearer "+apiKey)
+		}
+	}
 	if modelType == protocol.TypeAnthropicMessages {
 		target = base + "/v1/models"
 		auth = func(h http.Header) {
-			h.Set("x-api-key", apiKey)
+			if apiKey != "" {
+				h.Set("x-api-key", apiKey)
+			}
 			h.Set("anthropic-version", anthropicVersion)
 		}
 	}
 	if modelType == protocol.TypeGeminiGenerateContent {
 		// url 已含 /v1beta，列表接口就在它的 /models 下。
 		auth = func(h http.Header) {
-			h.Set("x-goog-api-key", apiKey)
+			if apiKey != "" {
+				h.Set("x-goog-api-key", apiKey)
+			}
 			h.Del("Authorization")
 		}
 	}

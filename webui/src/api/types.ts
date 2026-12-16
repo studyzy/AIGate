@@ -16,6 +16,7 @@ export interface ProviderModel {
   model_type: string;
   billing_mode: string;
   custom_http_headers: Record<string, string> | null;
+  compat_options?: Record<string, unknown>;
   quota_day: number;
   enabled: boolean;
   /** 模型计价币种（ISO 4217 三位大写）；空串表示未配置，不参与金额记账。 */
@@ -60,6 +61,25 @@ export interface ProviderModelInput {
   max_output_tokens?: number;
   rpm_limit?: number;
   tpm_limit?: number;
+  supports_image?: boolean;
+  effort_levels?: string[];
+}
+
+export interface ProviderModelGroupInput extends Omit<ProviderModelInput, "credential_id"> {
+  credential_ids: ID[];
+}
+
+export interface ProviderModelGroupUpdate {
+  model_name?: string;
+  model_type?: string;
+  billing_mode?: string;
+  custom_http_headers?: Record<string, string>;
+  quota_day?: number;
+  currency?: string;
+  enable_peak_pricing?: boolean;
+  use_upstream_cost?: boolean;
+  context_window?: number;
+  max_output_tokens?: number;
   supports_image?: boolean;
   effort_levels?: string[];
 }
@@ -156,6 +176,8 @@ export interface Credential {
   name: string;
   description: string;
   secrets: SecretItem[];
+  model_refs: number;
+  mcp_refs: number;
   enabled: boolean;
   created_at: string;
   updated_at: string;

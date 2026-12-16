@@ -61,6 +61,14 @@ func Register(
 	m.HandleFunc("POST /admin/provider-models/{id}/prices", handleCreateModelPrice(store, src))
 	m.HandleFunc("DELETE /admin/model-prices/{id}", handleDeleteModelPrice(store, src))
 
+	// 上游模型组：同一 (provider, model_id) 下按凭据变体成组，模型级字段与价目组级同步。
+	m.HandleFunc("POST /admin/provider-model-groups", handleCreateModelGroup(store, src))
+	m.HandleFunc("PUT /admin/provider-model-groups/{id}", handleUpdateModelGroup(store, src))
+	m.HandleFunc("DELETE /admin/provider-model-groups/{id}", handleDeleteModelGroup(store, src))
+	m.HandleFunc("POST /admin/provider-model-groups/{id}/prices", handleCreateModelGroupPrice(store, src))
+	m.HandleFunc("DELETE /admin/provider-model-groups/{id}/prices/{price_id}", handleDeleteModelGroupPrice(store, src))
+	m.HandleFunc("POST /admin/provider-model-groups/{id}/variants", handleCreateModelGroupVariant(store, src))
+
 	// 下游模型（service models）：对外模型名 + 路由策略 + 关联边。
 	m.HandleFunc("GET /admin/service-models", handleListServiceModels(store))
 	m.HandleFunc("POST /admin/service-models", handleCreateServiceModel(store))

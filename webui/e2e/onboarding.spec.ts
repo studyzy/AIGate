@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { login, providerModelID } from "./helpers";
+import { createCredentialInDialog, login, providerModelID } from "./helpers";
 
 test("guides an empty install to a working key", async ({ page, request }) => {
   await login(page);
@@ -12,18 +12,19 @@ test("guides an empty install to a working key", async ({ page, request }) => {
   await page.getByRole("button", { name: "New provider" }).click();
   await page.getByLabel("Provider", { exact: true }).fill("openai");
   await page.getByLabel("Endpoint").fill("http://127.0.0.1:19090/v1");
-  await page.getByLabel("Credential name").fill("e2e-cred");
-  await page.getByPlaceholder("sk-...").fill("sk-mock");
+  await createCredentialInDialog(page, "e2e-cred");
   await page.getByRole("button", { name: "Fetch models" }).click();
   await expect(page.getByRole("checkbox", { name: "mock-model-e2e" })).toBeChecked();
   await expect(page.getByRole("checkbox", { name: "mock-model-fallback" })).toBeChecked();
   await page.getByRole("checkbox", { name: "mock-model-rich" }).uncheck();
   await page.getByRole("button", { name: "Save" }).click();
 
-  const providerRow = page.getByText("openai", { exact: true }).first();
+  const providerRow = page.getByTestId("provider-row-openai");
   await expect(providerRow).toBeVisible();
-  await providerRow.click();
-  await expect(page.getByText("mock-model-e2e").first()).toBeVisible();
+  await providerRow.getByText("openai", { exact: true }).click();
+  const modelRow = page.getByTestId("model-row-mock-model-e2e");
+  await expect(modelRow).toBeVisible();
+  await modelRow.getByRole("button", { name: "Expand" }).click();
   await page.getByRole("button", { name: "Test connectivity" }).first().click();
   // 探测是真实对话请求：toast 里必须出现上游回复内容，而不是只报「连通」。
   await expect(page.getByText(/upstream replied: hello/i).first()).toBeVisible();

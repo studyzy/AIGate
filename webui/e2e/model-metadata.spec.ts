@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { login } from "./helpers";
+import { createCredentialInDialog, login } from "./helpers";
 
 test("fetched model capabilities are shown and saved", async ({ page }) => {
   await login(page);
@@ -8,8 +8,7 @@ test("fetched model capabilities are shown and saved", async ({ page }) => {
   await page.getByRole("button", { name: "New provider" }).click();
   await page.getByLabel("Provider", { exact: true }).fill("metadata-provider");
   await page.getByLabel("Endpoint").fill("http://127.0.0.1:19090/v1");
-  await page.getByLabel("Credential name").fill("metadata-cred");
-  await page.getByPlaceholder("sk-...").fill("sk-mock");
+  await createCredentialInDialog(page, "metadata-cred");
 
   await page.getByRole("button", { name: "Fetch models" }).click();
   const summary = page.getByTestId("fetch-meta-mock-model-rich");
