@@ -17,7 +17,9 @@ package proxy
 // 口径与上游限流层一致（本次算入后超过限额才算超限），避免把请求路由到必然 429 的候选。
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 
 	"aigate/internal/model"
 )
@@ -50,4 +52,22 @@ func filterByUpstreamLimits(
 		out = append(out, c)
 	}
 	return out
+}
+
+// validateEmptyStrategyConfig 校验「无配置项」策略的原始配置：空串或空对象合法，
+// 未知字段与非 JSON 值一律拒绝；"null" 反序列化为空 map，按空配置接受。
+func validateEmptyStrategyConfig(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		return fmt.Errorf("invalid config: %w", err)
+	}
+	if len(m) > 0 {
+		for k := range m {
+			return fmt.Errorf("invalid config: unknown field %q", k)
+		}
+	}
+	return nil
 }
