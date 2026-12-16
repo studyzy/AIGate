@@ -197,7 +197,8 @@ func (m *memoryMetrics) finish(providerModelID uint, leaseID string, outcome Out
 		st.lastFailure = time.Time{}
 		st.coolUntil = time.Time{}
 	case OutcomeFailure:
-		if st.lastFailure.IsZero() || now.Sub(st.lastFailure) > failureWindow {
+		// 恰好 elapsed == failureWindow 时清零，与 Redis 失败计数 key 的 60s TTL 边界一致。
+		if st.lastFailure.IsZero() || !now.Before(st.lastFailure.Add(failureWindow)) {
 			st.failures = 0
 		}
 		st.failures++

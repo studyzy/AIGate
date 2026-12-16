@@ -138,6 +138,29 @@ func TestMemoryFailureWindowExpiresAfter60s(t *testing.T) {
 	}
 }
 
+func TestMemoryFailureWindowBoundaryAtExactly60s(t *testing.T) {
+	m, clock := newClockMemory(t)
+	ctx := context.Background()
+
+	// 恰好 60s：Redis 的失败计数 key 已过期（SET EX 60），内存实现必须同样清零。
+	m.Begin(ctx, 8).Finish(OutcomeFailure)
+	m.Begin(ctx, 8).Finish(OutcomeFailure)
+	clock.Advance(failureWindow)
+	m.Begin(ctx, 8).Finish(OutcomeFailure)
+	if m.Snapshot(ctx, []uint{8})[8].Cooldown {
+		t.Fatal("at exactly failureWindow the count must reset (matches Redis key expiry)")
+	}
+
+	// 窗口内仍有 1ns 余量时继续累计到阈值。
+	m.Begin(ctx, 9).Finish(OutcomeFailure)
+	m.Begin(ctx, 9).Finish(OutcomeFailure)
+	clock.Advance(failureWindow - time.Nanosecond)
+	m.Begin(ctx, 9).Finish(OutcomeFailure)
+	if !m.Snapshot(ctx, []uint{9})[9].Cooldown {
+		t.Fatal("just inside failureWindow failures must accumulate to cooldown")
+	}
+}
+
 func TestMemoryCooldownExpiresAfter30s(t *testing.T) {
 	m, clock := newClockMemory(t)
 	ctx := context.Background()
