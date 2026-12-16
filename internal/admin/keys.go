@@ -17,7 +17,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -89,12 +88,20 @@ func handleCreateKey(store *model.Store) http.HandlerFunc {
 			httpx.WriteError(w, http.StatusBadRequest, "tpm_limit must not be negative")
 			return
 		}
-		rpm, msg := resolveModelRateLimitMaps(r.Context(), store, req.ModelRPMLimit, "model_rpm_limit")
+		rpm, msg, err := resolveModelRateLimitMaps(r.Context(), store, req.ModelRPMLimit, "model_rpm_limit")
+		if err != nil {
+			writeInternalError(w, err)
+			return
+		}
 		if msg != "" {
 			httpx.WriteError(w, http.StatusBadRequest, msg)
 			return
 		}
-		tpm, msg := resolveModelRateLimitMaps(r.Context(), store, req.ModelTPMLimit, "model_tpm_limit")
+		tpm, msg, err := resolveModelRateLimitMaps(r.Context(), store, req.ModelTPMLimit, "model_tpm_limit")
+		if err != nil {
+			writeInternalError(w, err)
+			return
+		}
 		if msg != "" {
 			httpx.WriteError(w, http.StatusBadRequest, msg)
 			return
@@ -288,20 +295,32 @@ func handleUpdateKey(store *model.Store) http.HandlerFunc {
 			}
 			var rpm, tpm map[uint]int
 			if req.ModelRPMLimit != nil {
-				var msg string
-				rpm, msg = resolveModelRateLimitMaps(r.Context(), store, *req.ModelRPMLimit, "model_rpm_limit")
+				resolved, msg, err := resolveModelRateLimitMaps(
+					r.Context(), store, *req.ModelRPMLimit, "model_rpm_limit",
+				)
+				if err != nil {
+					writeInternalError(w, err)
+					return
+				}
 				if msg != "" {
 					httpx.WriteError(w, http.StatusBadRequest, msg)
 					return
 				}
+				rpm = resolved
 			}
 			if req.ModelTPMLimit != nil {
-				var msg string
-				tpm, msg = resolveModelRateLimitMaps(r.Context(), store, *req.ModelTPMLimit, "model_tpm_limit")
+				resolved, msg, err := resolveModelRateLimitMaps(
+					r.Context(), store, *req.ModelTPMLimit, "model_tpm_limit",
+				)
+				if err != nil {
+					writeInternalError(w, err)
+					return
+				}
 				if msg != "" {
 					httpx.WriteError(w, http.StatusBadRequest, msg)
 					return
 				}
+				tpm = resolved
 			}
 			rateLimitRows = mergeModelRateLimitRows(
 				existing, rpm, tpm, req.ModelRPMLimit != nil, req.ModelTPMLimit != nil,
@@ -467,33 +486,33 @@ func normalizeKeyRules(raw string) (string, error) {
 	return normalizeRulesJSON("token_quota_rules", raw)
 }
 
-// resolveModelRateLimitMaps 把「下游名 → 上限」解析成「service_model_id → 上限」，
-// 返回英文错误文案（空串 = 通过）；下游名按归一化口径匹配，与数据面一致。
+// resolveModelRateLimitMaps 把「下游名 → 上限」解析成「service_model_id → 上限」：
+// 返回英文错误文案（空串 = 通过）与存储故障错误；下游名按归一化口径匹配，与数据面一致。
+// 只有真正查不到的下游名才是 400，其余存储故障由调用方按 500 处理。
 func resolveModelRateLimitMaps(
 	ctx context.Context,
 	store *model.Store,
 	in map[string]int,
 	field string,
-) (map[uint]int, string) {
+) (map[uint]int, string, error) {
 	out := make(map[uint]int, len(in))
 	for name, limit := range in {
 		if strings.TrimSpace(name) == "" {
-			return nil, field + " key must not be empty"
+			return nil, field + " key must not be empty", nil
 		}
 		if limit < 0 {
-			return nil, field + " must not be negative"
+			return nil, field + " must not be negative", nil
 		}
 		svc, err := store.GetServiceModelByNameKey(ctx, model.NormalizeServiceModelName(name))
 		if err != nil {
-			// 存储故障不回显细节：按未知下游名拒绝（不外泄内部错误）。
-			if !model.IsNotFound(err) {
-				slog.Error("resolve service model name", "name", name, "error", err)
+			if model.IsNotFound(err) {
+				return nil, fmt.Sprintf("unknown service model %q", name), nil
 			}
-			return nil, fmt.Sprintf("unknown service model %q", name)
+			return nil, "", fmt.Errorf("resolve service model name %q: %w", name, err)
 		}
 		out[svc.ID] = limit
 	}
-	return out, ""
+	return out, "", nil
 }
 
 // mergeModelRateLimitRows 按指标整体替换：对既有行与两张解析后映射的 ID 并集，
