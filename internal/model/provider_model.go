@@ -64,7 +64,10 @@ type ProviderModel struct {
 	BillingMode       string `gorm:"size:32;not null;default:'per_token'"`
 	CustomHTTPHeaders string `gorm:"type:text;not null"` // JSON 对象字符串
 	QuotaDay          int    `gorm:"not null;default:-1"`
-	Enabled           bool   `gorm:"not null;default:true"`
+	// RPMLimit / TPMLimit 上游模型每分钟请求数 / token 上限；0 = 不限。
+	RPMLimit int  `gorm:"not null;default:0"`
+	TPMLimit int  `gorm:"not null;default:0"`
+	Enabled  bool `gorm:"not null;default:true"`
 	// Currency 模型计价币种（ISO 4217 三位大写）；空串表示未配置，不参与金额记账。
 	Currency string `gorm:"size:3;not null;default:''"`
 	// EnablePeakPricing 是否启用峰谷定价；关闭时所有请求都按 offpeak_* 三列计价。
@@ -160,10 +163,11 @@ func (s *Store) CountProviderModelTargets(ctx context.Context, id uint) (int64, 
 // ErrServiceModelNotFound 表示下游模型不存在。
 var ErrServiceModelNotFound = errors.New("service model not found")
 
-// DeleteServiceModel 删除下游模型并在**同一事务**内级联清理它引用的三类关联行：
-// service_model_targets、api_key_service_models 与 guardrail_bindings（scope=model）。
+// DeleteServiceModel 删除下游模型并在**同一事务**内级联清理它引用的四类关联行：
+// service_model_targets、api_key_service_models、api_key_model_rate_limits
+// 与 guardrail_bindings（scope=model）。
 //
-// 为什么级联而不是拒绝：这三类行都是「从属于该下游名」的附属数据（候选边、可见性、
+// 为什么级联而不是拒绝：这些行都是「从属于该下游名」的附属数据（候选边、可见性、限流、
 // 护栏作用域），下游名消失后它们没有任何独立意义，留着只会变成幽灵引用。
 // 反过来，上游模型（provider model）被删除时必须拒绝（见 CountProviderModelTargets），
 // 因为上游是独立实体、可能同时服务多个下游名。
@@ -176,6 +180,9 @@ func (s *Store) DeleteServiceModel(ctx context.Context, id uint) error {
 		}
 		if err := tx.Where("service_model_id = ?", id).Delete(&APIKeyServiceModel{}).Error; err != nil {
 			return fmt.Errorf("delete key service model bindings: %w", err)
+		}
+		if err := tx.Where("service_model_id = ?", id).Delete(&APIKeyModelRateLimit{}).Error; err != nil {
+			return fmt.Errorf("delete api key model rate limits: %w", err)
 		}
 		// scope=model 的 target_id 指下游模型 ID（裁决 37）。
 		if err := tx.Where("scope = ? AND target_id = ?", GuardrailScopeModel, id).

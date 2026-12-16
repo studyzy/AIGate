@@ -169,7 +169,8 @@ func (s *Store) MatchTargets(ctx context.Context, serviceModelID uint, key *APIK
 				" provider_models.id AS provider_model_id, provider_models.model_id AS model_id," +
 				" provider_models.model_name AS model_name, provider_models.provider AS provider," +
 				" provider_models.model_type AS model_type, provider_models.currency AS currency," +
-				" provider_models.context_window AS context_window").
+				" provider_models.context_window AS context_window," +
+				" provider_models.rpm_limit AS rpm_limit, provider_models.tpm_limit AS tpm_limit").
 			Order("service_model_targets.priority ASC, service_model_targets.provider_model_id ASC").
 			Scan(&out).Error
 		if err != nil {
