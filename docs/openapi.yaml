@@ -583,7 +583,7 @@ paths:
         | 字段 | 类型 | 缺省 | 说明 |
         |---|---|---|---|
         | `store` | bool | `true` | 是否把本轮的累积对话落库。非布尔值 → 400 `invalid store`。 |
-        | `previous_response_id` | string | — | 以该 ID 的历史为前缀续接。行不存在或不属于本用户 → 404 `previous response not found`（两者逐字节一致）。 |
+        | `previous_response_id` | string | — | 以该 ID 的历史为前缀续接。行不存在或不属于本用户 → 404 `previous response not found`（两者原样节一致）。 |
         | `conversation` | string 或 `{"id": "..."}` | — | 以会话中最新完成的一行为前缀续接；会话尚无可用行时按新会话处理。与 `previous_response_id` 互斥 → 400 `previous_response_id and conversation are mutually exclusive`。 |
         | `background` | bool | `false` | 为 `true` 时立即返回 `queued` 对象，后台执行；`store` 恒为 `true`，显式 `store: false` → 400 `background requires store to be true`。非布尔值 → 400 `invalid background`。 |
 
@@ -772,6 +772,10 @@ paths:
     post:
       tags: [admin]
       summary: 创建上游模型
+      description: |
+        创建上游模型；同一事务内为它的 `(provider, model_id)` 组 ensure 自动创建的服务模型与
+        `auto_created=true` 全局候选边（见 `ServiceModel` 与「自动创建的服务模型」说明）。
+        默认服务模型名与既有实例冲突时，创建仍成功，仅记录 warning 并跳过自动 ensure。
       security:
         - bearerAuth: []
       requestBody:
@@ -824,6 +828,8 @@ paths:
       summary: 局部更新上游模型
       description: |
         仅更新请求中出现的字段。`credential_id` 是唯一的凭据引用（`0` 解除引用）。
+        修改 `provider` / `model_id` 会把该模型组的自动服务模型归属键迁到新
+        `(provider, model_id)`（不改服务模型名、不迁移关联边）；新键已被占用只告警。
         跨 chat/decision 族修改 `model_type` 时，若该模型仍被任意下游服务模型的关联边引用，
         返回 400 `model is a target of N service model(s); detach it before changing model_type family`。
       security:
@@ -853,8 +859,9 @@ paths:
       tags: [admin]
       summary: 删除上游模型
       description: |
-        被下游服务模型的关联边引用时拒绝删除（409 `provider model is referenced by N service
-        model target(s); detach them before deleting`）。价目快照与费率行随上游模型在同一事务内
+        同一事务内先只清理该行 `auto_created=true` 的候选边；若仍有手工关联边引用，则整体拒绝
+        并返回 409 `provider model is referenced by N service model target(s); detach them before
+        deleting`。该模型组的自动服务模型保留（不随上游删除而删除）。价目快照与费率行随上游模型在同一事务内
         **级联删除**，即使历史 `llm_usage_logs.price_id` 引用了这些快照；用量明细行与
         `ai_model_price_corrections` 纠错审计行保留。直接调用 `DELETE /admin/model-prices/{id}`
         仍保留 409 已计费用量保护。
@@ -1229,7 +1236,8 @@ paths:
       summary: 创建模型组的凭据变体（事务）
       description: |
         按 `(provider, model_id)` 组成一个模型组，为 `credential_ids` 中每个去重后的凭据各创建一行
-        `provider_models`（同一事务）。`credential_ids` 必填且非空，重复项按首次出现顺序去重；
+        `provider_models`（同一事务），并为该组 ensure 自动创建的服务模型与 `auto_created=true`
+        候选边（默认名冲突只告警）。`credential_ids` 必填且非空，重复项按首次出现顺序去重；
         `0` 表示无凭据，不能与正数凭据混用；正数凭据必须存在。
       security:
         - bearerAuth: []
@@ -1300,8 +1308,9 @@ paths:
         删除整组全部变体及其价目快照与费率行（同一事务）。即使历史 `llm_usage_logs.price_id` 引用
         组内快照也会**级联删除**；用量明细行与 `ai_model_price_corrections` 纠错审计行保留。直接调用
         `DELETE /admin/model-prices/{id}` 或 `DELETE /admin/provider-model-groups/{id}/prices/{price_id}`
-        仍保留 409 已计费用量保护。任一变体被下游服务模型关联边引用时整体拒绝，返回
-        409 `provider model is referenced by N service model target(s); detach them before deleting`。
+        仍保留 409 已计费用量保护。先清理各变体 `auto_created=true` 的自动候选边；若任一变体仍被
+        手工关联边引用则整体拒绝，返回 409 `provider model is referenced by N service model
+        target(s); detach them before deleting`。该组的自动服务模型保留。
       security:
         - bearerAuth: []
       responses:
@@ -1466,7 +1475,8 @@ paths:
       summary: 为模型组新增凭据变体
       description: |
         在一个事务内新增变体：复制目标行的模型级字段与代表行当前生效的价目快照；`url` 为空时复制代表行
-        的 `url`。同组已存在相同 `credential_id` 的变体时返回 409。
+        的 `url`。同组已存在相同 `credential_id` 的变体时返回 409。新增变体同时 ensure 该组的自动
+        创建服务模型并挂上 `auto_created=true` 候选边（默认名冲突只告警）。
       security:
         - bearerAuth: []
       requestBody:
@@ -1517,7 +1527,8 @@ paths:
       summary: 创建下游服务模型
       description: |
         `name` 归一化为 `name_key` 后全局唯一；重复返回 409 `a service model with the same name already exists`。
-        `routing_strategy` 必填且须为已注册策略，`routing_strategy_args` 由策略校验并规范化。
+        `routing_strategy` 必填且须为已注册策略（`decision` / `simple-shuffle` / `least-busy` /
+        `latency-based` / `usage-based` / `cost-based`），`routing_strategy_args` 由策略校验并规范化。
       security:
         - bearerAuth: []
       requestBody:
@@ -1702,7 +1713,9 @@ paths:
       summary: 新建下游服务模型的关联边
       description: |
         四元组 `(service_model_id, provider_model_id, scope, scope_id)` 唯一；重复返回 409
-        `this provider model is already a target in the same scope`。
+        `this provider model is already a target in the same scope`。请求体没有 weight 与
+        `auto_created` 字段：权重配置在所属服务模型的 `routing_strategy_args`，手工创建的边
+        `auto_created=false`。
       security:
         - bearerAuth: []
       requestBody:
@@ -2961,8 +2974,11 @@ paths:
       tags: [admin]
       summary: 存量一次性导入（分组 / 用户 / 凭据 / 上下游模型 / 关联边 / 密钥）
       description: |
-        按 `user_groups → users → credentials → provider_models → service_models → targets → keys`
-        顺序导入，后者的引用可指向本次刚创建的实体。
+        按 `user_groups → users → credentials → provider_models → service_models → targets →
+        auto service models → keys` 顺序导入，后者的引用可指向本次刚创建的实体；
+        `auto service models` 步骤在显式 `service_models` / `targets` 之后执行，为本次新建的每个
+        `(provider, model_id)` 组 ensure 自动服务模型与 `auto_created=true` 候选边（显式同名服务模型
+        优先，冲突记为 `skipped` 告警，不计入 errors）。
 
         幂等键：`user_groups.name`、`users.name`、`credentials.name`、
         `provider_models.(provider,model_id)`、`service_models.name_key`、
@@ -2974,6 +2990,11 @@ paths:
         请求本身成功即返回 200，逐条结果在 `summary` / `details` 中。
 
         `dry_run=true` 只返回将执行的动作计划而不写库。
+
+        自动创建的服务模型 / 候选边在 `details` 中以 `service_model` / `target` 记录；
+        名称键冲突记 `service_model` `skipped`，`message` 为
+        `auto service model skipped: name key already taken`。`dry_run=true` 也会报告计划中的
+        自动 `created` / `skipped` 明细。
 
         `keys[].token` 为明文，导入时立即转为哈希与前缀存储；**明文不落库、不出现在响应或日志中**
         （`details[].ref` 仅为展示前缀）。
@@ -6155,7 +6176,7 @@ components:
             - `"cost"`：窗口内 `SUM(cost_platform_nanos)` 与 `limit × 1_000_000_000` 比较，
               `limit` 是结算币种的**整单位金额**，上限 `9,223,372,036`。
 
-            写入时 `unit=token`（含空串）会被规范化为省略该键，故存量规则文本逐字节不变。
+            写入时 `unit=token`（含空串）会被规范化为省略该键，故存量规则文本原样节不变。
             429 响应的 `unit` / `currency` 告诉你本次拒绝的口径。
         global_token_quota_rules:
           type: string
@@ -6815,7 +6836,11 @@ components:
 
     ServiceModel:
       type: object
-      description: 下游服务模型（对外模型名 + 路由配置）。
+      description: |
+        下游服务模型（对外模型名 + 路由配置）。每个 `(provider, model_id)` 模型组还会被自动维护一个
+        服务模型（内部归属键 `auto_key` 不对外暴露；默认名 `<provider>/<model_id>`，超 191 rune 时
+        截断并追加 `auto_key` 前缀哈希；默认 `routing_strategy=simple-shuffle`、策略参数 `{}`；
+        手工同名实例不会被接管）。自动创建的候选边以 `auto_created=true` 出现在 targets 中。
       properties:
         id:
           type: integer
@@ -6835,10 +6860,20 @@ components:
           type: boolean
         routing_strategy:
           type: string
-          description: 策略名；当前唯一注册为 decision
+          description: |
+            已注册策略名：`decision`、`simple-shuffle`、`least-busy`、`latency-based`、`usage-based`
+            或 `cost-based`。策略名与参数名是 AIGate 自己的命名，语义沿用常见路由策略，配置自成体系
+            （没有 `ttl`/`ttft_percentile`；`priority` 不是硬分档）。
         routing_strategy_args:
           type: string
-          description: 策略私有配置 JSON 字符串
+          description: |
+            策略私有配置 JSON 字符串，写入前由策略校验并规范化，未知字段返回 400。
+            `simple-shuffle` 接受 `{"weights":{"<provider_model_id>":1..10000},"default_weight":1..10000}`
+            （权重 key 为规范的正十进制 `provider_model_id`；缺省权重用 `default_weight`，默认 1；
+            空输入规范化为 `{"weights":{},"default_weight":1}`）。
+            `latency-based` 接受 `max_samples`（1..50，默认 10）与 `buffer_percent`（0..100，默认 0）。
+            `least-busy` / `usage-based` / `cost-based` 只接受 `{}`。
+            `decision` 的字段见 API 文档 §3.11。
         context_window:
           type: integer
         max_output_tokens:
@@ -6931,7 +6966,9 @@ components:
 
     ServiceModelTarget:
       type: object
-      description: 下游服务模型到上游模型的关联边，承载作用域与顺序元数据。
+      description: |
+        下游服务模型到上游模型的关联边，承载作用域与顺序元数据。边上**没有 weight 字段**；
+        路由权重配置在所属服务模型的 `routing_strategy_args`。
       properties:
         id:
           type: integer
@@ -6953,6 +6990,10 @@ components:
           description: 同档内有序；多个上游可同优先级（按 `(priority, provider_model_id)` 稳定排序）
         enabled:
           type: boolean
+        auto_created:
+          type: boolean
+          readOnly: true
+          description: 由自动创建/维护流程产生的候选边为 true；手工创建为 false。只读，创建/更新请求中的该字段会被忽略
         created_at:
           type: string
           format: date-time
@@ -6962,6 +7003,7 @@ components:
 
     ServiceModelTargetCreateRequest:
       type: object
+      description: 手工新建关联边；没有 weight 与 `auto_created` 字段（`auto_created` 固定落为 false）。
       properties:
         provider_model_id:
           type: integer
@@ -6985,6 +7027,7 @@ components:
 
     ServiceModelTargetUpdateRequest:
       type: object
+      description: 局部更新关联边；没有 weight 与 `auto_created` 字段。
       properties:
         provider_model_id:
           type: integer
@@ -7014,7 +7057,7 @@ components:
               key: { type: string }
               type:
                 type: string
-                enum: [string, int, bool, enum, model]
+                enum: [string, int, bool, enum, model, json]
               title: { type: string }
               description: { type: string }
               default: {}
@@ -7035,7 +7078,10 @@ components:
         model_name: { type: string }
         cause:
           type: string
-          description: 判定原因（single_candidate / short_circuit / llm_classifier / first_candidate）
+          description: |
+            判定原因：`single_candidate` / `short_circuit` / `llm_classifier` / `simple_shuffle` /
+            `least_busy` / `latency_based` / `usage_based` / `cost_based` / `first_candidate`
+            （策略无法给出可用结论时按 `(priority, provider_model_id)` 回退到首个候选）。
         detail:
           type: object
           additionalProperties: true
@@ -7251,8 +7297,11 @@ components:
       type: object
       description: |
         一次导入的条目集合；处理顺序固定为
-        `user_groups → users → credentials → provider_models → service_models → targets → keys`，
-        后者可引用本次刚创建的实体。`dry_run=true` 时只做校验与计划，不写入任何数据。
+        `user_groups → users → credentials → provider_models → service_models → targets →
+        auto service models → keys`，后者可引用本次刚创建的实体。`auto service models` 在显式
+        `service_models` / `targets` 之后执行，为本次新建的每个 `(provider, model_id)` 组 ensure
+        自动服务模型与 `auto_created=true` 候选边（显式同名服务模型优先；冲突记为 `skipped` 告警）。
+        `dry_run=true` 时只做校验与计划，不写入任何数据，但会报告计划中的自动创建明细。
       properties:
         dry_run:
           type: boolean
@@ -7351,9 +7400,29 @@ components:
         enabled:
           type: boolean
           default: true
+        context_window:
+          type: integer
+          minimum: 0
+          description: 可选能力声明；校验同 `POST /admin/provider-models`，并复制到自动创建的服务模型
+        max_output_tokens:
+          type: integer
+          minimum: 0
+          description: 可选能力声明；校验同 `POST /admin/provider-models`，并复制到自动创建的服务模型
+        supports_image:
+          type: boolean
+          description: 可选能力声明；复制到自动创建的服务模型
+        effort_levels:
+          type: array
+          description: 可选；校验与归一化同 `POST /admin/provider-models`，并复制到自动创建的服务模型
+          items:
+            type: string
+            enum: [none, minimal, low, medium, high, xhigh, max]
         compat_options:
           $ref: '#/components/schemas/ModelCompatOptions'
-      description: 幂等键为 `(provider, model_id)`；模型行不保存密钥，凭据按名引用。
+      description: |
+        幂等键为 `(provider, model_id)`；模型行不保存密钥，凭据按名引用。能力字段（`context_window`、
+        `max_output_tokens`、`supports_image`、`effort_levels`）缺省为 0/false/空，并复制到该组自动
+        创建的服务模型。
 
     ImportServiceModel:
       type: object
@@ -7409,7 +7478,10 @@ components:
         enabled:
           type: boolean
           default: true
-      description: 幂等键为 `(service_model name_key, (provider, model_id), scope, scope_id)`。
+      description: |
+        幂等键为 `(service_model name_key, (provider, model_id), scope, scope_id)`。没有 weight 与
+        `auto_created` 字段；导入的手工边 `auto_created=false`，路由权重在所属服务模型的
+        `routing_strategy_args` 中配置。
 
     ImportKey:
       type: object
@@ -7449,7 +7521,8 @@ components:
           enum: [created, skipped, error]
         message:
           type: string
-          description: 仅 `action=error` 时给出原因
+          description: >-
+            错误原因；自动创建名称冲突的 `skipped` 告警也会带 `message`（`auto service model skipped: name key already taken`）
       required: [kind, ref, action]
 
     ImportSummary:
@@ -7977,7 +8050,7 @@ components:
           description: '`llm_enrichment` 使用的 chat 模型'
         name_prefix:
           type: string
-          description: 逐字前加在模板产出的护栏名前
+          description: 原样前加在模板产出的护栏名前
 
     GuardrailInstantiateResult:
       type: object

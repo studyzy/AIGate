@@ -9,7 +9,80 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Auto-created service models.** Every `(provider, model_id)` group now gets an automatically
+  maintained service model: default name `<provider>/<model_id>` (truncated by rune and suffixed
+  with `-` plus the first 12 hex characters of `auto_key` when the name or normalised key would
+  exceed 191 runes), `display_name` from the upstream `model_name` (or `model_id` when empty),
+  `enabled=true`, `routing_strategy=simple-shuffle`, `routing_strategy_args="{}"`, capability
+  fields (`context_window`, `max_output_tokens`, `supports_image`, `effort_levels`) copied from
+  the upstream, and one `auto_created=true` `global` target edge per variant. Ownership uses the
+  internal `service_models.auto_key` (`sha256(provider + "\x00" + model_id)`, hex), which is not
+  exposed by the API. A manually created service model of the same name is never taken over,
+  renamed or given edges: the automatic ensure is skipped with a warning (import records a
+  `skipped` detail with message `auto service model skipped: name key already taken`). Creating
+  a provider model, model group or group variant, importing provider models (after explicit
+  `service_models` / `targets`), and a one-time startup backfill all ensure the instance. Ensure
+  never overwrites an administrator's name, strategy, strategy args, capabilities or `enabled`.
+  Renaming upstream `provider` / `model_id` migrates `auto_key`; deleting an upstream model,
+  variant or group removes only `auto_created=true` edges (manual edges still return `409`) and
+  retains the auto-created service model. A deleted auto-created instance can be recreated by a
+  later provider-model/group/variant creation or re-import, but the one-time backfill
+  (`settings.auto_service_model_backfill_v1`) does not run again.
+- **Built-in routing strategies.** `simple-shuffle`, `latency-based`, `least-busy`, `usage-based`
+  and `cost-based` are registered alongside `decision`, all driven by the routing instance's
+  `routing_strategy_args` JSON. `simple-shuffle` accepts
+  `{"weights":{"<provider_model_id>":1..10000},"default_weight":1..10000}` (canonical positive
+  base-10 `provider_model_id` keys; a missing candidate weight uses `default_weight`, default
+  `1`; unknown fields rejected; empty input accepted and normalised to
+  `{"weights":{},"default_weight":1}`). `latency-based` accepts `max_samples` (1..50, default
+  `10`) and `buffer_percent` (0..100, default `0`). `least-busy`, `usage-based` and `cost-based`
+  accept `{}` only. Strategy names and arguments are AIGate's own: semantics are borrowed from
+  common routing practice; the configuration is self-contained (no `ttl` / `ttft_percentile`;
+  `priority` is an ordering hint, not a hard tier; weights live in the routing instance JSON, not
+  on targets). `GET /admin/service-models/strategies` now emits `json` field types for the
+  strategy form, and preview `cause` gains `simple_shuffle`, `least_busy`, `latency_based`,
+  `usage_based` and `cost_based`.
+- **`auto_created` on target edges.** Service-model target responses expose read-only
+  `auto_created`; target create/update requests accept neither `auto_created` nor a weight.
+  `POST /admin/import` `provider_models[]` accepts optional `context_window`,
+  `max_output_tokens`, `supports_image` and `effort_levels` (validated like
+  `POST /admin/provider-models`) and copies them to the auto-created service model. Import
+  ensures auto service models after explicit entries, reports planned/created auto entries in
+  `details` (also under `dry_run=true`), and records manual name conflicts as `skipped` warnings.
+- **WebUI service-model routing form.** New service models default to `simple-shuffle`; strategy
+  `json` fields render as editable JSON textareas, and auto-created target edges carry an
+  "Auto" badge. Creating or updating a provider model invalidates the service-model cache.
 - **WebUI 亮色/暗色主题**：支持亮色、暗色与跟随系统三态，配色实现 DSH Web 的 token；切换控件位于顶栏语言切换旁与登录页右上角，偏好记忆在 `localStorage` 的 `aigate.ui.theme`（默认跟随系统），首屏内联脚本避免加载时闪白。
+
+### Changed
+
+- **Upstream model lifecycle now maintains service models.** Creating a provider model, model
+  group or variant atomically ensures the group's auto-created service model and
+  `auto_created=true` edges. Deleting an upstream model, variant or group first removes only
+  its `auto_created` edges; remaining manual edges still reject the delete with `409`, and the
+  auto-created service model is retained. Renaming `provider` / `model_id` re-keys the
+  auto-created service model without renaming it or moving edges. Manual same-name service
+  models are never hijacked.
+- **Import processing order.** `POST /admin/import` now runs
+  `user_groups → users → credentials → provider_models → service_models → targets → auto service models → keys`;
+  explicit `service_models` / `targets` win over auto-created entries. Target edges imported by
+  any path carry no weight; weights are only in `routing_strategy_args`.
+- **Service model strategy contract.** `docs/API.md`, `docs/API.zh-CN.md` and
+  `docs/openapi.yaml` now document the six strategies, the per-strategy
+  `routing_strategy_args` schemas, the new preview causes and the read-only `auto_created`
+  target field.
+
+### Database migration
+
+- **MySQL: `sql/20261216-auto-service-model.sql`.** Adds `service_models.auto_key` (`CHAR(64)
+  NULL`) with unique key `uk_service_models_auto_key`, `service_model_targets.auto_created`
+  (`TINYINT(1) NOT NULL DEFAULT 0`), and `settings.auto_service_model_backfill_v1`
+  (`TINYINT(1) NOT NULL DEFAULT 0`). The script is upgrade-only and non-idempotent (a second
+  run fails with `Duplicate column name`); run it before starting the new binary on a MySQL
+  instance whose schema predates this change. Fresh installs from the updated `sql/init.sql`
+  already contain these columns and must not run it. SQLite picks the columns up through
+  AutoMigrate. On first start the one-time backfill creates the auto-created service models
+  (name clashes are skipped with a warning; failure leaves the marker false to retry).
 
 ## [0.4.0] - 2026-12-16
 
@@ -72,8 +145,8 @@ migration and no dual-write or legacy JSON compatibility layer.
   `fx_rate_micros`; cost columns are renamed as above. MySQL instances (0.3.x or older) are
   **not supported for in-place upgrade** — back up, re-initialize from the new
   `sql/init.sql`, and recreate downstream data. SQLite dev databases are rebuilt from
-  AutoMigrate (delete the old file). 0.4.0 is fresh-install only: the `sql/2026*.sql`
-  incremental scripts (including `sql/20261216-rate-limit.sql`, which applies to pre-0.3.0
+  AutoMigrate (delete the old file). 0.4.0 is fresh-install only: the incremental scripts
+  shipped up to 0.4.0 (including `sql/20261216-rate-limit.sql`, which applies to pre-0.3.0
   instances only) must not be run against a 0.3.0 or 0.4.0 schema.
 
 ### Added

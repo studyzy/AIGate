@@ -80,14 +80,18 @@ so timestamp columns scan correctly, and set `charset=utf8mb4`.
 
 Schema changes must be kept in sync between the GORM models and `sql/init.sql`
 (the single source of truth for a fresh install): edit `sql/init.sql` directly.
-**0.4.0 does not support in-place upgrades** (0.3.0 did not either): back up any
+**0.4.0 does not support in-place upgrades from 0.3.x or older** (0.3.0 did not either): back up any
 existing MySQL instance (0.3.x or older), re-initialize it from the new
 `sql/init.sql`, and recreate the application data (models, routing, keys, etc.);
 the old schema cannot derive the new pricing tables or nano columns in place.
 SQLite dev databases are rebuilt by AutoMigrate on startup (delete the old file).
-0.4.0 is fresh-install only: the `sql/2026*.sql` incremental scripts (including
-`sql/20261216-rate-limit.sql`, which applies to pre-0.3.0 instances only) must not
-be run against a 0.3.0 or 0.4.0 schema.
+0.4.0 is fresh-install only from 0.2.x/0.3.x: the incremental scripts shipped up to
+0.4.0 (including `sql/20261216-rate-limit.sql`, which applies to pre-0.3.0 instances
+only) must not be run against a 0.3.0 or 0.4.0 schema. The one script for the
+auto-service-model release that **does** apply to a MySQL instance on the 0.4.0
+schema is `sql/20261216-auto-service-model.sql` (see "Auto service model schema
+upgrade" below); fresh installs from the updated `sql/init.sql` already include its
+columns.
 
 ## Configuration reference
 
@@ -451,7 +455,7 @@ dedicated `aigate_e2e` database, imports `sql/init.sql`, and runs the same suite
 `AIGATE_E2E_MYSQL_USE_EXISTING=1` to reuse an already running MySQL service instead. See
 `test/e2e/README.md` for prerequisites and environment overrides.
 
-## Historical: upgrading from 0.1.0 to 0.2.0 (0.2.x only; 0.4.0 has no in-place upgrade)
+## Historical: upgrading from 0.1.0 to 0.2.0 (0.2.x only; 0.4.0 is fresh-install only)
 
 MySQL deployments do **not** auto-migrate; SQLite deployments pick everything up from
 AutoMigrate at startup. On MySQL, run the scripts below **in this order** before
@@ -490,7 +494,9 @@ defaults to 200 and applies to `/v1/*` only.
 `api_key_model_rate_limits` and the rate-limit columns shipped in **0.3.0** (`sql/init.sql`
 created 24 tables then; 0.4.0 creates 26 including them). `sql/20261216-rate-limit.sql`
 applies only to MySQL instances created before 0.3.0 (pre-0.3.0 / 20261216); do not run it
-on 0.3.0 or 0.4.0 schemas. **0.4.0 is fresh-install only** — import `sql/init.sql`.
+on 0.3.0 or 0.4.0 schemas. **0.4.0 is fresh-install only** from 0.2.x/0.3.x — import
+`sql/init.sql`; the auto-service-model script below is the one that applies to a 0.4.0
+schema.
 
 ```bash
 mysql -u... -p dbname < sql/20261216-rate-limit.sql     # api_keys / provider_models rpm_limit + tpm_limit, api_key_model_rate_limits
@@ -501,3 +507,25 @@ It is an **upgrade-only, non-idempotent** script (`ALTER TABLE ... ADD COLUMN` p
 SQLite picks up the columns and the new table from AutoMigrate. The script only adds
 columns/tables and rewrites no existing rows, so with no limits configured (all `0` =
 unlimited) data-plane behaviour is unchanged.
+
+### Auto service model schema upgrade (MySQL only; 0.4.0 schema → auto-service-model release)
+
+The auto-created service model feature adds `service_models.auto_key` (`CHAR(64) NULL` with
+unique key `uk_service_models_auto_key`), `service_model_targets.auto_created` (`TINYINT(1)
+NOT NULL DEFAULT 0`), and `settings.auto_service_model_backfill_v1` (`TINYINT(1) NOT NULL
+DEFAULT 0`). On MySQL, apply the new incremental script once before starting the new binary:
+
+```bash
+mysql -u... -p dbname < sql/20261216-auto-service-model.sql # auto_key + uk_service_models_auto_key, target auto_created, backfill marker
+```
+
+This is the upgrade script for a MySQL instance created from the 0.4.0 `sql/init.sql`
+**before** these columns existed. Fresh installs from the updated `sql/init.sql` already
+contain all three columns and must not run it. It is upgrade-only and non-idempotent
+(`ALTER TABLE ... ADD COLUMN` and a new unique index); a second run fails with
+`Duplicate column name`, deliberately. SQLite picks the columns up from AutoMigrate at
+startup. The script only adds columns/indexes and rewrites no existing rows, so existing
+routing behaviour is unchanged until the new binary backfills: on first start, the
+one-time backfill (`settings.auto_service_model_backfill_v1`) creates one service model per
+existing `(provider, model_id)` group, attaches `auto_created=true` edges, skips name clashes
+with a warning, and marks the backfill done.

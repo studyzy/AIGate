@@ -116,10 +116,11 @@ Tencent Cloud AIGate 是自托管的 LLM API 网关。对外提供五个层面�
 | 已绑定，但候选集为空（最具体作用域档命中却全部上游停用/不可用） | `400 no available upstream model for this model`。不降档到更宽作用域。 |
 
 下游服务模型从 `service_model_targets` 关联边取**候选集**：按最具体匹配作用域档
-`key` > `user` > `group` > `global` 取该档全部边；由下游名的 `routing_strategy` 选出候选
-（v1 只注册 `decision` 策略，它问一个决策协议模型要最便宜且能装下请求的候选；并列与策略出错时
-按 `(priority, provider_model_id)` 排序取首个候选）。同一作用域档内优先级只是排序提示，
-不是唯一约束，多个上游可以同优先级。候选集同时就是 fallback 链：上游重试用尽失败且选中上游的
+`key` > `user` > `group` > `global` 取该档全部边；由下游名的 `routing_strategy` /
+`routing_strategy_args` 选出候选（内置策略：`decision`、`simple-shuffle`、`least-busy`、
+`latency-based`、`usage-based`、`cost-based`，见 §3.11）。并列与策略出错时按
+`(priority, provider_model_id)` 排序取首个候选。同一作用域档内优先级只是排序提示，
+不是硬分档或唯一约束，多个上游可以同优先级。候选集同时就是 fallback 链：上游重试用尽失败且选中上游的
 `compat_options.fallback` 为 `on` 时，按 `(priority, provider_model_id)` 尝试下一个候选。
 
 候选受三层开关约束：`service_models.enabled`、关联边 `service_model_targets.enabled`、
@@ -889,6 +890,13 @@ OpenAI 入口返回 `{"type":"refusal","name":...}`；System One 上游的 422 `
 的凭据首条 header 密钥实时解析（§3.2）；凭据缺失、禁用或解密失败使该候选在数据面不可用
 （`slog.Warn`，顺延下一个候选）。
 
+创建上游模型时会为它的 `(provider, model_id)` 模型组确保一个**自动创建的服务模型**，并把
+组内变体作为 `auto_created=true` 的 `global` 关联边挂到它下面（见 §3.11「自动创建的服务模型」）。
+创建模型组、新增变体时同样会执行该 ensure。通过 `PUT /admin/provider-models/{id}` 修改
+`provider` / `model_id` 会把自动服务模型的归属键同步迁到新模型组；删除模型行或变体行时，
+先只清理它自己的 `auto_created=true` 关联边，剩余手工边仍以 `409` 拒绝删除，自动服务模型
+本身保留。
+
 #### POST /admin/provider-models
 
 | 字段 | 类型 | 必填 | 默认值 | 说明 |
@@ -930,7 +938,8 @@ curl -X POST http://127.0.0.1:8080/admin/provider-models \
   }'
 ```
 
-响应 `201 Created` —— 上述模型对象。
+响应 `201 Created` —— 上述模型对象。自动服务模型及 `auto_created=true` 关联边在同一事务内
+写入；若默认名与既有服务模型冲突，创建仍成功，自动 ensure 跳过并记录 warning（见 §3.11）。
 
 | 状态码 | 条件 |
 |--------|------|
@@ -956,6 +965,8 @@ curl -X POST http://127.0.0.1:8080/admin/provider-models \
 #### PUT /admin/provider-models/{id}
 
 局部更新：只修改请求体中出现的字段（未出现的不动）。
+修改 `provider` 和/或 `model_id` 会把该模型组的自动服务模型归属键迁到新
+`(provider, model_id)`，不改服务模型名、不迁移关联边；新键已被占用时只记录 warning（见 §3.11）。
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
@@ -996,7 +1007,9 @@ curl -X PUT http://127.0.0.1:8080/admin/provider-models/1 \
 
 #### DELETE /admin/provider-models/{id}
 
-删除上游模型。仍被下游服务模型的关联边引用时拒绝：需先解除这些关联边。
+删除上游模型。同一事务内先只清理由自动创建流程产生的关联边（`auto_created=true`）；若仍有
+**手工**关联边引用该行，则什么都不删并返回 `409`，需先解除这些手工边。该模型组的自动服务
+模型会**保留**（不再需要时请显式删除）。
 
 删除会在同一事务内**级联**清理该模型的价目快照与费率行，即使历史 `llm_usage_logs.price_id`
 引用了这些快照；用量明细行与 `ai_model_price_corrections` 纠错审计行保留。直接调用
@@ -1013,7 +1026,7 @@ curl -X PUT http://127.0.0.1:8080/admin/provider-models/1 \
 | 200 | 已删除；价目快照与费率行在同一事务内级联删除（即使有历史用量引用；用量与纠错审计行保留）。 |
 | 400 | id 非法。 |
 | 404 | 模型不存在。 |
-| 409 | `provider model is referenced by N service model target(s); detach them before deleting`。 |
+| 409 | `provider model is referenced by N service model target(s); detach them before deleting`（自动边已排除后统计的剩余手工边）。 |
 
 #### POST /admin/provider-models/{id}/connectivity
 
@@ -1116,6 +1129,9 @@ OpenAI / Anthropic / Gemini 的老形状，把各路别名归一到这一套字�
 {"models": [ /* 每个去重后的 credential_id 对应一个模型对象，顺序一致 */ ]}
 ```
 
+该模型组的自动服务模型以及每个新建变体对应的 `auto_created=true` 关联边在同一事务内
+ensure；名称冲突只跳过并告警（见 §3.11）。
+
 | 状态码 | 条件 |
 |--------|------|
 | 201 | 已创建。 |
@@ -1144,7 +1160,7 @@ OpenAI / Anthropic / Gemini 的老形状，把各路别名归一到这一套字�
 
 ##### DELETE /admin/provider-model-groups/{id}
 
-在一个事务内删除组内全部变体及其全部价目快照与费率行。删除会**级联**清理，即使历史 `llm_usage_logs.price_id` 引用了这些快照；用量明细行与 `ai_model_price_corrections` 纠错审计行保留（直接调用 `DELETE /admin/provider-model-groups/{id}/prices/{price_id}` 与 `DELETE /admin/model-prices/{id}` 仍保留 `409` 已计费用量保护）。只要任一变体仍被下游服务模型的关联边引用，就不删除任何行并返回 `409 provider model is referenced by N service model target(s); detach them before deleting`。
+在一个事务内删除组内全部变体及其全部价目快照与费率行。删除会**级联**清理，即使历史 `llm_usage_logs.price_id` 引用了这些快照；用量明细行与 `ai_model_price_corrections` 纠错审计行保留（直接调用 `DELETE /admin/provider-model-groups/{id}/prices/{price_id}` 与 `DELETE /admin/model-prices/{id}` 仍保留 `409` 已计费用量保护）。自动创建流程产生的关联边（`auto_created=true`）先被清理；只要任一变体仍被**手工**关联边引用，就不删除任何行并返回 `409 provider model is referenced by N service model target(s); detach them before deleting`。该模型组的自动服务模型保留。
 
 响应 `200 OK`：
 
@@ -1220,6 +1236,7 @@ OpenAI / Anthropic / Gemini 的老形状，把各路别名归一到这一套字�
 ##### POST /admin/provider-model-groups/{id}/variants
 
 在一个事务内为模型组新增一个凭据变体。新行复制目标行的全部模型级字段，复制代表行当前生效的价目快照（如有），`url` 省略/为空时缺省用代表行的 `url`。
+新增变体同时会 ensure 该模型组的自动服务模型，并把新行挂为 `auto_created=true` 关联边（名称冲突跳过并告警，见 §3.11）。
 
 | 字段 | 类型 | 必填 | 默认值 | 说明 |
 |------|------|------|--------|------|
@@ -1929,9 +1946,12 @@ curl -X POST http://127.0.0.1:8080/admin/webhooks \
 每个实体另有各自的 `POST` 端点，`GET /admin/usage/export` 是用量明细导出，与本接口无关。
 
 **处理顺序**固定为
-`user_groups → users → credentials → provider_models → service_models → targets → keys`：
+`user_groups → users → credentials → provider_models → service_models → targets → auto service models → keys`：
 后者可引用同一请求中先前创建的实体（上游模型按名字引用凭据、路由边引用下游名与上游模型、
-密钥引用下游名）。`dry_run=true` 只做校验与计划，不写库。
+密钥引用下游名）。`dry_run=true` 只做校验与计划，不写库。`auto service models` 步骤位于
+显式 `service_models` 与 `targets` 之后：本次新建的每个 `(provider, model_id)` 模型组都会
+ensure 其自动服务模型与 `auto_created=true` 关联边（见 §3.11），因此显式导入的同名服务模型
+优先，自动 ensure 按 skipped 告警。
 
 **幂等键** —— 已存在的实体记为 `skipped`，因此重跑同一份 payload 不会产生重复数据：
 
@@ -1947,6 +1967,11 @@ curl -X POST http://127.0.0.1:8080/admin/webhooks \
 
 **同一份 payload 内**重复出现的条目按同一口径处理（第二条记为 `skipped`），因此 payload 里
 出现重复是合法的。
+
+自动服务模型及其 `auto_created` 关联边按本次新建的上游模型组维护，并在 `details` 中以
+`service_model` / `target` 记录。名称键冲突时记一条 `service_model` 的 `skipped` 告警，
+`message` 为 `auto service model skipped: name key already taken`（计入 `skipped`，不计入
+`errors`）。`dry_run=true` 同样报告计划中的自动 `created` / `skipped` 明细，但不写库。
 
 **请求体**
 
@@ -1968,6 +1993,10 @@ curl -X POST http://127.0.0.1:8080/admin/webhooks \
 | `provider_models[].model_type` | string | `openai-completions`、`anthropic-messages`、`openai-responses`、`openai-decisions`、`systemone` 或 `gemini-generate-content`。 |
 | `provider_models[].model_name` | string | 可选展示名。 |
 | `provider_models[].quota_day` / `enabled` | integer / bool | 可选；默认 `-1` / `true`。 |
+| `provider_models[].context_window` | integer | 可选能力声明；须 `>= 0`（校验同 `POST /admin/provider-models`），并复制到自动创建的服务模型。 |
+| `provider_models[].max_output_tokens` | integer | 可选能力声明；须 `>= 0`，并复制到自动创建的服务模型。 |
+| `provider_models[].supports_image` | bool | 可选能力声明；复制到自动创建的服务模型。 |
+| `provider_models[].effort_levels` | array | 可选；校验与归一化同 `POST /admin/provider-models`，并复制到自动创建的服务模型。 |
 | `provider_models[].compat_options` | object | 可选；校验同 `POST /admin/provider-models`。 |
 | `service_models[].name` | string | 必填。对外下游名；`name_key` 由它派生。 |
 | `service_models[].display_name` / `description` | string | 可选。 |
@@ -1989,6 +2018,9 @@ curl -X POST http://127.0.0.1:8080/admin/webhooks \
 上游密钥**不**在模型行里：写进 `credentials[].secrets`，再由 `provider_models[].credential`
 按名引用。
 
+导入的关联边**没有 weight 字段**，也不能设置 `auto_created`；路由权重只存在于所属服务模型的
+`routing_strategy_args`（见 §3.11），导入的手工边一律落为 `auto_created=false`。
+
 **响应**
 
 ```json
@@ -2007,6 +2039,8 @@ curl -X POST http://127.0.0.1:8080/admin/webhooks \
 - `details[].kind` 取值 `group` / `user` / `credential` / `provider_model` / `service_model` /
   `target` / `key`。
 - `details[].action` 取值 `created` / `skipped` / `error`；错误时给出 `message`。
+  自动创建同名冲突表现为 `service_model` 条目、`action=skipped`，并带 `message`
+  （`auto service model skipped: name key already taken`）。
 - `details[].ref` 只承载非敏感标识——名字、`provider/model_id`、
   `下游名→provider/model_id`（非 global 边追加 `@scope:scope_id` 后缀）、或 token 展示前缀，
   绝不含 token 明文，也绝不含密钥值。
@@ -2368,8 +2402,8 @@ curl -X POST http://127.0.0.1:8080/admin/currency-rates \
 | `name_key` | string | 只读归一化匹配键（`name` 小写、去空白、`/` `:` → `-`），全局唯一。数据面只按它匹配。 |
 | `display_name` / `description` | string | 可选。 |
 | `enabled` | bool | 停用的服务模型解析为 `unknown model`。 |
-| `routing_strategy` | string | 已注册策略名（v1：`decision`）。 |
-| `routing_strategy_args` | string | 策略私有配置 JSON。 |
+| `routing_strategy` | string | 已注册策略名：`decision`、`simple-shuffle`、`least-busy`、`latency-based`、`usage-based` 或 `cost-based`。 |
+| `routing_strategy_args` | string | 策略私有配置 JSON 字符串。写入时由策略解析、校验并规范化；未知字段会被拒绝。各策略接受的字段见下文「策略」。 |
 | `context_window` / `max_output_tokens` / `supports_image` / `effort_levels` | int / int / bool / string[] | 能力声明，仅由 `/v1/models` 展示，不参与强制。 |
 | `created_at` / `updated_at` | string | RFC 3339 时间戳。 |
 
@@ -2383,10 +2417,15 @@ curl -X POST http://127.0.0.1:8080/admin/currency-rates \
 | `scope` / `scope_id` | string / integer | `global`（默认，scope_id `0`）、`key`、`user` 或 `group`；未知作用域 → `400`。 |
 | `priority` | integer | 同一作用域档内的排序提示；多个边可同优先级。 |
 | `enabled` | bool | 边级开关。 |
+| `auto_created` | bool | 只读。由自动创建流程产生/维护的边为 `true`，手工创建的边为 `false`。创建/更新请求体不接受该字段（未知 JSON 字段会被忽略）。 |
 | `created_at` / `updated_at` | string | RFC 3339 时间戳。 |
 
 关联边唯一约束为 `(service_model_id, provider_model_id, scope, scope_id)`：同一上游不能在同一
 作用域档重复；跨档可以重复。
+关联边**没有 weight 字段**；路由权重只存在于所属服务模型的 `routing_strategy_args`
+（见下文 `simple-shuffle`）。
+
+自动创建的服务模型内部归属键 `auto_key` **不对外暴露**；它在接口响应中与普通服务模型无差别。
 
 **路由**
 
@@ -2398,7 +2437,7 @@ curl -X POST http://127.0.0.1:8080/admin/currency-rates \
 | `PUT /admin/service-models/{id}` | 局部更新；未出现字段不变。策略配置重新校验，规范化结果写回。 |
 | `DELETE /admin/service-models/{id}` | 删除：`204`。同一事务内清掉它的关联边、密钥绑定与 `guardrail_bindings.scope=model` 绑定。 |
 | `GET /admin/service-models/strategies` | 可用策略及其配置字段：`{"strategies": [...]}`。数据面未装配时返回 `503`。 |
-| `POST /admin/service-models/{id}/preview` | 用一个真实密钥跑一次该服务模型的策略判断，不发出转发请求：`{"api_key_id", "request": {...}}` → `{"service_model_id", "strategy", "provider_model_id", "model_id", "model_name", "cause", "detail"}`。`cause` 为 `single_candidate` / `short_circuit` / `llm_classifier` / `first_candidate` 之一（策略未给出可用结论时按 `(priority, provider_model_id)` 取首个候选）。`decision` 策略会真实调用决策模型。 |
+| `POST /admin/service-models/{id}/preview` | 用一个真实密钥跑一次该服务模型的策略判断，不发出转发请求：`{"api_key_id", "request": {...}}` → `{"service_model_id", "strategy", "provider_model_id", "model_id", "model_name", "cause", "detail"}`。`cause` 为 `single_candidate` / `short_circuit` / `llm_classifier` / `simple_shuffle` / `least_busy` / `latency_based` / `usage_based` / `cost_based` / `first_candidate` 之一（`first_candidate`：策略未给出可用结论时按 `(priority, provider_model_id)` 取首个候选）。`decision` 策略会真实调用决策模型。 |
 | `GET /admin/service-models/{id}/targets` | 列出关联边：`{"targets": [...]}`。 |
 | `POST /admin/service-models/{id}/targets` | 新建关联边：`{"provider_model_id", "scope", "scope_id", "priority", "enabled"}` → `201`。四元组重复 → `409 this provider model is already a target in the same scope`；`provider_model_id` 不存在 → `400 provider model N not found`。 |
 | `PUT /admin/service-models/{id}/targets/{target_id}` | 局部更新属于服务模型 `{id}` 的边；属于别的服务模型的边返回 `404 target not found`。 |
@@ -2406,17 +2445,75 @@ curl -X POST http://127.0.0.1:8080/admin/currency-rates \
 
 **策略是可插拔的。** `GET /admin/service-models/strategies` 下发每种策略的配置字段，
 客户端据此渲染表单，不需要硬编码任何策略。字段含 `key`、`type`
-（`string` | `int` | `bool` | `enum` | `model`）、`title`、`description`、`default`、
+（`string` | `int` | `bool` | `enum` | `model` | `json`）、`title`、`description`、`default`、
 `enum`、`min`、`max`、`required`。
 
 **校验。** 管理面做结构性校验——名称必填、策略必填且已注册（`400 unknown routing strategy: <名>`）、
 能力取值非负、作用域合法——再加上策略自身的校验器（必填、未知与越界字段）；两者都在写库前执行，
 因此配错的服务模型是 `400`，而不是运行期意外。`routing_strategy_args` 由策略在写入时规范化。
 
-**策略。** `decision`：用一个决策协议模型判断候选里哪个最便宜且仍能胜任。其配置项为
-`decision_model_id`（必填，`model_type` 为决策协议的 `provider_models.id`——站点级 ID，本身不进候选集）、
-`max_candidates`、`max_short_tokens`、`max_context_tokens`、`max_chars`、
-`timeout_ms`、`cooldown_seconds`、`short_circuit_enabled`。
+**策略。** 内置六种策略。策略名与 `routing_strategy_args` 字段名是 AIGate 自己的命名；
+选择语义沿用常见路由策略，配置自成体系：没有 `ttl` / `ttft_percentile` 参数，
+`priority` 不是硬分档，权重也不设置在关联边上——权重只存在于路由实例的
+`routing_strategy_args`。所有策略都会拒绝未知字段（`400`），并在写入时规范化配置。
+
+- `decision`：用一个决策协议模型判断候选里哪个最便宜且仍能胜任。配置项：
+  `decision_model_id`（必填，`model_type` 为决策协议的 `provider_models.id`——站点级 ID，
+  本身不进候选集）、`max_candidates`、`max_short_tokens`、`max_context_tokens`、
+  `max_chars`、`timeout_ms`、`cooldown_seconds`、`short_circuit_enabled`。`cause`：
+  `single_candidate`、`short_circuit`、`llm_classifier`。
+- `simple-shuffle`：按配置在本路由实例上的权重对候选加权随机。配置项：`weights`（JSON 对象，
+  键为规范的十进制正整数 `provider_model_id` 字符串——如 `"12"`，不接受 `"0"`、`"+1"`、
+  `"01"` 或带空白——值为 1..10000 的整数）与 `default_weight`（1..10000 的整数，默认 `1`，
+  `weights` 未列出的候选使用它）。空输入会被接受并规范化为
+  `{"weights":{},"default_weight":1}`。自动创建的路由实例默认使用本策略。`cause`：
+  `simple_shuffle`。
+- `least-busy`：取在途请求数最少的候选，并列随机。配置只能是 `{}`。`cause`：`least_busy`。
+- `latency-based`：在平均延迟处于最低均值 `buffer_percent`% 范围内的候选里随机选择；
+  流式取 TTFT、非流式取总延迟，对应序列为空回退另一序列，仍无样本按 `0` ms（新候选预热语义）。
+  配置项：`max_samples`（1..50 的整数，默认 `10`，每次取最近 N 个样本平均）与
+  `buffer_percent`（0..100 的整数，默认 `0`）。`cause`：`latency_based`。
+- `usage-based`：取当前 1 分钟窗口 TPM 用量最低的候选（与上游限流使用同一计数器），
+  并列随机。配置只能是 `{}`。`cause`：`usage_based`。
+- `cost-based`：取当前生效价目最低的候选；无价目的候选排在有价目候选之后，同价保持候选顺序。
+  配置只能是 `{}`。`cause`：`cost_based`。
+
+除 `decision` 外，这些策略会先过滤掉已达到上游 `rpm_limit` / `tpm_limit` 的候选（与产生
+`429` 的是同一份 1 分钟计数器）。候选集只有一个候选时返回 `single_candidate`；
+`simple-shuffle`、`least-busy`、`latency-based`、`usage-based` 在超限过滤后仅剩一个有效候选
+时也返回 `single_candidate`。策略无法给出可用结论时（包括所有候选都超上游限额、决策模型
+失败等），网关按 `(priority, provider_model_id)` 排序回退到首个候选，`cause` 为
+`first_candidate`。
+
+**自动创建的服务模型。** 为了让每个已配置的上游模型都能立即以公开名调用，网关为每个
+`(provider, model_id)` 模型组维护一个自动创建的路由实例。归属记录在内部 `auto_key`
+（`sha256(provider + "\x00" + model_id)` 的十六进制）中，不对外暴露；手工创建的服务模型没有
+`auto_key`，也不会被该流程认领。
+
+- **触发入口。** 创建上游模型（`POST /admin/provider-models`）、创建模型组、新增模型组变体、
+  导入上游模型（在显式 `service_models` / `targets` 之后），以及启动时的一次性回填。
+- **默认名。** `<provider>/<model_id>`，按普通服务模型规则归一化出 `name_key`。若名字或归一化后的
+  `name_key` 超过 191 个 rune，则截断并追加 `-` 加 `auto_key` 前 12 位十六进制作为后缀。
+- **默认值。** `display_name` = 上游 `model_name`（为空则用 `model_id`）、`enabled=true`、
+  `routing_strategy=simple-shuffle`、`routing_strategy_args="{}"`；能力字段
+  （`context_window`、`max_output_tokens`、`supports_image`、`effort_levels`）复制自上游模型。
+  组内变体挂为 `global` / `scope_id=0` / `priority=0` / `enabled=true` /
+  `auto_created=true` 的关联边。
+- **手工实例优先。** 若算出的 `name_key` 已被手工服务模型（或另一实例）占用，ensure 步骤
+  **不会**接管、改名、修改或往它下面挂边：直接跳过并记录 warning。上游模型/模型组/变体的写
+  接口仍然成功；导入时记一条 `skipped` 明细，`message` 为
+  `auto service model skipped: name key already taken`。
+- **非破坏性维护。** 自动实例存在后，ensure 只补挂缺失的 `auto_created` 关联边，绝不覆盖管理员
+  改过的名称、策略、策略参数、能力或 `enabled`，也不会在手工边已占用同一四元组时重复建边。
+- **生命周期。** 通过单行 `PUT /admin/provider-models/{id}` 重命名上游 `provider` / `model_id` 时，
+  会把自动实例的 `auto_key` 迁到新模型组，不改实例名、不迁移关联边；新键已被占用时只记录
+  warning。删除上游模型、变体行或模型组时，先只清理其 `auto_created=true` 关联边，仍有手工边时
+  返回 `409`，自动服务模型**保留**。删掉自动服务模型会移除其归属；之后新增上游/变体/模型组
+  （或重新导入）可能按默认值重建它，但一次性回填标记置位后不会复活它。
+- **一次性启动回填。** 启动时检查内部标记 `settings.auto_service_model_backfill_v1`
+  （`/admin/settings` 不暴露）。为 false 时，对所有既有 `(provider, model_id)` 模型组执行
+  ensure，名称冲突跳过并记录 warning，然后置为 true。失败只记录 warning 并保持 false，
+  下次启动重试。
 
 **计费与可观测性。** 决策调用以 `count_toward_quota = 0` 记入用量明细：成本可见，
 但不消耗用户配额。用量行同时记录 `provider_model_id`（实际服务的上游）与 `service_model_id`

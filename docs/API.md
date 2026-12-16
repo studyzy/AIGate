@@ -116,11 +116,12 @@ and there is **no** `provider/model_id` prefix disambiguation.
 
 A service model resolves its **candidates** from `service_model_targets` edges in the most
 specific matching scope tier, `key` > `user` > `group` > `global`; the selected candidate is
-chosen by the service model's `routing_strategy` (v1 ships the `decision` strategy, which
-asks a decision-protocol model for the cheapest candidate that fits the request; ties and any
-strategy error fall back to the first candidate ordered by `(priority, provider_model_id)`).
-Within one scope tier, priority is only an ordering hint, not a uniqueness constraint, so
-several upstreams may share a priority. The candidate set is also the fallback chain: when an
+chosen by the service model's `routing_strategy` / `routing_strategy_args` (built-ins:
+`decision`, `simple-shuffle`, `least-busy`, `latency-based`, `usage-based` and `cost-based`;
+see §3.11). Ties and any strategy error fall back to the first candidate ordered by
+`(priority, provider_model_id)`. Within one scope tier, priority is only an ordering hint,
+not a hard tier or a uniqueness constraint, so several upstreams may share a priority. The
+candidate set is also the fallback chain: when an
 upstream fails after retries and the selected upstream's `compat_options.fallback` is `on`,
 the next candidate is tried (see §3.11 and the `compat_options` table in §2).
 
@@ -903,6 +904,15 @@ resolved live from `credential_id`'s first header secret (§3.2); a missing, dis
 undecryptable credential makes that candidate unusable at data-plane time (`slog.Warn`, skip to
 the next candidate).
 
+Creating an upstream model also ensures an **auto-created service model** for its
+`(provider, model_id)` group, and attaches the group's variants to it as `auto_created=true`
+global target edges (see "Auto-created service models" in §3.11). The same ensure runs when a
+model group or a new variant is created. Renaming `provider` / `model_id` through
+`PUT /admin/provider-models/{id}` also re-keys the auto-created service model's ownership key
+to the new group. Deleting a model or a variant row first removes only its `auto_created=true`
+target edges; remaining manual edges still reject the delete with `409`, and the auto-created
+service model itself is retained.
+
 #### POST /admin/provider-models
 
 | Field | Type | Required | Default | Notes |
@@ -944,7 +954,10 @@ curl -X POST http://127.0.0.1:8080/admin/provider-models \
   }'
 ```
 
-Response `201 Created` — a model object as described above.
+Response `201 Created` — a model object as described above. The auto-created service model and
+its `auto_created=true` edges are written in the same transaction; if the default name clashes
+with an existing service model, the create still succeeds, the automatic ensure is skipped and
+a warning is logged (see §3.11).
 
 | Status | Condition |
 |--------|-----------|
@@ -970,6 +983,9 @@ Response `200 OK` — a single model object. `404 model not found` when absent.
 #### PUT /admin/provider-models/{id}
 
 Partial update. Only the fields present in the body are changed (absent fields are untouched).
+Renaming `provider` and/or `model_id` re-keys the group's auto-created service model to the new
+`(provider, model_id)` without renaming the service model or moving its edges; if the new key
+is already taken, only a warning is logged (see §3.11).
 
 | Field | Type | Notes |
 |-------|------|-------|
@@ -1010,8 +1026,11 @@ Response `200 OK` — the updated model object.
 
 #### DELETE /admin/provider-models/{id}
 
-Deletes an upstream provider model. A model still referenced by any service model target edge is
-rejected: detach those targets first.
+Deletes an upstream provider model. In the same transaction, only target edges created by the
+auto-creation flow (`auto_created=true`) are removed first. If any **manual** target edge still
+references the row, nothing is deleted and the request fails with `409`; detach those targets
+first. The group's auto-created service model is **retained** (delete it explicitly if it is no
+longer wanted).
 
 Deletion **cascades** the model's price snapshots and their rate rows in the same transaction,
 even when historical `llm_usage_logs.price_id` rows reference those snapshots; the usage rows
@@ -1029,7 +1048,7 @@ Response `200 OK`:
 | 200 | Deleted; its price snapshots and rate rows are cascaded in the same transaction even with referencing usage (usage and correction audit rows are retained). |
 | 400 | Invalid id. |
 | 404 | Model not found. |
-| 409 | `provider model is referenced by N service model target(s); detach them before deleting`. |
+| 409 | `provider model is referenced by N service model target(s); detach them before deleting` (counts manual edges after auto edges are excluded). |
 
 #### POST /admin/provider-models/{id}/connectivity
 
@@ -1154,6 +1173,9 @@ Response `201 Created`:
 {"models": [ /* one model object per deduplicated credential_id, in that order */ ]}
 ```
 
+The group's auto-created service model and one `auto_created=true` edge per created variant are
+ensured in the same transaction; a name clash is skip-and-warn only (see §3.11).
+
 | Status | Condition |
 |--------|-----------|
 | 201 | Created. |
@@ -1190,9 +1212,11 @@ Deletes every variant in the group and all of their price snapshots and rate row
 transaction. Deletion **cascades** even when historical `llm_usage_logs.price_id` rows reference
 those snapshots; the usage rows and `ai_model_price_corrections` audit rows are retained
 (direct `DELETE /admin/provider-model-groups/{id}/prices/{price_id}` and
-`DELETE /admin/model-prices/{id}` keep their `409` billed-usage guard). If any variant is
-referenced by a service-model target, nothing is deleted and the request fails with
+`DELETE /admin/model-prices/{id}` keep their `409` billed-usage guard). Target edges created by
+the auto-creation flow (`auto_created=true`) are removed first; if any **manual** target edge
+still references a variant, nothing is deleted and the request fails with
 `409 provider model is referenced by N service model target(s); detach them before deleting`.
+The group's auto-created service model is retained.
 
 Response `200 OK`:
 
@@ -1287,6 +1311,8 @@ Response `200 OK`:
 Adds a credential variant to the group in one transaction. The new row copies all model-level
 fields from the addressed row, copies the representative row's current effective price snapshot
 (if any), and defaults `url` to the representative's `url` when omitted/blank.
+Adding a variant also ensures the group's auto-created service model and attaches the new row as
+an `auto_created=true` edge (skip-and-warn on a name clash; see §3.11).
 
 | Field | Type | Required | Default | Notes |
 |-------|------|----------|---------|-------|
@@ -1992,10 +2018,14 @@ own `POST` endpoint, and `GET /admin/usage/export` is a usage-detail export unre
 endpoint.
 
 **Processing order** is fixed as
-`user_groups → users → credentials → provider_models → service_models → targets → keys`:
+`user_groups → users → credentials → provider_models → service_models → targets → auto service models → keys`:
 a later entry may reference an entity created earlier in the same request (a provider model
 references a credential by name, a routing edge references a downstream name and an upstream
 model, a key references downstream names). `dry_run=true` validates and plans without writing.
+The `auto service models` step runs after the explicit `service_models` and `targets` entries:
+each newly imported `(provider, model_id)` group gets its auto-created service model and
+`auto_created=true` edges ensured (see §3.11), so an explicitly imported service model of the
+same name wins and the automatic ensure is skipped with a warning.
 
 **Idempotency keys** — an entity that already exists is reported as `skipped`, so re-running
 the same payload never duplicates data:
@@ -2012,6 +2042,12 @@ the same payload never duplicates data:
 
 A repeated entry **inside the same payload** is treated the same way (the second one is
 `skipped`), so a payload may legally contain duplicates.
+
+Auto-created service models and their `auto_created` target edges are maintained per newly
+imported provider-model group and reported in `details` (kinds `service_model` / `target`). A
+name-key clash records a `service_model` `skipped` warning with message
+`auto service model skipped: name key already taken` (counted in `skipped`, not `errors`).
+`dry_run=true` reports the same planned auto `created` / `skipped` entries without writing.
 
 **Request body**
 
@@ -2033,6 +2069,10 @@ A repeated entry **inside the same payload** is treated the same way (the second
 | `provider_models[].model_type` | string | `openai-completions`, `anthropic-messages`, `openai-responses`, `openai-decisions`, `systemone` or `gemini-generate-content`. |
 | `provider_models[].model_name` | string | Optional display name. |
 | `provider_models[].quota_day` / `enabled` | integer / bool | Optional; defaults `-1` / `true`. |
+| `provider_models[].context_window` | integer | Optional capability declaration; must be `>= 0` (validated like `POST /admin/provider-models`) and is copied to the auto-created service model. |
+| `provider_models[].max_output_tokens` | integer | Optional capability declaration; must be `>= 0` and is copied to the auto-created service model. |
+| `provider_models[].supports_image` | bool | Optional capability declaration; copied to the auto-created service model. |
+| `provider_models[].effort_levels` | array | Optional; same validation and normalization as `POST /admin/provider-models`; copied to the auto-created service model. |
 | `provider_models[].compat_options` | object | Optional; same validation as `POST /admin/provider-models`. |
 | `service_models[].name` | string | Required. The public downstream name; `name_key` is derived from it. |
 | `service_models[].display_name` / `description` | string | Optional. |
@@ -2054,6 +2094,10 @@ A repeated entry **inside the same payload** is treated the same way (the second
 Upstream keys are **not** part of the model rows: put them in `credentials[].secrets` and
 reference that credential from `provider_models[].credential`.
 
+Imported target edges carry **no weight field** and cannot set `auto_created`; routing weights
+belong only to the owning service model's `routing_strategy_args` (see §3.11), and imported
+manual edges are stored with `auto_created=false`.
+
 **Response**
 
 ```json
@@ -2072,6 +2116,8 @@ reference that credential from `provider_models[].credential`.
 - `details[].kind` is `group` / `user` / `credential` / `provider_model` / `service_model` /
   `target` / `key`.
 - `details[].action` is `created` / `skipped` / `error`; `message` is present for errors.
+  Auto-creation name clashes are `service_model` entries with `action=skipped` and a `message`
+  (`auto service model skipped: name key already taken`).
 - `details[].ref` carries only non-sensitive identifiers — a name, `provider/model_id`,
   `service_model→provider/model_id` (with an `@scope:scope_id` suffix for non-global edges), or
   a token display prefix — never a token plaintext and never a secret value.
@@ -2473,8 +2519,8 @@ each service model is 1:1 with its routing configuration.
 | `name_key` | string | Read-only normalised match key (`name` lower-cased, trimmed, `/` and `:` → `-`), globally unique. The data plane matches only on it. |
 | `display_name` / `description` | string | Optional. |
 | `enabled` | bool | Disabled service models resolve to `unknown model`. |
-| `routing_strategy` | string | Registered strategy name (v1: `decision`). |
-| `routing_strategy_args` | string | Strategy-private config JSON. |
+| `routing_strategy` | string | Registered strategy name: `decision`, `simple-shuffle`, `least-busy`, `latency-based`, `usage-based` or `cost-based`. |
+| `routing_strategy_args` | string | Strategy-private config JSON string. Parsed, validated and normalised by the strategy on write; unknown fields are rejected. Accepted fields per strategy are listed under "Strategies" below. |
 | `context_window` / `max_output_tokens` / `supports_image` / `effort_levels` | int / int / bool / string[] | Capability declarations, shown by `/v1/models` only, never enforced. |
 | `created_at` / `updated_at` | string | RFC 3339 timestamps. |
 
@@ -2488,10 +2534,16 @@ each service model is 1:1 with its routing configuration.
 | `scope` / `scope_id` | string / integer | `global` (default, scope_id `0`), `key`, `user` or `group`; unknown scope → `400`. |
 | `priority` | integer | Ordering hint within a scope tier; several edges may share a priority. |
 | `enabled` | bool | Edge-level switch. |
+| `auto_created` | bool | Read-only. `true` when the edge was created/maintained by the auto-creation flow; `false` for manually created edges. Not accepted on create/update (unknown JSON fields are ignored). |
 | `created_at` / `updated_at` | string | RFC 3339 timestamps. |
 
 The edge uniqueness constraint is `(service_model_id, provider_model_id, scope, scope_id)`: the
 same upstream cannot appear twice in the same scope tier. Across tiers it may.
+Target edges carry **no weight**; routing weights live only in the owning service model's
+`routing_strategy_args` (see `simple-shuffle` below).
+
+The internal `auto_key` of an auto-created service model is **not** exposed by any endpoint;
+auto-created instances look like ordinary service models in the response.
 
 **Routes**
 
@@ -2503,7 +2555,7 @@ same upstream cannot appear twice in the same scope tier. Across tiers it may.
 | `PUT /admin/service-models/{id}` | Partial update; absent fields unchanged. Strategy config is re-validated; normalised config is written back. |
 | `DELETE /admin/service-models/{id}` | Delete: `204`. In the same transaction clears its target edges, key bindings and `guardrail_bindings.scope=model` bindings. |
 | `GET /admin/service-models/strategies` | Available strategies and their config fields: `{"strategies": [...]}`. `503` when the data plane is not wired. |
-| `POST /admin/service-models/{id}/preview` | Run this service model's strategy for a real key without sending a forwarding request: `{"api_key_id", "request": {...}}` → `{"service_model_id", "strategy", "provider_model_id", "model_id", "model_name", "cause", "detail"}`. `cause` is one of `single_candidate` / `short_circuit` / `llm_classifier` / `first_candidate` (the strategy produced no usable answer, so the first candidate by `(priority, provider_model_id)` is used). For the `decision` strategy this really calls the decision model. |
+| `POST /admin/service-models/{id}/preview` | Run this service model's strategy for a real key without sending a forwarding request: `{"api_key_id", "request": {...}}` → `{"service_model_id", "strategy", "provider_model_id", "model_id", "model_name", "cause", "detail"}`. `cause` is one of `single_candidate` / `short_circuit` / `llm_classifier` / `simple_shuffle` / `least_busy` / `latency_based` / `usage_based` / `cost_based` / `first_candidate` (`first_candidate`: the strategy produced no usable answer, so the first candidate by `(priority, provider_model_id)` is used). For the `decision` strategy this really calls the decision model. |
 | `GET /admin/service-models/{id}/targets` | List edges: `{"targets": [...]}`. |
 | `POST /admin/service-models/{id}/targets` | Create an edge: `{"provider_model_id", "scope", "scope_id", "priority", "enabled"}` → `201`. Duplicate four-tuple → `409 this provider model is already a target in the same scope`; unknown `provider_model_id` → `400 provider model N not found`. |
 | `PUT /admin/service-models/{id}/targets/{target_id}` | Partial update of an edge owned by service model `{id}`; a target belonging to another service model yields `404 target not found`. |
@@ -2511,7 +2563,7 @@ same upstream cannot appear twice in the same scope tier. Across tiers it may.
 
 **Strategies are pluggable.** `GET /admin/service-models/strategies` publishes each strategy's
 config field list so a client can render a form without hardcoding any strategy. Fields carry
-`key`, `type` (`string` | `int` | `bool` | `enum` | `model`), `title`, `description`,
+`key`, `type` (`string` | `int` | `bool` | `enum` | `model` | `json`), `title`, `description`,
 `default`, `enum`, `min`, `max` and `required`.
 
 **Validation.** Structural checks in the admin plane — name required, strategy required and
@@ -2520,11 +2572,88 @@ legal — plus the strategy's own validator (required, unknown and out-of-range 
 before writing, so a misconfigured service model is a `400` rather than a runtime surprise.
 `routing_strategy_args` is normalised by the strategy on write.
 
-**Strategies.** `decision` asks a decision-protocol model which candidate is the cheapest that
-can still handle the request. Its config: `decision_model_id` (required, a `provider_models.id`
-whose `model_type` is a decision protocol — a site-level ID that is not itself a candidate),
-`max_candidates`, `max_short_tokens`, `max_context_tokens`, `max_chars`, `timeout_ms`,
-`cooldown_seconds`, `short_circuit_enabled`.
+**Strategies.** Six strategies are built in. Strategy names and `routing_strategy_args` field
+names are AIGate's own; the selection semantics follow common routing practice, and the
+configuration is self-contained: there is no `ttl` or `ttft_percentile` parameter,
+`priority` is not a hard tier, and weights are not set on target edges — they live in the
+routing instance's `routing_strategy_args`. All strategies reject unknown fields with `400`
+and have their config normalised on write.
+
+- `decision` — asks a decision-protocol model which candidate is the cheapest that can still
+  handle the request. Config: `decision_model_id` (required, a `provider_models.id` whose
+  `model_type` is a decision protocol — a site-level ID that is not itself a candidate),
+  `max_candidates`, `max_short_tokens`, `max_context_tokens`, `max_chars`, `timeout_ms`,
+  `cooldown_seconds`, `short_circuit_enabled`. Causes: `single_candidate`, `short_circuit`,
+  `llm_classifier`.
+- `simple-shuffle` — weighted random among the candidates. Config: `weights` (JSON object
+  mapping the canonical positive base-10 `provider_model_id` string — e.g. `"12"`, not `"0"`,
+  `"+1"`, `"01"` or whitespace-padded — to an integer 1..10000) and `default_weight` (integer
+  1..10000, default `1`, used for any candidate not listed in `weights`). Empty input is
+  accepted and normalised to `{"weights":{},"default_weight":1}`. This is the strategy used by
+  auto-created routing instances. Cause: `simple_shuffle`.
+- `least-busy` — picks the candidate with the fewest inflight requests; ties are broken at
+  random. Config: `{}` only. Cause: `least_busy`.
+- `latency-based` — picks randomly among the candidates whose average latency is within
+  `buffer_percent` of the lowest average; streaming uses TTFT and non-streaming uses total
+  latency, an empty corresponding series falls back to the other one, and no samples count as
+  `0` ms (warm-up for new candidates). Config: `max_samples` (integer 1..50, default `10`,
+  number of most recent samples averaged) and `buffer_percent` (integer 0..100, default `0`).
+  Cause: `latency_based`.
+- `usage-based` — picks the candidate with the lowest TPM usage in the current 1-minute window
+  (the same counter that enforces upstream rate limits); ties are broken at random. Config:
+  `{}` only. Cause: `usage_based`.
+- `cost-based` — picks the candidate with the lowest currently effective price; candidates
+  without a comparable price sort after priced ones, and ties keep candidate order. Config:
+  `{}` only. Cause: `cost_based`.
+
+Except for `decision`, the strategies filter out candidates that have already reached their
+upstream `rpm_limit` / `tpm_limit` (the same 1-minute counters that produce `429`). A strategy
+returns `single_candidate` when the candidate set has only one candidate; `simple-shuffle`,
+`least-busy`, `latency-based` and `usage-based` also do so when upstream-limit filtering leaves
+a single eligible candidate. If a strategy cannot produce a usable answer (including all
+candidates being over their upstream limits, or a decision-model failure), the gateway falls
+back to the first candidate by `(priority, provider_model_id)` with cause `first_candidate`.
+
+**Auto-created service models.** So that every configured upstream model is immediately
+callable by a public name, the gateway maintains one auto-created routing instance per
+`(provider, model_id)` group. Ownership is recorded in an internal `auto_key`
+(`sha256(provider + "\x00" + model_id)`, hex) that is not exposed through the API; manually
+created service models have no `auto_key` and are never claimed by this flow.
+
+- **Trigger points.** Creating a provider model (`POST /admin/provider-models`), creating a
+  model group, adding a group variant, importing provider models (after explicit
+  `service_models` / `targets`), and the one-time startup backfill.
+- **Default name.** `<provider>/<model_id>`, normalised to `name_key` like any service model.
+  If the name or its normalised key exceeds 191 runes, the name is truncated and suffixed with
+  `-` plus the first 12 hex characters of the `auto_key`.
+- **Defaults.** `display_name` = upstream `model_name` (or `model_id` when empty),
+  `enabled=true`, `routing_strategy=simple-shuffle`, `routing_strategy_args="{}"`; capability
+  fields (`context_window`, `max_output_tokens`, `supports_image`, `effort_levels`) are copied
+  from the upstream model. The group's variants are attached as `global` / `scope_id=0` /
+  `priority=0` / `enabled=true` / `auto_created=true` target edges.
+- **Manual instances win.** If the computed `name_key` already belongs to a manual service
+  model (or another instance), the ensure step does **not** take over, rename, modify or attach
+  edges to it: it is skipped and a warning is logged. The provider-model / group / variant
+  write still succeeds; import records a `skipped` detail with message
+  `auto service model skipped: name key already taken`.
+- **Non-destructive maintenance.** Once an auto-created instance exists, ensure only adds
+  missing `auto_created` edges; it never overwrites an administrator's rename, strategy,
+  strategy args, capabilities or `enabled` value, and never creates a duplicate edge when a
+  manual edge already occupies the same four-tuple.
+- **Lifecycle.** Renaming an upstream `provider` / `model_id` (single-row
+  `PUT /admin/provider-models/{id}`) migrates the instance's `auto_key` to the new group
+  without renaming the instance or moving its edges; if the new key is already taken, only a
+  warning is logged. Deleting a provider model, variant row or group first removes only its
+  `auto_created=true` edges, still returns `409` while manual edges remain, and **retains** the
+  auto-created service model. Deleting an auto-created service model removes its ownership; a
+  later provider-model create, group create or variant create (or re-import) may recreate it
+  with default values, while the one-time backfill will not resurrect it once its marker is
+  set.
+- **One-time startup backfill.** On startup the gateway checks the internal
+  `settings.auto_service_model_backfill_v1` marker (not exposed by `/admin/settings`). When it
+  is false, the gateway ensures an instance for every existing `(provider, model_id)` group,
+  skipping name conflicts with a warning, then sets the marker to true. A failure only logs a
+  warning and leaves the marker false so the next start retries.
 
 **Billing and observability.** The decision call is recorded in usage detail with
 `count_toward_quota = 0`: its cost is visible but it does not consume the user's quota. Usage
