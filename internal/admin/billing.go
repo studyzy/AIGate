@@ -14,9 +14,10 @@
 package admin
 
 import (
-	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -50,20 +51,17 @@ const maxRateMicros int64 = 1_000_000_000
 
 // currentPrice 返回模型在 now 时刻生效的价目（取 effective_at 不晚于 now 的最新一条）。
 // 无生效价目时返回 nil；读取失败时返回错误——模型响应宁可报错，也不静默漏掉价目。
-//
-// model.Store 没有单行取价接口，这里复用唯一的数据读取入口 ListProviderModelPrices
-// （按 effective_at 倒序）。管理面是低频读写路径，整表读取某模型的价目代价可接受。
 func currentPrice(r *http.Request, store *model.Store, modelID uint) (*priceResponse, error) {
-	rows, err := store.ListProviderModelPrices(r.Context(), modelID)
+	snapshots, err := store.ListProviderModelPriceSnapshots(r.Context(), modelID)
 	if err != nil {
 		return nil, err
 	}
 	now := time.Now()
-	for i := range rows {
-		if rows[i].EffectiveAt.After(now) {
+	for i := range snapshots {
+		if snapshots[i].Price.EffectiveAt.After(now) {
 			continue
 		}
-		out := toPriceResponse(&rows[i])
+		out := toPriceResponse(snapshots[i], 0)
 		return &out, nil
 	}
 	return nil, nil
@@ -73,34 +71,100 @@ func currentPrice(r *http.Request, store *model.Store, modelID uint) (*priceResp
 // 价目
 // ---------------------------------------------------------------------------
 
-// priceResponse 是价目快照的对外表示；micros 字段均为「每百万 token 的微元数」。
+// priceBase 是价目快照的 4 个基础单价（每百万 token 的纳元，JSON 十进制字符串）。
+type priceBase struct {
+	InputNanos      int64 `json:"input_nanos,string"`
+	OutputNanos     int64 `json:"output_nanos,string"`
+	CacheReadNanos  int64 `json:"cache_read_nanos,string"`
+	CacheWriteNanos int64 `json:"cache_write_nanos,string"`
+}
+
+// priceRateRequest 是写入口的扩展费率行：按（组件、时段、上下文最小 token 档位）覆盖基础价。
+type priceRateRequest struct {
+	Component        string `json:"component"`
+	Period           string `json:"period"`
+	ContextMinTokens int64  `json:"context_min_tokens"`
+	AmountNanos      int64  `json:"amount_nanos,string"`
+}
+
+// priceRateResponse 是对外的扩展费率行。
+type priceRateResponse struct {
+	ID               uint   `json:"id"`
+	Component        string `json:"component"`
+	Period           string `json:"period"`
+	ContextMinTokens int64  `json:"context_min_tokens"`
+	AmountNanos      int64  `json:"amount_nanos,string"`
+}
+
+// priceResponse 是价目快照的对外表示：规则头 + 基础价 + 排序后的扩展费率行。
 type priceResponse struct {
 	ID              uint   `json:"id"`
 	ProviderModelID uint   `json:"provider_model_id"`
 	Currency        string `json:"currency"`
 	EffectiveAt     string `json:"effective_at"`
 	// PeakHours 原样回显存储的 JSON 文本（便于直接核对厂商价目页），无时段时为 "{}"。
-	PeakHours              string `json:"peak_hours"`
-	PeakInputHitMicros     int64  `json:"peak_input_hit_micros"`
-	PeakInputMissMicros    int64  `json:"peak_input_miss_micros"`
-	PeakOutputMicros       int64  `json:"peak_output_micros"`
-	OffpeakInputHitMicros  int64  `json:"offpeak_input_hit_micros"`
-	OffpeakInputMissMicros int64  `json:"offpeak_input_miss_micros"`
-	OffpeakOutputMicros    int64  `json:"offpeak_output_micros"`
-	CreatedAt              string `json:"created_at"`
+	PeakHours  string              `json:"peak_hours"`
+	Base       priceBase           `json:"base"`
+	Rates      []priceRateResponse `json:"rates"`
+	UsageCount int64               `json:"usage_count"`
+	CreatedAt  string              `json:"created_at"`
 }
 
 // priceCreateRequest 是追加价目快照的请求体；currency 缺省取模型当前币种。
 type priceCreateRequest struct {
-	Currency               string `json:"currency"`
-	EffectiveAt            string `json:"effective_at"`
-	PeakHours              string `json:"peak_hours"`
-	PeakInputHitMicros     int64  `json:"peak_input_hit_micros"`
-	PeakInputMissMicros    int64  `json:"peak_input_miss_micros"`
-	PeakOutputMicros       int64  `json:"peak_output_micros"`
-	OffpeakInputHitMicros  int64  `json:"offpeak_input_hit_micros"`
-	OffpeakInputMissMicros int64  `json:"offpeak_input_miss_micros"`
-	OffpeakOutputMicros    int64  `json:"offpeak_output_micros"`
+	Currency    string             `json:"currency"`
+	EffectiveAt string             `json:"effective_at"`
+	PeakHours   string             `json:"peak_hours"`
+	Base        priceBase          `json:"base"`
+	Rates       []priceRateRequest `json:"rates"`
+}
+
+// priceCorrectionRequest 是价目纠错请求体：仅 peak_hours、base 与 rates 可变。
+// 三个不可变字段用指针接收，仅为在显式传入时拒绝（400）而非静默忽略。
+type priceCorrectionRequest struct {
+	PeakHours string             `json:"peak_hours"`
+	Base      priceBase          `json:"base"`
+	Rates     []priceRateRequest `json:"rates"`
+
+	Currency        *string `json:"currency"`
+	EffectiveAt     *string `json:"effective_at"`
+	ProviderModelID *uint   `json:"provider_model_id"`
+}
+
+// priceRatesFromRequest 把请求费率行转为存储层结构。
+func priceRatesFromRequest(req []priceRateRequest) []model.AIModelPriceRate {
+	out := make([]model.AIModelPriceRate, 0, len(req))
+	for _, r := range req {
+		out = append(out, model.AIModelPriceRate{
+			Component:        r.Component,
+			Period:           r.Period,
+			ContextMinTokens: r.ContextMinTokens,
+			AmountNanos:      r.AmountNanos,
+		})
+	}
+	return out
+}
+
+// billingRatesFromRequest 把请求费率行转为计费包结构。
+func billingRatesFromRequest(req []priceRateRequest) []billing.Rate {
+	out := make([]billing.Rate, 0, len(req))
+	for _, r := range req {
+		out = append(out, billing.Rate{
+			Component:        r.Component,
+			Period:           r.Period,
+			ContextMinTokens: r.ContextMinTokens,
+			AmountNanos:      r.AmountNanos,
+		})
+	}
+	return out
+}
+
+// validatePriceBase 校验基础价非负；合法时返回空串。
+func validatePriceBase(b priceBase) string {
+	if b.InputNanos < 0 || b.OutputNanos < 0 || b.CacheReadNanos < 0 || b.CacheWriteNanos < 0 {
+		return "base prices must not be negative"
+	}
+	return ""
 }
 
 // handleListModelPrices 实现 `GET /admin/provider-models/{id}/prices`：列出全部价目快照（新快照在前）。
@@ -115,14 +179,23 @@ func handleListModelPrices(store *model.Store) http.HandlerFunc {
 			writeLookupError(w, err, "model")
 			return
 		}
-		rows, err := store.ListProviderModelPrices(r.Context(), id)
+		snapshots, err := store.ListProviderModelPriceSnapshots(r.Context(), id)
 		if err != nil {
 			writeInternalError(w, err)
 			return
 		}
-		out := make([]priceResponse, 0, len(rows))
-		for i := range rows {
-			out = append(out, toPriceResponse(&rows[i]))
+		ids := make([]uint, 0, len(snapshots))
+		for i := range snapshots {
+			ids = append(ids, snapshots[i].Price.ID)
+		}
+		counts, err := store.CountUsageLogsByPriceIDs(r.Context(), ids)
+		if err != nil {
+			writeInternalError(w, err)
+			return
+		}
+		out := make([]priceResponse, 0, len(snapshots))
+		for i := range snapshots {
+			out = append(out, toPriceResponse(snapshots[i], counts[snapshots[i].Price.ID]))
 		}
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"prices": out})
 	}
@@ -163,21 +236,36 @@ func handleCreateModelPrice(store *model.Store, src *billing.StoreSource) http.H
 			httpx.WriteError(w, http.StatusBadRequest, msg)
 			return
 		}
-		p := &model.AIModelPrice{
-			ProviderModelID:        id,
-			Currency:               currency,
-			EffectiveAt:            effectiveAt,
-			PeakHours:              peakHours,
-			PeakInputHitMicros:     req.PeakInputHitMicros,
-			PeakInputMissMicros:    req.PeakInputMissMicros,
-			PeakOutputMicros:       req.PeakOutputMicros,
-			OffpeakInputHitMicros:  req.OffpeakInputHitMicros,
-			OffpeakInputMissMicros: req.OffpeakInputMissMicros,
-			OffpeakOutputMicros:    req.OffpeakOutputMicros,
+		if msg := validatePriceBase(req.Base); msg != "" {
+			httpx.WriteError(w, http.StatusBadRequest, msg)
+			return
 		}
-		if err := store.CreateProviderModelPrice(r.Context(), p); err != nil {
+		rates := priceRatesFromRequest(req.Rates)
+		if err := model.ValidatePriceRates(rates); err != nil {
+			if model.IsValidationError(err) {
+				httpx.WriteError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			writeInternalError(w, err)
+			return
+		}
+		p := &model.AIModelPrice{
+			ProviderModelID:     id,
+			Currency:            currency,
+			EffectiveAt:         effectiveAt,
+			PeakHours:           peakHours,
+			BaseInputNanos:      req.Base.InputNanos,
+			BaseOutputNanos:     req.Base.OutputNanos,
+			BaseCacheReadNanos:  req.Base.CacheReadNanos,
+			BaseCacheWriteNanos: req.Base.CacheWriteNanos,
+		}
+		if err := store.CreateProviderModelPrice(r.Context(), p, rates); err != nil {
 			if model.IsNotFound(err) {
 				writeLookupError(w, err, "model")
+				return
+			}
+			if model.IsValidationError(err) {
+				httpx.WriteError(w, http.StatusBadRequest, err.Error())
 				return
 			}
 			if isDuplicateWriteError(err) {
@@ -189,11 +277,12 @@ func handleCreateModelPrice(store *model.Store, src *billing.StoreSource) http.H
 			return
 		}
 		invalidateModel(src, id)
-		httpx.WriteJSON(w, http.StatusCreated, toPriceResponse(p))
+		httpx.WriteJSON(w, http.StatusCreated, toPriceResponse(model.PriceSnapshot{Price: *p, Rates: rates}, 0))
 	}
 }
 
 // handleDeleteModelPrice 实现 `DELETE /admin/model-prices/{id}`。
+// 被用量明细引用的快照不可删除（409），只能走纠错接口改写。
 func handleDeleteModelPrice(store *model.Store, src *billing.StoreSource) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := httpx.ParseUintID(r, "id")
@@ -202,66 +291,149 @@ func handleDeleteModelPrice(store *model.Store, src *billing.StoreSource) http.H
 			return
 		}
 		// 删除要按 (模型, 价目) 双键失效，先定位价目所属模型；不存在即为 404。
-		modelID, found, err := findPriceOwner(r, store, id)
+		owner, err := store.GetProviderModelPrice(r.Context(), id)
 		if err != nil {
-			writeInternalError(w, err)
-			return
-		}
-		if !found {
-			httpx.WriteError(w, http.StatusNotFound, "price not found")
+			writeLookupError(w, err, "price")
 			return
 		}
 		if err := store.DeleteProviderModelPrice(r.Context(), id); err != nil {
+			if errors.Is(err, model.ErrPriceInUse) {
+				httpx.WriteError(w, http.StatusConflict,
+					"price snapshot has billed usage; correct it instead of deleting")
+				return
+			}
 			writeInternalError(w, err)
 			return
 		}
-		invalidateModel(src, modelID)
+		invalidateModel(src, owner.ProviderModelID)
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}
 }
 
-// findPriceOwner 在全量价目里定位某条价目的所属模型。
-//
-// Store 只提供「按模型列出价目」，没有单行取价接口；管理面是低频写路径，
-// 逐模型扫描的代价可以接受，且不必为本模块给数据层新增查询方法。
-func findPriceOwner(r *http.Request, store *model.Store, priceID uint) (uint, bool, error) {
-	models, err := store.ListProviderModels(r.Context())
-	if err != nil {
-		return 0, false, err
-	}
-	for i := range models {
-		rows, err := store.ListProviderModelPrices(r.Context(), models[i].ID)
-		if err != nil {
-			return 0, false, err
+// handleCorrectModelPrice 实现 `POST /admin/model-prices/{id}/correct`：
+// 就地改写一份价目快照并回溯重算引用它的历史自算用量。
+func handleCorrectModelPrice(store *model.Store, src *billing.StoreSource) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, ok := httpx.ParseUintID(r, "id")
+		if !ok {
+			httpx.WriteError(w, http.StatusBadRequest, "invalid price id")
+			return
 		}
-		for j := range rows {
-			if rows[j].ID == priceID {
-				return models[i].ID, true, nil
+		var req priceCorrectionRequest
+		if err := httpx.DecodeJSON(r, &req); err != nil {
+			httpx.WriteError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if req.Currency != nil || req.EffectiveAt != nil || req.ProviderModelID != nil {
+			httpx.WriteError(w, http.StatusBadRequest,
+				"currency, effective_at and provider_model_id are immutable during correction")
+			return
+		}
+		peakHours, msg := normalizePeakHours(req.PeakHours)
+		if msg != "" {
+			httpx.WriteError(w, http.StatusBadRequest, msg)
+			return
+		}
+		if msg := validatePriceBase(req.Base); msg != "" {
+			httpx.WriteError(w, http.StatusBadRequest, msg)
+			return
+		}
+		rates := priceRatesFromRequest(req.Rates)
+		if err := model.ValidatePriceRates(rates); err != nil {
+			if model.IsValidationError(err) {
+				httpx.WriteError(w, http.StatusBadRequest, err.Error())
+				return
 			}
+			writeInternalError(w, err)
+			return
 		}
+		owner, err := store.GetProviderModelPrice(r.Context(), id)
+		if err != nil {
+			writeLookupError(w, err, "price")
+			return
+		}
+		res, err := billing.CorrectPrice(r.Context(), store, id, billing.PriceCorrection{
+			PeakHours: peakHours,
+			Base: billing.BasePrice{
+				Input:      req.Base.InputNanos,
+				Output:     req.Base.OutputNanos,
+				CacheRead:  req.Base.CacheReadNanos,
+				CacheWrite: req.Base.CacheWriteNanos,
+			},
+			Rates: billingRatesFromRequest(req.Rates),
+		})
+		if err != nil {
+			if model.IsValidationError(err) {
+				httpx.WriteError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			if model.IsNotFound(err) {
+				httpx.WriteError(w, http.StatusNotFound, "price not found")
+				return
+			}
+			writeInternalError(w, err)
+			return
+		}
+		invalidateModel(src, owner.ProviderModelID)
+		snap, err := store.GetProviderModelPriceSnapshot(r.Context(), id)
+		if err != nil {
+			writeInternalError(w, err)
+			return
+		}
+		counts, err := store.CountUsageLogsByPriceIDs(r.Context(), []uint{id})
+		if err != nil {
+			writeInternalError(w, err)
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{
+			"price":                  toPriceResponse(snap, counts[id]),
+			"affected_usage_count":   res.AffectedUsageCount,
+			"skipped_upstream_count": res.SkippedUpstreamCount,
+		})
 	}
-	return 0, false, nil
 }
 
-// toPriceResponse 将价目实体转为对外表示。
-func toPriceResponse(p *model.AIModelPrice) priceResponse {
+// toPriceResponse 将价目快照（规则头 + 费率行）与引用用量条数转为对外表示。
+func toPriceResponse(snap model.PriceSnapshot, usageCount int64) priceResponse {
+	p := snap.Price
 	peakHours := strings.TrimSpace(p.PeakHours)
 	if peakHours == "" {
 		peakHours = "{}"
 	}
+	rates := make([]priceRateResponse, 0, len(snap.Rates))
+	for i := range snap.Rates {
+		rates = append(rates, priceRateResponse{
+			ID:               snap.Rates[i].ID,
+			Component:        snap.Rates[i].Component,
+			Period:           snap.Rates[i].Period,
+			ContextMinTokens: snap.Rates[i].ContextMinTokens,
+			AmountNanos:      snap.Rates[i].AmountNanos,
+		})
+	}
+	sort.Slice(rates, func(i, j int) bool {
+		if rates[i].Component != rates[j].Component {
+			return rates[i].Component < rates[j].Component
+		}
+		if rates[i].Period != rates[j].Period {
+			return rates[i].Period < rates[j].Period
+		}
+		return rates[i].ContextMinTokens < rates[j].ContextMinTokens
+	})
 	return priceResponse{
-		ID:                     p.ID,
-		ProviderModelID:        p.ProviderModelID,
-		Currency:               p.Currency,
-		EffectiveAt:            p.EffectiveAt.UTC().Format(time.RFC3339),
-		PeakHours:              peakHours,
-		PeakInputHitMicros:     p.PeakInputHitMicros,
-		PeakInputMissMicros:    p.PeakInputMissMicros,
-		PeakOutputMicros:       p.PeakOutputMicros,
-		OffpeakInputHitMicros:  p.OffpeakInputHitMicros,
-		OffpeakInputMissMicros: p.OffpeakInputMissMicros,
-		OffpeakOutputMicros:    p.OffpeakOutputMicros,
-		CreatedAt:              p.CreatedAt.UTC().Format(time.RFC3339),
+		ID:              p.ID,
+		ProviderModelID: p.ProviderModelID,
+		Currency:        p.Currency,
+		EffectiveAt:     p.EffectiveAt.UTC().Format(time.RFC3339),
+		PeakHours:       peakHours,
+		Base: priceBase{
+			InputNanos:      p.BaseInputNanos,
+			OutputNanos:     p.BaseOutputNanos,
+			CacheReadNanos:  p.BaseCacheReadNanos,
+			CacheWriteNanos: p.BaseCacheWriteNanos,
+		},
+		Rates:      rates,
+		UsageCount: usageCount,
+		CreatedAt:  p.CreatedAt.UTC().Format(time.RFC3339),
 	}
 }
 
@@ -300,76 +472,14 @@ func normalizeCurrency(raw string) (string, bool) {
 	return cur, true
 }
 
-// normalizePeakHours 校验并规范化 peak_hours，返回可落库的 JSON 文本。
-//
-// 空串与 "{}"（以及 JSON null）表示无时段配置，落 "{}"；其余必须通过 billing.ParsePeakSchedule，
-// 且时区可解析、每个窗口的 days 至少有一个合法值（0..6）、start/end 均为合法 HH:MM——
-// 任何一条不满足都返回错误：那样的时段在运行期不可评估，数据面会 fail-closed 取高峰价。
+// normalizePeakHours 校验并规范化 peak_hours，返回可落库的 JSON 文本与错误消息。
+// 校验口径统一收在 billing.NormalizePeakHours，管理面不重复实现一套。
 func normalizePeakHours(raw string) (string, string) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" || trimmed == "null" || trimmed == "{}" {
-		return "{}", ""
-	}
-	sched, err := billing.ParsePeakSchedule(trimmed)
+	normalized, err := billing.NormalizePeakHours(raw)
 	if err != nil {
-		return "", "peak_hours must be a JSON object with timezone and windows"
+		return "", err.Error()
 	}
-	if sched.Timezone == "" && len(sched.Windows) == 0 {
-		return "{}", ""
-	}
-	if sched.Timezone == "" {
-		return "", "peak_hours.timezone is required when windows are configured"
-	}
-	if _, err := time.LoadLocation(sched.Timezone); err != nil {
-		return "", "peak_hours.timezone must be a valid IANA time zone name"
-	}
-	if len(sched.Windows) == 0 {
-		return "", "peak_hours.windows must not be empty when timezone is configured"
-	}
-	for i, win := range sched.Windows {
-		validDay := false
-		for _, d := range win.Days {
-			if d >= 0 && d <= 6 {
-				validDay = true
-				break
-			}
-		}
-		if !validDay {
-			return "", fmt.Sprintf("peak_hours.windows[%d].days must include at least one day in 0..6", i)
-		}
-		if !validClock(win.Start) || !validClock(win.End) {
-			return "", fmt.Sprintf("peak_hours.windows[%d] start and end must be HH:MM", i)
-		}
-	}
-	// 统一序列化：调用方传的原文本可能带多余空白，落库后回显保持稳定。
-	encoded, err := json.Marshal(sched)
-	if err != nil {
-		return "", "peak_hours cannot be encoded"
-	}
-	return string(encoded), ""
-}
-
-// validClock 校验 "HH:MM"：两位小时（00..23 或 24）与两位分钟（00..59，24 点只允许 24:00）。
-// 口径与 billing 包解析峰谷时段时一致，"24:00" 作为当日结束时刻合法。
-func validClock(s string) bool {
-	if len(s) != 5 || s[2] != ':' {
-		return false
-	}
-	digits := []int{0, 1, 3, 4}
-	for _, i := range digits {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	h := int(s[0]-'0')*10 + int(s[1]-'0')
-	m := int(s[3]-'0')*10 + int(s[4]-'0')
-	if m > 59 {
-		return false
-	}
-	if h == 24 {
-		return m == 0
-	}
-	return h < 24
+	return normalized, ""
 }
 
 // ---------------------------------------------------------------------------

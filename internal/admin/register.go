@@ -60,6 +60,7 @@ func Register(
 	m.HandleFunc("GET /admin/provider-models/{id}/prices", handleListModelPrices(store))
 	m.HandleFunc("POST /admin/provider-models/{id}/prices", handleCreateModelPrice(store, src))
 	m.HandleFunc("DELETE /admin/model-prices/{id}", handleDeleteModelPrice(store, src))
+	m.HandleFunc("POST /admin/model-prices/{id}/correct", handleCorrectModelPrice(store, src))
 
 	// 下游模型（service models）：对外模型名 + 路由策略 + 关联边。
 	m.HandleFunc("GET /admin/service-models", handleListServiceModels(store))

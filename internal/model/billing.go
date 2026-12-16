@@ -500,6 +500,30 @@ func (s *Store) CountUsageLogsByPriceSource(ctx context.Context, priceID uint, s
 	return n, nil
 }
 
+// CountUsageLogsByPriceIDs 按价目快照 ID 批量统计引用它的用量明细条数；
+// 未被引用的 ID 不出现在返回 map 中（调用方按零值读取即可）。
+func (s *Store) CountUsageLogsByPriceIDs(ctx context.Context, ids []uint) (map[uint]int64, error) {
+	counts := make(map[uint]int64, len(ids))
+	if len(ids) == 0 {
+		return counts, nil
+	}
+	var rows []struct {
+		PriceID    uint
+		UsageCount int64
+	}
+	if err := s.db.WithContext(ctx).Model(&LLMUsageLog{}).
+		Select("price_id, COUNT(*) AS usage_count").
+		Where("price_id IN ?", ids).
+		Group("price_id").
+		Scan(&rows).Error; err != nil {
+		return nil, fmt.Errorf("count usage logs by price ids: %w", err)
+	}
+	for _, row := range rows {
+		counts[row.PriceID] = row.UsageCount
+	}
+	return counts, nil
+}
+
 // CountUnexpectedPricingSource 统计某价目快照下非 computed/upstream 的异常计价来源条数。
 func (s *Store) CountUnexpectedPricingSource(ctx context.Context, priceID uint) (int64, error) {
 	var n int64
