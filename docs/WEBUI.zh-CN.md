@@ -49,6 +49,8 @@ RPM/TPM 对应 `provider_models.rpm_limit` / `tpm_limit`，按模型组事务同
 
 界面支持 English / 简体中文，默认跟随浏览器语言，切换即时生效并记忆在 `localStorage`。
 
+界面支持亮色 / 暗色 / 跟随系统三态主题（默认跟随系统），切换控件在顶栏语言切换旁与登录页右上角，偏好记忆在 `localStorage` 的 `aigate.ui.theme`；切换即时生效，暗色下图表、弹窗遮罩与代码块同样适配。
+
 ## 构建
 
 前端源码在 `webui/`（React + TypeScript + Vite + Tailwind）。

@@ -5,6 +5,12 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **WebUI 亮色/暗色主题**：支持亮色、暗色与跟随系统三态，配色实现 DSH Web 的 token；切换控件位于顶栏语言切换旁与登录页右上角，偏好记忆在 `localStorage` 的 `aigate.ui.theme`（默认跟随系统），首屏内联脚本避免加载时闪白。
+
 ## [0.4.0] - 2026-12-16
 
 ### ⚠️ Breaking
