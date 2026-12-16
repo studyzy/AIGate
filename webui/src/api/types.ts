@@ -58,6 +58,25 @@ export interface ProviderModelInput {
   effort_levels?: string[];
 }
 
+export interface ProviderModelGroupInput extends Omit<ProviderModelInput, "credential_id"> {
+  credential_ids: ID[];
+}
+
+export interface ProviderModelGroupUpdate {
+  model_name?: string;
+  model_type?: string;
+  billing_mode?: string;
+  custom_http_headers?: Record<string, string>;
+  quota_day?: number;
+  currency?: string;
+  enable_peak_pricing?: boolean;
+  use_upstream_cost?: boolean;
+  context_window?: number;
+  max_output_tokens?: number;
+  supports_image?: boolean;
+  effort_levels?: string[];
+}
+
 /** PeakWindow 是一个高峰时段窗口；days 用 Go time.Weekday 编号（0=周日 … 6=周六）。 */
 export interface PeakWindow {
   /** 指窗口开始的那一天。 */
@@ -150,6 +169,8 @@ export interface Credential {
   name: string;
   description: string;
   secrets: SecretItem[];
+  model_refs: number;
+  mcp_refs: number;
   enabled: boolean;
   created_at: string;
   updated_at: string;

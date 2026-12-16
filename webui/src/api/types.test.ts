@@ -123,6 +123,8 @@ describe("TestServiceModelTypes", () => {
         { key: "api_key", value: "***", location: "header" },
         { key: "x-extra", value: "***", location: "header" },
       ],
+      model_refs: 0,
+      mcp_refs: 0,
       enabled: true,
       created_at: "",
       updated_at: "",
