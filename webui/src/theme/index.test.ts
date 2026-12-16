@@ -45,3 +45,39 @@ describe("theme", () => {
     expect(getThemePref()).toBe("system");
   });
 });
+
+describe("theme fallbacks", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    document.documentElement.className = "";
+    document.documentElement.style.colorScheme = "";
+  });
+
+  it("falls back to light when matchMedia is unavailable", () => {
+    vi.stubGlobal("matchMedia", undefined);
+    setTheme("system");
+    expect(getResolvedTheme()).toBe("light");
+    expect(document.documentElement.classList.contains("dark")).toBe(false);
+  });
+
+  it("applies system changes live when preference is system", async () => {
+    let listener: { fn: (() => void) | null } = { fn: null };
+    let dark = false;
+    vi.stubGlobal("matchMedia", (q: string) => ({
+      get matches() {
+        return dark;
+      },
+      media: q,
+      addEventListener: (_: string, fn: () => void) => {
+        listener.fn = fn;
+      },
+      removeEventListener: () => {},
+    }));
+    vi.resetModules();
+    const fresh = await import("./index");
+    fresh.setTheme("system");
+    dark = true;
+    listener.fn?.();
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+  });
+});

@@ -37,17 +37,22 @@ function applyDocumentTheme(resolved: ResolvedTheme) {
 // 模块加载时即应用一次，保证首屏与后续切换同一路径。
 applyDocumentTheme(resolve(pref));
 
-if (typeof matchMedia !== "undefined") {
+function onSystemChange() {
+  if (pref !== "system") return;
+  applyDocumentTheme(resolve(pref));
+  listeners.forEach((fn) => fn());
+}
+
+function initMediaListener() {
+  if (typeof matchMedia === "undefined") return;
   try {
-    matchMedia(DARK_QUERY).addEventListener("change", () => {
-      if (pref !== "system") return;
-      applyDocumentTheme(resolve(pref));
-      listeners.forEach((fn) => fn());
-    });
+    matchMedia(DARK_QUERY).addEventListener("change", onSystemChange);
   } catch {
-    // 老浏览器无 addEventListener 时退化为刷新后生效。
+    // 老浏览器没有 addEventListener 时改为每次 resolve 时读 matches。
   }
 }
+
+initMediaListener();
 
 export function getThemePref(): Theme {
   return pref;

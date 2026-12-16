@@ -147,8 +147,8 @@ export function DashboardPage() {
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={chartData}>
                   <CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid, #e2e8f0)" />
-                  <XAxis dataKey="date" fontSize={12} />
-                  <YAxis fontSize={12} />
+                  <XAxis dataKey="date" fontSize={12} tick={{ fill: "var(--slate-500)" }} />
+                  <YAxis fontSize={12} tick={{ fill: "var(--slate-500)" }} />
                   <Tooltip />
                   <Legend />
                   <Line type="monotone" dataKey="requests" name={t("dashboard.requests")} stroke="var(--chart-requests, #2563eb)" dot={false} />

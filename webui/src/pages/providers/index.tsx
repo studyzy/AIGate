@@ -174,9 +174,9 @@ export function ProvidersPage() {
                     type="button"
                     aria-expanded={isOpen}
                     onClick={() => toggleExpanded(group.key)}
-                    className="flex min-w-0 items-center gap-3 rounded-md text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500"
+                    className="flex min-w-0 items-center gap-3 rounded-md text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400"
                   >
-                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-on-accent text-[11px] font-semibold text-white">
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-on-accent text-[11px] font-semibold text-[rgb(var(--slate-900))]">
                       {providerInitials(group.key || "?")}
                     </span>
                     <span className="min-w-0">
