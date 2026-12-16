@@ -255,6 +255,8 @@ func TestAttemptMetrics_HealthOutcomeClassification(t *testing.T) {
 	upstreamServerError := &provider.UpstreamStatusError{StatusCode: http.StatusServiceUnavailable}
 	canceledCtx, cancel := context.WithCancel(context.Background())
 	cancel()
+	deadlineCtx, deadlineCancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer deadlineCancel()
 
 	cases := []struct {
 		name     string
@@ -278,6 +280,7 @@ func TestAttemptMetrics_HealthOutcomeClassification(t *testing.T) {
 		{"transport error failure", 0, errors.New("dial failed"), false, context.Background(), routemetrics.OutcomeFailure},
 		{"stream interrupted failure", http.StatusOK, io.ErrUnexpectedEOF, false, context.Background(), routemetrics.OutcomeFailure},
 		{"client canceled neutral", http.StatusOK, context.Canceled, false, canceledCtx, routemetrics.OutcomeNeutral},
+		{"gateway deadline failure", 0, context.DeadlineExceeded, false, deadlineCtx, routemetrics.OutcomeFailure},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -599,6 +599,9 @@ func (h *Handler) forwardViaChatConversion(
 			// 上游已给出终态（[DONE] 驱动的 response.completed 已写给客户端）之后才读出错：
 			// 典型是客户端收到终态后立即断开导致 context canceled。这一轮是完整成功的，
 			// 按 200 记账并落库，不能记成 502、更不能丢掉 usage。
+			// 路由健康同理：终态已完整送达，后续读错误属于收尾阶段，不改写成本轮失败
+			// （否则正常模型会被打进失败冷却）；首次写出已发生，Success 会记录 TTFT。
+			outcome = routemetrics.OutcomeSuccess
 			slog.Debug("upstream stream ended after terminal event", "error", err, "model", resolved.ModelID)
 			h.persistResponsesStream(r, key, state, respID, requestedModel, reqBody,
 				tw.responsesStreamTranslator)
@@ -959,6 +962,8 @@ func (h *Handler) openResponsesPassthrough(
 	timeout time.Duration,
 ) (*http.Response, error) {
 	url := strings.TrimRight(resolved.URL, "/") + "/responses"
+	// 指标口径：本循环的 L1 重试与 provider 内部重试一致，合并计入调用方的一次 ingress 层
+	// 尝试（Begin/Finish 包在 forwardResponsesPassthrough）；provider 层不新增逐次重试埋点。
 	for attempt := 0; ; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 		if err != nil {

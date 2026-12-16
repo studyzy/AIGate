@@ -93,11 +93,15 @@ func (a *attemptMetrics) finish(outcome routemetrics.Outcome) {
 //   - Failure：连接/传输错误、可重试 5xx（provider.IsRetryableStatus）、流式已开始后中断；
 //   - Neutral：非可重试 4xx、429（限流不是上游健康问题）、客户端取消。
 //
+// 取消口径：只有客户端主动取消（context.Canceled）记 Neutral；网关内部超时
+// （context.DeadlineExceeded，如 decision/background/请求截止时间）在 err 非空时记 Failure。
+//
 // status 与 err 可能同时携带状态码（*provider.UpstreamStatusError 的 StatusCode 优先）；
 // complete 表示响应体是否完整读完，仅对 2xx 的成功判定有意义。
 func attemptHealthOutcome(status int, err error, complete bool, ctx context.Context) routemetrics.Outcome {
 	if err != nil {
 		if ctx != nil && errors.Is(ctx.Err(), context.Canceled) {
+			// 客户端取消不归咎上游健康度；DeadlineExceeded 视为传输失败。
 			return routemetrics.OutcomeNeutral
 		}
 		var statusErr *provider.UpstreamStatusError

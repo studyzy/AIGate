@@ -17,9 +17,12 @@ package proxy_test
 // background 的上游前 Begin 与完成后 Finish。
 
 import (
+	"bufio"
 	"context"
 	"io"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -525,6 +528,108 @@ func TestAttemptMetrics_ResponsesMessagesRoute(t *testing.T) {
 		if len(latencies) != 1 || latencies[0].kind != routemetrics.LatencyTTFT {
 			t.Fatalf("latencies = %+v, want exactly one TTFT sample", latencies)
 		}
+	})
+}
+
+// TestAttemptMetrics_ResponsesStreamTerminalThenError：上游已给出终态之后才读出错/客户端断开，
+// 业务上按完整成功收尾（200 落库记账），健康口径也必须记 Success 并记录 TTFT，不能把健康模型打进冷却。
+func TestAttemptMetrics_ResponsesStreamTerminalThenError(t *testing.T) {
+	setup := func(t *testing.T, respond func(http.ResponseWriter, *http.Request)) (*env, *httpAttemptMetrics, uint, string) {
+		t.Helper()
+		e := newEnv(t, respond)
+		rm := &httpAttemptMetrics{}
+		e.handler.SetRouterMetrics(rm)
+		m := mustCreateProviderModel(t, e.store, newAnthropicProviderModel("mock-claude", e.upstream.URL))
+		_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
+		return e, rm, m.ID, token
+	}
+
+	assertTerminalSuccess := func(t *testing.T, rm *httpAttemptMetrics, modelID uint) {
+		t.Helper()
+		waitForAttemptFinishes(t, rm, 1)
+		begins, finishes, latencies := rm.recorded()
+		if len(begins) != 1 || begins[0] != modelID {
+			t.Fatalf("begins = %v, want [%d]", begins, modelID)
+		}
+		if len(finishes) != 1 || finishes[0].outcome != routemetrics.OutcomeSuccess {
+			t.Fatalf("finishes = %+v, want exactly one Success after the terminal event", finishes)
+		}
+		if len(latencies) != 1 || latencies[0].kind != routemetrics.LatencyTTFT {
+			t.Fatalf("latencies = %+v, want exactly one TTFT sample", latencies)
+		}
+	}
+
+	t.Run("upstream error after terminal", func(t *testing.T) {
+		e, rm, modelID, token := setup(t, func(w http.ResponseWriter, _ *http.Request) {
+			total := 0
+			for _, chunk := range anthropicSSEChunks {
+				total += len(chunk)
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			// 声明大于实际写出的长度：全部事件（含 message_stop）读完后触发 unexpected EOF。
+			w.Header().Set("Content-Length", strconv.Itoa(total+1024))
+			w.WriteHeader(http.StatusOK)
+			for _, chunk := range anthropicSSEChunks {
+				_, _ = io.WriteString(w, chunk)
+			}
+		})
+		resp := e.postResponses(t, token, `{"model":"mock-claude","stream":true,"input":"hello"}`)
+		assertStatus(t, resp, http.StatusOK)
+		if body := readBody(t, resp); !strings.Contains(body, "response.completed") {
+			t.Fatalf("client stream missing response.completed: %s", body)
+		}
+		assertTerminalSuccess(t, rm, modelID)
+	})
+
+	t.Run("client cancel after terminal", func(t *testing.T) {
+		stopUpstream := make(chan struct{})
+		t.Cleanup(func() { close(stopUpstream) })
+		e, rm, modelID, token := setup(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			for _, chunk := range anthropicSSEChunks {
+				_, _ = io.WriteString(w, chunk)
+				if f, ok := w.(http.Flusher); ok {
+					f.Flush()
+				}
+			}
+			// 保持连接直到客户端取消，让 provider 在终态之后读流失败。
+			select {
+			case <-r.Context().Done():
+			case <-stopUpstream:
+			}
+		})
+		reqCtx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, e.server.URL+responsesPath,
+			strings.NewReader(`{"model":"mock-claude","stream":true,"input":"hello"}`))
+		if err != nil {
+			t.Fatalf("build responses request: %v", err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := e.client.Do(req)
+		if err != nil {
+			t.Fatalf("do responses request: %v", err)
+		}
+		reader := bufio.NewReader(resp.Body)
+		found := false
+		for {
+			line, readErr := reader.ReadString('\n')
+			if strings.Contains(line, "response.completed") {
+				found = true
+				cancel()
+				break
+			}
+			if readErr != nil {
+				break
+			}
+		}
+		_ = resp.Body.Close()
+		if !found {
+			t.Fatal("client stream never emitted response.completed before cancellation")
+		}
+		assertTerminalSuccess(t, rm, modelID)
 	})
 }
 

@@ -404,6 +404,8 @@ func (h *Handler) runResponseBackgroundStream(
 	}
 	var ev map[string]any
 	if err := json.Unmarshal(terminal, &ev); err != nil {
+		// 终态内容损坏同样视为本次上游尝试未完整成功（与缺终态同口径）。
+		outcome = routemetrics.OutcomeFailure
 		slog.Warn("decode background terminal event failed", "error", err, "response_id", bg.respID)
 		h.finishResponseBackground(persist, bg.respID, model.ResponseStateStatusFailed,
 			msgResponsesInvalidUpstream, nil, failedResponseBody(bg.respID, msgResponsesInvalidUpstream))
@@ -417,6 +419,8 @@ func (h *Handler) runResponseBackgroundStream(
 	}
 	resp, ok := raw.(map[string]any)
 	if !ok {
+		// 终态形状不可用（非对象）同样记失败。
+		outcome = routemetrics.OutcomeFailure
 		h.finishResponseBackground(persist, bg.respID, model.ResponseStateStatusFailed,
 			msgResponsesInvalidUpstream, nil, failedResponseBody(bg.respID, msgResponsesInvalidUpstream))
 		return
