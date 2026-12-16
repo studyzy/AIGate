@@ -143,7 +143,7 @@ export function ProvidersPage() {
         <EmptyState title={t("provider.empty")} description={t("provider.emptyHint")} />
       ) : (
         <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-          <div className="grid min-w-[840px] grid-cols-[minmax(220px,1.2fr)_80px_minmax(160px,1fr)_minmax(200px,1fr)_160px] items-center gap-3 border-b border-slate-200 bg-slate-50 px-4 py-2 text-xs font-medium uppercase tracking-wide text-slate-500">
+          <div className="grid min-w-[940px] grid-cols-[minmax(220px,1.2fr)_80px_minmax(160px,1fr)_minmax(200px,1fr)_200px] items-center gap-3 border-b border-slate-200 bg-slate-50 px-4 py-2 text-xs font-medium uppercase tracking-wide text-slate-500">
             <div>{t("provider.name")}</div>
             <div>{t("provider.models")}</div>
             <div>{t("provider.credential")}</div>
@@ -167,7 +167,7 @@ export function ProvidersPage() {
             return (
               <div key={group.key} className="border-b border-slate-100 last:border-b-0">
                 <div
-                  className="grid min-w-[840px] grid-cols-[minmax(220px,1.2fr)_80px_minmax(160px,1fr)_minmax(200px,1fr)_160px] items-center gap-3 px-4 py-2.5 hover:bg-slate-50"
+                  className="grid min-w-[940px] grid-cols-[minmax(220px,1.2fr)_80px_minmax(160px,1fr)_minmax(200px,1fr)_200px] items-center gap-3 px-4 py-2.5 hover:bg-slate-50"
                   data-testid={"provider-row-" + group.key}
                 >
                   <button
@@ -219,7 +219,7 @@ export function ProvidersPage() {
                         return (
                           <div key={mg.key}>
                             <div
-                              className="grid min-w-[980px] grid-cols-[minmax(200px,1.2fr)_110px_minmax(120px,0.7fr)_minmax(170px,1fr)_300px] items-center gap-3 rounded-lg bg-white px-3 py-2 text-sm"
+                              className="grid min-w-[1100px] grid-cols-[minmax(200px,1.2fr)_150px_minmax(120px,0.7fr)_minmax(170px,1fr)_380px] items-center gap-3 rounded-lg bg-white px-3 py-2 text-sm"
                               data-testid={"model-row-" + mg.modelId}
                             >
                               <div className="min-w-0">
