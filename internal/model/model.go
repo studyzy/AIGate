@@ -112,6 +112,8 @@ var autoMigrateModels = []any{
 	&WebhookDelivery{},
 	&ResponseState{},
 	&AIModelPrice{},
+	&AIModelPriceRate{},
+	&AIModelPriceCorrection{},
 	&BillingCalendarDay{},
 	&CurrencyRate{},
 	&MCPServer{},
@@ -128,6 +130,13 @@ var autoMigrateModels = []any{
 // AutoMigrate 建表（仅用于 SQLite 本地开发；MySQL 生产使用 sql/init.sql）。
 func (s *Store) AutoMigrate() error {
 	return s.db.AutoMigrate(autoMigrateModels...)
+}
+
+// WithTx 在事务内执行 fn；fn 拿到的 Store 的所有方法都运行在同一事务上。
+func (s *Store) WithTx(ctx context.Context, fn func(tx *Store) error) error {
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return fn(&Store{db: tx})
+	})
 }
 
 // Ping 检查数据库连通性。
@@ -211,6 +220,9 @@ func localDate(t time.Time) time.Time {
 	y, m, d := t.In(businessLocation).Date()
 	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
 }
+
+// LocalDate 把任意时刻归一为业务时区日期标签（当日 00:00 的 UTC 表示）。
+func LocalDate(t time.Time) time.Time { return localDate(t) }
 
 // LocalToday 返回业务时区「今天」的日期标签。
 func LocalToday() time.Time {

@@ -92,11 +92,19 @@ CREATE TABLE IF NOT EXISTS `llm_usage_logs` (
     `prompt_cache_write_tokens` BIGINT          NOT NULL DEFAULT 0,
     `status_code`               BIGINT          NOT NULL DEFAULT 0,
     `latency`                   BIGINT          NOT NULL DEFAULT 0,
-    -- Two monetary columns only (integer micros, 1 unit = 1e6 micros); no per-tier breakdown.
-    -- cost_vendor_micros: amount in the model currency; the currency is provider_models.currency.
-    -- cost_platform_micros: amount in settings.platform_currency, fixed at accounting time.
-    `cost_vendor_micros`        BIGINT          NOT NULL DEFAULT 0,
-    `cost_platform_micros`      BIGINT          NOT NULL DEFAULT 0,
+    -- Two monetary columns only (integer nanos, 1 unit = 1e9 nanos); no per-tier breakdown.
+    -- cost_vendor_nanos: amount in the model currency; the currency is provider_models.currency.
+    -- cost_platform_nanos: amount in settings.platform_currency, fixed at accounting time.
+    `cost_vendor_nanos`         BIGINT          NOT NULL DEFAULT 0,
+    `cost_platform_nanos`       BIGINT          NOT NULL DEFAULT 0,
+    -- Pricing context captured at accounting time (supports exact correction/recalculation).
+    -- price_id: selected ai_model_prices snapshot (0 = unpriced).
+    -- pricing_period: '' / peak / offpeak; pricing_source: computed / upstream / '' (unpriced).
+    -- fx_rate_micros: model->platform exchange rate used at accounting time (0 = missing).
+    `price_id`                  BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    `pricing_period`            VARCHAR(16)     NOT NULL DEFAULT '',
+    `pricing_source`            VARCHAR(16)     NOT NULL DEFAULT '',
+    `fx_rate_micros`            BIGINT          NOT NULL DEFAULT 0,
     -- count_toward_quota: 1 = normal request, counted toward user/key/group/global quota.
     -- 0 = gateway-internal overhead (auto-router decision calls): cost is recorded, quota is not consumed.
     `count_toward_quota`        TINYINT(1)      NOT NULL DEFAULT 1,
@@ -105,6 +113,7 @@ CREATE TABLE IF NOT EXISTS `llm_usage_logs` (
     KEY `idx_llm_usage_logs_api_key_id` (`api_key_id`),
     KEY `idx_llm_usage_logs_user_id` (`user_id`),
     KEY `idx_llm_usage_logs_group_id` (`group_id`),
+    KEY `idx_llm_usage_logs_price_id` (`price_id`),
     KEY `idx_llm_usage_logs_created_at` (`created_at`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
@@ -122,8 +131,8 @@ CREATE TABLE IF NOT EXISTS `daily_usage_summaries` (
     `prompt_cache_read_tokens`  BIGINT          NOT NULL DEFAULT 0,
     `prompt_cache_write_tokens` BIGINT          NOT NULL DEFAULT 0,
     `request_count`             BIGINT          NOT NULL DEFAULT 0,
-    `cost_vendor_micros`        BIGINT          NOT NULL DEFAULT 0,
-    `cost_platform_micros`      BIGINT          NOT NULL DEFAULT 0,
+    `cost_vendor_nanos`         BIGINT          NOT NULL DEFAULT 0,
+    `cost_platform_nanos`       BIGINT          NOT NULL DEFAULT 0,
     -- currency: pricing currency of provider_model_id; set on first insert, never overwritten
     `currency`                  VARCHAR(3)      NOT NULL DEFAULT '',
     PRIMARY KEY (`id`),
@@ -230,10 +239,10 @@ CREATE TABLE IF NOT EXISTS `response_states` (
     KEY `idx_response_states_conversation` (`conversation_id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
--- Model price snapshots (cost billing). Each row is one immutable version: six raw prices
--- (peak/off-peak x input-cache-hit / input-cache-miss / output) in integer micros per million
--- tokens, plus the peak-hour schedule. A new price is appended with a new effective_at; rows
--- are never updated in place, so already-recorded usage keeps its historical cost.
+-- Model price snapshots (cost billing). Rule header of an immutable version: four base prices
+-- in integer nanos per million tokens plus the peak-hour schedule. Extended rate rows live in
+-- ai_model_price_rates. A new price is appended with a new effective_at (price adjustment); a
+-- mistaken snapshot is corrected explicitly with an audit trail.
 -- peak_hours is JSON: {"timezone":"Asia/Shanghai","windows":[{"days":[1,2,3,4,5],"start":"09:00","end":"12:00"}]}
 -- (days use Go time.Weekday, 0=Sunday; "{}" means no schedule).
 CREATE TABLE IF NOT EXISTS `ai_model_prices` (
@@ -243,16 +252,44 @@ CREATE TABLE IF NOT EXISTS `ai_model_prices` (
     `currency`                VARCHAR(3)      NOT NULL DEFAULT '',
     `effective_at`            DATETIME(3)     NOT NULL,
     `peak_hours`              TEXT            NOT NULL,
-    `peak_input_hit_micros`   BIGINT          NOT NULL DEFAULT 0,
-    `peak_input_miss_micros`  BIGINT          NOT NULL DEFAULT 0,
-    `peak_output_micros`      BIGINT          NOT NULL DEFAULT 0,
-    `offpeak_input_hit_micros`  BIGINT        NOT NULL DEFAULT 0,
-    `offpeak_input_miss_micros` BIGINT        NOT NULL DEFAULT 0,
-    `offpeak_output_micros`   BIGINT          NOT NULL DEFAULT 0,
+    `base_input_nanos`        BIGINT          NOT NULL DEFAULT 0,
+    `base_output_nanos`       BIGINT          NOT NULL DEFAULT 0,
+    `base_cache_read_nanos`   BIGINT          NOT NULL DEFAULT 0,
+    `base_cache_write_nanos`  BIGINT          NOT NULL DEFAULT 0,
     `created_at`              DATETIME(3)     NOT NULL,
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_ai_model_prices_effective` (`provider_model_id`, `effective_at`),
     KEY `idx_ai_model_prices_provider_model_id` (`provider_model_id`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- Extended price rate rows: optional per component/period/context-tier overrides on top of
+-- ai_model_prices base columns. period uses '' (empty string) as wildcard, not NULL, so the
+-- unique key actually enforces uniqueness on both MySQL and SQLite.
+CREATE TABLE IF NOT EXISTS `ai_model_price_rates` (
+    `id`                 BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `price_id`           BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    `component`          VARCHAR(16)     NOT NULL,
+    `period`             VARCHAR(16)     NOT NULL DEFAULT '',
+    `context_min_tokens` BIGINT          NOT NULL DEFAULT 0,
+    `amount_nanos`       BIGINT          NOT NULL DEFAULT 0,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_ai_model_price_rates_combo` (`price_id`, `component`, `period`, `context_min_tokens`),
+    KEY `idx_ai_model_price_rates_price_id` (`price_id`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- Price correction audit rows (append-only): records the before/after snapshot JSON and how
+-- many usage rows were recalculated or skipped. Survives price/model deletion.
+CREATE TABLE IF NOT EXISTS `ai_model_price_corrections` (
+    `id`                     BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `price_id`               BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    `provider_model_id`      BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    `before_json`            TEXT            NOT NULL,
+    `after_json`             TEXT            NOT NULL,
+    `affected_usage_count`   BIGINT          NOT NULL DEFAULT 0,
+    `skipped_upstream_count` BIGINT          NOT NULL DEFAULT 0,
+    `corrected_at`           DATETIME(3)     NOT NULL,
+    PRIMARY KEY (`id`),
+    KEY `idx_ai_model_price_corrections_price_id` (`price_id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
 -- Billing calendar: workday overrides that correct the weekday matching of peak_hours
@@ -331,7 +368,7 @@ CREATE TABLE IF NOT EXISTS `mcp_tool_calls` (
     `is_error`             TINYINT(1)      NOT NULL DEFAULT 0,
     `error_kind`           VARCHAR(32)     NOT NULL DEFAULT '',
     `latency_ms`           INT             NOT NULL DEFAULT 0,
-    `cost_micros`          BIGINT          NOT NULL DEFAULT 0,
+    `cost_nanos`           BIGINT          NOT NULL DEFAULT 0,
     `created_at`           DATETIME(3)     NOT NULL,
     PRIMARY KEY (`id`),
     KEY `idx_mcp_tool_calls_request_id` (`request_id`),

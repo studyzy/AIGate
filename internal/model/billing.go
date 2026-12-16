@@ -13,44 +13,115 @@
 
 package model
 
-// 按金额计费的快照表：价目（ai_model_prices）、计费日历（billing_calendar）、汇率（currency_rates）。
+// 按金额计费的快照表：价目（ai_model_prices + ai_model_price_rates）、计费日历（billing_calendar）、
+// 汇率（currency_rates）与价目纠错审计（ai_model_price_corrections）。
 //
-// 三张表都是「按 effective_at / 日期追加」的写法，不就地改写历史行：
+// 价目与汇率都是「按 effective_at 追加」的写法，不就地改写历史行：
 // 每笔请求的金额在记账时刻定死，此后改价、改汇率、改日历都不影响已落库的用量行。
-// 金额一律为整数微元（1 微元 = 1e-6 个币种单位），不出现浮点。
+// 金额一律为整数纳元（1 纳元 = 1e-9 个币种单位），不出现浮点；
+// 汇率为微元比率（rate_micros / 1e6），与金额刻度区分。
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"sort"
+	"strconv"
 	"time"
 
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
-// AIModelPrice 是一份上游模型价目快照：六列原始单价（峰/谷 × 命中/未命中/输出）+ 峰谷时段。
+// AIModelPrice 是一份上游模型价目快照的规则头：4 个基础价列（输入/输出/缓存读/缓存写）+ 峰谷时段，
+// 扩展费率行见 AIModelPriceRate。
 //
-// 单价语义为「每百万 token 的微元数」，计价时 token × 单价 / 1_000_000 即得微元；
+// 单价语义为「每百万 token 的纳元数」，计价时 token × 单价 / 1_000_000 即得纳元；
 // 峰谷时段以 JSON 存在 PeakHours，空对象表示该价目没有时段配置。
-// 表名保持 ai_model_prices（价目表随 provider model 一起改名属后续任务），
-// 但模型维度列已改名为 provider_model_id：价目与成本只按上游模型归属。
+// 表名保持 ai_model_prices：价目与成本只按上游模型归属。
 type AIModelPrice struct {
-	ID              uint      `gorm:"primaryKey"`
-	ProviderModelID uint      `gorm:"not null;default:0;index;uniqueIndex:uk_ai_model_prices_effective,priority:1"`
-	Currency        string    `gorm:"size:3;not null;default:''"` // 冗余快照：改模型币种不影响历史价目
-	EffectiveAt     time.Time `gorm:"not null;uniqueIndex:uk_ai_model_prices_effective,priority:2"`
-	// PeakHours 峰谷时段 JSON（时区 + 星期几 + HH:MM 窗口），空对象表示无时段。
-	PeakHours              string    `gorm:"type:text;not null"`
-	PeakInputHitMicros     int64     `gorm:"not null;default:0"`
-	PeakInputMissMicros    int64     `gorm:"not null;default:0"`
-	PeakOutputMicros       int64     `gorm:"not null;default:0"`
-	OffpeakInputHitMicros  int64     `gorm:"not null;default:0"`
-	OffpeakInputMissMicros int64     `gorm:"not null;default:0"`
-	OffpeakOutputMicros    int64     `gorm:"not null;default:0"`
-	CreatedAt              time.Time `gorm:"not null"`
+	ID                  uint      `gorm:"primaryKey"`
+	ProviderModelID     uint      `gorm:"not null;default:0;index;uniqueIndex:uk_ai_model_prices_effective,priority:1"`
+	Currency            string    `gorm:"size:3;not null;default:''"` // 冗余快照：改模型币种不影响历史价目
+	EffectiveAt         time.Time `gorm:"not null;uniqueIndex:uk_ai_model_prices_effective,priority:2"`
+	PeakHours           string    `gorm:"type:text;not null"`
+	BaseInputNanos      int64     `gorm:"not null;default:0"`
+	BaseOutputNanos     int64     `gorm:"not null;default:0"`
+	BaseCacheReadNanos  int64     `gorm:"not null;default:0"`
+	BaseCacheWriteNanos int64     `gorm:"not null;default:0"`
+	CreatedAt           time.Time `gorm:"not null"`
 }
 
 // TableName 显式指定表名（与 sql/init.sql 一致）。
 func (AIModelPrice) TableName() string { return "ai_model_prices" }
+
+// AIModelPriceRate 是一行扩展费率：按（组件、时段、上下文最小 token 档位）覆盖基础价。
+type AIModelPriceRate struct {
+	ID               uint   `gorm:"primaryKey"`
+	PriceID          uint   `gorm:"not null;default:0;index;uniqueIndex:uk_ai_model_price_rates_combo,priority:1"`
+	Component        string `gorm:"size:16;not null;uniqueIndex:uk_ai_model_price_rates_combo,priority:2"`
+	Period           string `gorm:"size:16;not null;default:'';uniqueIndex:uk_ai_model_price_rates_combo,priority:3"`
+	ContextMinTokens int64  `gorm:"not null;default:0;uniqueIndex:uk_ai_model_price_rates_combo,priority:4"`
+	AmountNanos      int64  `gorm:"not null;default:0"`
+}
+
+// TableName 显式指定表名（与 sql/init.sql 一致）。
+func (AIModelPriceRate) TableName() string { return "ai_model_price_rates" }
+
+// AIModelPriceCorrection 是一条价目纠错审计行（append-only，随价目/模型删除保留）。
+type AIModelPriceCorrection struct {
+	ID                   uint      `gorm:"primaryKey"`
+	PriceID              uint      `gorm:"not null;default:0;index"`
+	ProviderModelID      uint      `gorm:"not null;default:0"`
+	BeforeJSON           string    `gorm:"type:text;not null"`
+	AfterJSON            string    `gorm:"type:text;not null"`
+	AffectedUsageCount   int64     `gorm:"not null;default:0"`
+	SkippedUpstreamCount int64     `gorm:"not null;default:0"`
+	CorrectedAt          time.Time `gorm:"not null"`
+}
+
+// TableName 显式指定表名（与 sql/init.sql 一致）。
+func (AIModelPriceCorrection) TableName() string { return "ai_model_price_corrections" }
+
+var (
+	// ErrPriceInUse 表示价目快照已被用量明细引用，不能删除。
+	ErrPriceInUse = errors.New("price snapshot has billed usage")
+)
+
+// PriceSnapshot 是价目快照的读取视图：规则头 + 按（组件、时段、档位）排序的全量费率行。
+type PriceSnapshot struct {
+	Price AIModelPrice
+	Rates []AIModelPriceRate
+}
+
+var validRateComponents = map[string]bool{"input": true, "output": true, "cache_read": true, "cache_write": true}
+var validRatePeriods = map[string]bool{"": true, "peak": true, "offpeak": true}
+
+// ValidatePriceRates 校验收费率行：枚举、非负、组合不重复。
+func ValidatePriceRates(rates []AIModelPriceRate) error {
+	seen := make(map[string]bool, len(rates))
+	for i := range rates {
+		r := &rates[i]
+		if !validRateComponents[r.Component] {
+			return invalidInput("rates[%d].component is invalid", i)
+		}
+		if !validRatePeriods[r.Period] {
+			return invalidInput("rates[%d].period is invalid", i)
+		}
+		if r.ContextMinTokens < 0 {
+			return invalidInput("rates[%d].context_min_tokens must not be negative", i)
+		}
+		if r.AmountNanos < 0 {
+			return invalidInput("rates[%d].amount_nanos must not be negative", i)
+		}
+		key := r.Component + "|" + r.Period + "|" + strconv.FormatInt(r.ContextMinTokens, 10)
+		if seen[key] {
+			return invalidInput("rates[%d] duplicates component/period/context_min_tokens", i)
+		}
+		seen[key] = true
+	}
+	return nil
+}
 
 // BillingCalendarDay 是计费日历的一天：未登记的日期按星期几推断，登记后以 is_workday 为准。
 // Date 为业务时区日期标签（与 localDate / LocalToday 同口径），作为主键。
@@ -83,34 +154,148 @@ func calendarDate(t time.Time) time.Time {
 	return localDate(t)
 }
 
-// CreateProviderModelPrice 追加一份价目快照（同一模型同一 effective_at 唯一）。
-func (s *Store) CreateProviderModelPrice(ctx context.Context, p *AIModelPrice) error {
-	if p.CreatedAt.IsZero() {
-		p.CreatedAt = time.Now().UTC()
-	}
-	if err := s.db.WithContext(ctx).Create(p).Error; err != nil {
-		return fmt.Errorf("create provider model price: %w", err)
+// validatePriceBase 校验规则头的 4 个基础价非负。
+func validatePriceBase(p *AIModelPrice) error {
+	switch {
+	case p.BaseInputNanos < 0:
+		return invalidInput("base_input_nanos must not be negative")
+	case p.BaseOutputNanos < 0:
+		return invalidInput("base_output_nanos must not be negative")
+	case p.BaseCacheReadNanos < 0:
+		return invalidInput("base_cache_read_nanos must not be negative")
+	case p.BaseCacheWriteNanos < 0:
+		return invalidInput("base_cache_write_nanos must not be negative")
 	}
 	return nil
 }
 
-// ListProviderModelPrices 列出某上游模型的全部价目快照，按 effective_at 倒序（新快照在前）。
-func (s *Store) ListProviderModelPrices(ctx context.Context, providerModelID uint) ([]AIModelPrice, error) {
+// sortPriceRates 按（组件、时段、上下文最小 token）排序费率行。
+func sortPriceRates(rates []AIModelPriceRate) {
+	sort.Slice(rates, func(i, j int) bool {
+		if rates[i].Component != rates[j].Component {
+			return rates[i].Component < rates[j].Component
+		}
+		if rates[i].Period != rates[j].Period {
+			return rates[i].Period < rates[j].Period
+		}
+		return rates[i].ContextMinTokens < rates[j].ContextMinTokens
+	})
+}
+
+// CreateProviderModelPrice 追加一份价目快照与扩展费率行（同一事务；同一模型同一 effective_at 唯一）。
+func (s *Store) CreateProviderModelPrice(ctx context.Context, p *AIModelPrice, rates []AIModelPriceRate) error {
+	if p == nil {
+		return invalidInput("price must not be nil")
+	}
+	if err := validatePriceBase(p); err != nil {
+		return err
+	}
+	if err := ValidatePriceRates(rates); err != nil {
+		return err
+	}
+	if p.CreatedAt.IsZero() {
+		p.CreatedAt = time.Now().UTC()
+	}
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(p).Error; err != nil {
+			return fmt.Errorf("create provider model price: %w", err)
+		}
+		if len(rates) == 0 {
+			return nil
+		}
+		for i := range rates {
+			rates[i].PriceID = p.ID
+		}
+		if err := tx.Create(&rates).Error; err != nil {
+			return fmt.Errorf("create provider model price rates: %w", err)
+		}
+		return nil
+	})
+}
+
+// ListProviderModelPriceSnapshots 列出某上游模型的全部价目快照（头 + 全量费率行），
+// 按 effective_at 倒序（新快照在前）。没有快照时返回空切片。
+func (s *Store) ListProviderModelPriceSnapshots(ctx context.Context, providerModelID uint) ([]PriceSnapshot, error) {
 	var prices []AIModelPrice
 	if err := s.db.WithContext(ctx).
 		Where("provider_model_id = ?", providerModelID).
 		Order("effective_at DESC").Find(&prices).Error; err != nil {
 		return nil, fmt.Errorf("list provider model prices: %w", err)
 	}
-	return prices, nil
+	snapshots := make([]PriceSnapshot, 0, len(prices))
+	if len(prices) == 0 {
+		return snapshots, nil
+	}
+	ids := make([]uint, 0, len(prices))
+	for i := range prices {
+		ids = append(ids, prices[i].ID)
+	}
+	var rates []AIModelPriceRate
+	if err := s.db.WithContext(ctx).
+		Where("price_id IN ?", ids).
+		Order("component ASC, period ASC, context_min_tokens ASC").
+		Find(&rates).Error; err != nil {
+		return nil, fmt.Errorf("list provider model price rates: %w", err)
+	}
+	grouped := make(map[uint][]AIModelPriceRate, len(prices))
+	for _, r := range rates {
+		grouped[r.PriceID] = append(grouped[r.PriceID], r)
+	}
+	for i := range prices {
+		snap := PriceSnapshot{Price: prices[i], Rates: grouped[prices[i].ID]}
+		sortPriceRates(snap.Rates)
+		snapshots = append(snapshots, snap)
+	}
+	return snapshots, nil
 }
 
-// DeleteProviderModelPrice 按 ID 删除一份价目快照（删除不存在的行不算错误）。
-func (s *Store) DeleteProviderModelPrice(ctx context.Context, id uint) error {
-	if err := s.db.WithContext(ctx).Delete(&AIModelPrice{}, id).Error; err != nil {
-		return fmt.Errorf("delete provider model price: %w", err)
+// GetProviderModelPriceSnapshot 按 ID 读取价目快照（头 + 全量费率行）。
+func (s *Store) GetProviderModelPriceSnapshot(ctx context.Context, priceID uint) (PriceSnapshot, error) {
+	price, err := s.GetProviderModelPrice(ctx, priceID)
+	if err != nil {
+		return PriceSnapshot{}, err
 	}
-	return nil
+	var rates []AIModelPriceRate
+	if err := s.db.WithContext(ctx).
+		Where("price_id = ?", priceID).
+		Order("component ASC, period ASC, context_min_tokens ASC").
+		Find(&rates).Error; err != nil {
+		return PriceSnapshot{}, fmt.Errorf("get provider model price rates: %w", err)
+	}
+	sortPriceRates(rates)
+	return PriceSnapshot{Price: price, Rates: rates}, nil
+}
+
+// GetProviderModelPrice 按 ID 读取价目快照的规则头（不含费率行）。
+func (s *Store) GetProviderModelPrice(ctx context.Context, priceID uint) (AIModelPrice, error) {
+	var price AIModelPrice
+	if err := s.db.WithContext(ctx).First(&price, priceID).Error; err != nil {
+		return AIModelPrice{}, fmt.Errorf("get provider model price: %w", err)
+	}
+	return price, nil
+}
+
+// DeleteProviderModelPrice 删除未被任何用量引用的价目快照与费率行（同事务）。
+//
+// 已被 llm_usage_logs.price_id 引用的快照返回 ErrPriceInUse（只能纠错不能删除）；
+// 删除不存在的行不算错误；ai_model_price_corrections 审计行保留不删。
+func (s *Store) DeleteProviderModelPrice(ctx context.Context, id uint) error {
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var used int64
+		if err := tx.Model(&LLMUsageLog{}).Where("price_id = ?", id).Count(&used).Error; err != nil {
+			return fmt.Errorf("count price usage logs: %w", err)
+		}
+		if used > 0 {
+			return ErrPriceInUse
+		}
+		if err := tx.Where("price_id = ?", id).Delete(&AIModelPriceRate{}).Error; err != nil {
+			return fmt.Errorf("delete provider model price rates: %w", err)
+		}
+		if err := tx.Delete(&AIModelPrice{}, id).Error; err != nil {
+			return fmt.Errorf("delete provider model price: %w", err)
+		}
+		return nil
+	})
 }
 
 // ListBillingCalendarDays 列出 [from, to] 内的日历登记（含首含尾，按日期升序）。

@@ -95,7 +95,7 @@ type MCPToolCall struct {
 	IsError            bool      `gorm:"not null;default:false"`
 	ErrorKind          string    `gorm:"size:32;not null;default:''"` // 封闭枚举，见设计文档 §8.10
 	LatencyMS          int       `gorm:"not null;default:0"`
-	CostMicros         int64     `gorm:"not null;default:0"` // M2
+	CostNanos          int64     `gorm:"not null;default:0"` // M2
 	CreatedAt          time.Time `gorm:"not null;index"`
 }
 

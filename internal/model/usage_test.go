@@ -340,16 +340,16 @@ func TestSumModelDailyTokensStillProviderScoped(t *testing.T) {
 }
 
 // 聚合查询的金额口径：
-//   - group_by=model 时行内币种唯一，cost_vendor_micros 有意义且保留；
-//   - 其余维度可能跨币种，cost_vendor_micros 一律置 0 并由 MixedCurrency 提示；
-//   - cost_platform_micros 已统一到结算币种，任何维度都可相加。
+//   - group_by=model 时行内币种唯一，cost_vendor_nanos 有意义且保留；
+//   - 其余维度可能跨币种，cost_vendor_nanos 一律置 0 并由 MixedCurrency 提示；
+//   - cost_platform_nanos 已统一到结算币种，任何维度都可相加。
 func TestQueryUsageSummary_CostColumnsAndMixedCurrency(t *testing.T) {
 	store, _ := newTestStoreAt(t)
 	ctx := testCtx()
 
 	seed := []*model.LLMUsageLog{
-		{UserID: 1, ProviderModelID: 1, TotalTokens: 10, Currency: "CNY", CostVendorMicros: 500_000, CostPlatformMicros: 500_000},
-		{UserID: 1, ProviderModelID: 2, TotalTokens: 10, Currency: "USD", CostVendorMicros: 100_000, CostPlatformMicros: 710_000},
+		{UserID: 1, ProviderModelID: 1, TotalTokens: 10, Currency: "CNY", CostVendorNanos: 500_000, CostPlatformNanos: 500_000},
+		{UserID: 1, ProviderModelID: 2, TotalTokens: 10, Currency: "USD", CostVendorNanos: 100_000, CostPlatformNanos: 710_000},
 	}
 	for i, e := range seed {
 		if err := store.UpsertDailyUsage(ctx, e); err != nil {
@@ -374,8 +374,8 @@ func TestQueryUsageSummary_CostColumnsAndMixedCurrency(t *testing.T) {
 		}
 		for _, row := range rows {
 			w := want[row.ProviderModelID]
-			if row.Currency != w.currency || row.CostVendorMicros != w.vendor ||
-				row.CostPlatformMicros != w.plat || row.MixedCurrency {
+			if row.Currency != w.currency || row.CostVendorNanos != w.vendor ||
+				row.CostPlatformNanos != w.plat || row.MixedCurrency {
 				t.Fatalf("model %d row = %+v, want %+v with mixed_currency=false", row.ProviderModelID, row, w)
 			}
 		}
@@ -391,8 +391,8 @@ func TestQueryUsageSummary_CostColumnsAndMixedCurrency(t *testing.T) {
 				t.Fatalf("%s rows empty", groupBy)
 			}
 			for _, row := range rows {
-				if row.CostVendorMicros != 0 {
-					t.Fatalf("%s row vendor cost = %d, want 0", groupBy, row.CostVendorMicros)
+				if row.CostVendorNanos != 0 {
+					t.Fatalf("%s row vendor cost = %d, want 0", groupBy, row.CostVendorNanos)
 				}
 				if !row.MixedCurrency {
 					t.Fatalf("%s row mixed_currency = false, want true (%+v)", groupBy, row)
@@ -403,8 +403,8 @@ func TestQueryUsageSummary_CostColumnsAndMixedCurrency(t *testing.T) {
 		if err != nil {
 			t.Fatalf("QueryUsageSummary(user): %v", err)
 		}
-		if rows[0].CostPlatformMicros != 1_210_000 {
-			t.Fatalf("platform cost = %d, want 1210000", rows[0].CostPlatformMicros)
+		if rows[0].CostPlatformNanos != 1_210_000 {
+			t.Fatalf("platform cost = %d, want 1210000", rows[0].CostPlatformNanos)
 		}
 	})
 
@@ -414,7 +414,7 @@ func TestQueryUsageSummary_CostColumnsAndMixedCurrency(t *testing.T) {
 		if err != nil {
 			t.Fatalf("QueryUsageSummary: %v", err)
 		}
-		if len(rows) != 1 || rows[0].MixedCurrency || rows[0].CostPlatformMicros != 710_000 {
+		if len(rows) != 1 || rows[0].MixedCurrency || rows[0].CostPlatformNanos != 710_000 {
 			t.Fatalf("rows = %+v, want one non-mixed CNY row", rows)
 		}
 	})

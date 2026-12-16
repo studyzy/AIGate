@@ -73,10 +73,10 @@ func TestAPIKey_ExpiryFieldsAndMarkIfFirst(t *testing.T) {
 }
 
 // TestDeleteProviderModel_RemovesPriceSnapshots 覆盖删除上游模型的剩余语义：
-// 价目快照随模型在同一事务内删除，密钥的下游模型绑定与关联边都不受影响
+// 价目快照与费率行随模型在同一事务内删除，密钥的下游模型绑定与关联边都不受影响
 // （旧绑定池与 primary 提升已随 Task 12 删除；引用保护由 CountProviderModelTargets 承担）。
 func TestDeleteProviderModel_RemovesPriceSnapshots(t *testing.T) {
-	store := newTestStore(t)
+	store, dsn := newTestStoreAt(t)
 	ctx := testCtx()
 	m := mustCreateProviderModel(t, store, "model-with-price")
 	other := mustCreateProviderModel(t, store, "model-kept")
@@ -89,23 +89,35 @@ func TestDeleteProviderModel_RemovesPriceSnapshots(t *testing.T) {
 	}
 
 	at := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	priceIDs := make(map[uint]uint, 2)
 	for _, id := range []uint{m.ID, other.ID} {
-		if err := store.CreateProviderModelPrice(ctx, &model.AIModelPrice{
-			ProviderModelID: id, Currency: "CNY", EffectiveAt: at,
-		}); err != nil {
+		p := &model.AIModelPrice{ProviderModelID: id, Currency: "CNY", EffectiveAt: at}
+		rates := []model.AIModelPriceRate{
+			{Component: "input", Period: "peak", ContextMinTokens: 0, AmountNanos: 100},
+			{Component: "output", Period: "offpeak", ContextMinTokens: 128000, AmountNanos: 200},
+		}
+		if err := store.CreateProviderModelPrice(ctx, p, rates); err != nil {
 			t.Fatalf("create price for %d: %v", id, err)
 		}
+		priceIDs[id] = p.ID
 	}
 
 	if err := store.DeleteProviderModel(ctx, m.ID); err != nil {
 		t.Fatalf("DeleteProviderModel: %v", err)
 	}
 
-	if prices, err := store.ListProviderModelPrices(ctx, m.ID); err != nil || len(prices) != 0 {
+	if prices, err := store.ListProviderModelPriceSnapshots(ctx, m.ID); err != nil || len(prices) != 0 {
 		t.Errorf("prices of the deleted model = %+v err=%v, want none", prices, err)
 	}
-	if prices, err := store.ListProviderModelPrices(ctx, other.ID); err != nil || len(prices) != 1 {
-		t.Errorf("prices of the kept model = %+v err=%v, want 1", prices, err)
+	if prices, err := store.ListProviderModelPriceSnapshots(ctx, other.ID); err != nil || len(prices) != 1 || len(prices[0].Rates) != 2 {
+		t.Errorf("prices of the kept model = %+v err=%v, want 1 with 2 rates", prices, err)
+	}
+	db := openReadDB(t, dsn)
+	if n := countRows(t, db, &model.AIModelPriceRate{}, "price_id = ?", priceIDs[m.ID]); n != 0 {
+		t.Errorf("rates of the deleted model = %d, want 0", n)
+	}
+	if n := countRows(t, db, &model.AIModelPriceRate{}, "price_id = ?", priceIDs[other.ID]); n != 2 {
+		t.Errorf("rates of the kept model = %d, want 2", n)
 	}
 	if _, err := store.GetProviderModel(ctx, m.ID); !model.IsNotFound(err) {
 		t.Errorf("deleted model still readable: %v", err)

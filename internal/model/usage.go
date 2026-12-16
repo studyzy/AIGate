@@ -23,6 +23,14 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+// 计价元数据枚举（llm_usage_logs.pricing_source / pricing_period）。
+const (
+	PricingSourceComputed = "computed"
+	PricingSourceUpstream = "upstream"
+	PricingPeriodPeak     = "peak"
+	PricingPeriodOffpeak  = "offpeak"
+)
+
 // LLMUsageLog 请求级用量日志（append-only）。
 type LLMUsageLog struct {
 	ID       uint `gorm:"primaryKey"`
@@ -42,14 +50,22 @@ type LLMUsageLog struct {
 	PromptCacheWriteTokens int    `gorm:"not null;default:0"`
 	StatusCode             int    `gorm:"not null;default:0"`
 	Latency                int    `gorm:"not null;default:0"` // 毫秒
-	// CostVendorMicros 模型币种金额（微元）；币种不在此表冗余，报表关联 provider_models.currency。
-	CostVendorMicros int64 `gorm:"not null;default:0"`
-	// CostPlatformMicros 平台结算币种金额（微元）；记账时刻按汇率定死，之后改汇率不影响历史行。
-	CostPlatformMicros int64 `gorm:"not null;default:0"`
+	// CostVendorNanos 模型币种金额（纳元）；币种不在此表冗余，报表关联 provider_models.currency。
+	CostVendorNanos int64 `gorm:"not null;default:0"`
+	// CostPlatformNanos 平台结算币种金额（纳元）；记账时刻按汇率定死，之后改汇率不影响历史行。
+	CostPlatformNanos int64 `gorm:"not null;default:0"`
+	// PriceID 是记账时选中的价目快照 ai_model_prices.id；0 表示未选中价目/计价失败。
+	PriceID uint `gorm:"not null;default:0;index"`
+	// PricingPeriod 是记账时实际使用的时段口径：'' / peak / offpeak。
+	PricingPeriod string `gorm:"size:16;not null;default:''"`
+	// PricingSource 是金额来源：computed（按价目自算）/ upstream（采信上游自报）/ ''（未计价）。
+	PricingSource string `gorm:"size:16;not null;default:''"`
+	// FXRateMicros 是记账时使用的模型币种→平台币种汇率；同币种记 SameCurrencyRate=1e6；缺汇率记 0。
+	FXRateMicros int64 `gorm:"not null;default:0"`
 	// CountTowardQuota 标记本次用量是否计入用户/密钥/全局配额。
 	//   - true：普通请求（默认，与升级前一致）；
 	//   - false：网关自身的内部开销（如 auto 路由的决策调用），成本照记、配额不算。
-	// 必须持久化：配额的四类 token 规则与 cost 规则都直接扫本表（SumUsageCostMicrosInWindow 等），
+	// 必须持久化：配额的四类 token 规则与 cost 规则都直接扫本表（SumUsageCostNanosInWindow 等），
 	// 仅靠内存标志无法把它们排除出配额统计。
 	// 用指针承载，是为了能在插入时表达「显式 false」：GORM 对带 default 标记的布尔字段
 	// 在取零值（false）时会改用列默认值（true），使「不计配额」的行被静默写成「计配额」。
@@ -93,8 +109,8 @@ type DailyUsageSummary struct {
 	PromptCacheReadTokens  int64     `gorm:"not null;default:0"`
 	PromptCacheWriteTokens int64     `gorm:"not null;default:0"`
 	RequestCount           int64     `gorm:"not null;default:0"`
-	CostVendorMicros       int64     `gorm:"not null;default:0"`
-	CostPlatformMicros     int64     `gorm:"not null;default:0"`
+	CostVendorNanos        int64     `gorm:"not null;default:0"`
+	CostPlatformNanos      int64     `gorm:"not null;default:0"`
 	// Currency 模型计价币种；聚合键含 provider_model_id，同行币种唯一，存一份便于分组。
 	Currency string `gorm:"size:3;not null;default:''"`
 }
@@ -117,8 +133,13 @@ func (s *Store) UpsertDailyUsage(ctx context.Context, entry *LLMUsageLog) error 
 	if entry.TotalTokens <= 0 {
 		return nil
 	}
+	// 聚合日期取明细 CreatedAt 的业务日，避免异步落库跨零点错日；零值（调用方未设置）回落当前时刻。
+	date := entry.CreatedAt
+	if date.IsZero() {
+		date = time.Now()
+	}
 	row := DailyUsageSummary{
-		Date:                   LocalToday(),
+		Date:                   localDate(date),
 		UserID:                 entry.UserID,
 		APIKeyID:               entry.APIKeyID,
 		ProviderModelID:        entry.ProviderModelID,
@@ -130,8 +151,8 @@ func (s *Store) UpsertDailyUsage(ctx context.Context, entry *LLMUsageLog) error 
 		PromptCacheReadTokens:  int64(entry.PromptCacheReadTokens),
 		PromptCacheWriteTokens: int64(entry.PromptCacheWriteTokens),
 		RequestCount:           1,
-		CostVendorMicros:       entry.CostVendorMicros,
-		CostPlatformMicros:     entry.CostPlatformMicros,
+		CostVendorNanos:        entry.CostVendorNanos,
+		CostPlatformNanos:      entry.CostPlatformNanos,
 		Currency:               entry.Currency,
 	}
 	err := s.db.WithContext(ctx).Clauses(clause.OnConflict{
@@ -147,8 +168,8 @@ func (s *Store) UpsertDailyUsage(ctx context.Context, entry *LLMUsageLog) error 
 			"prompt_cache_read_tokens":  gorm.Expr("prompt_cache_read_tokens + ?", entry.PromptCacheReadTokens),
 			"prompt_cache_write_tokens": gorm.Expr("prompt_cache_write_tokens + ?", entry.PromptCacheWriteTokens),
 			"request_count":             gorm.Expr("request_count + 1"),
-			"cost_vendor_micros":        gorm.Expr("cost_vendor_micros + ?", entry.CostVendorMicros),
-			"cost_platform_micros":      gorm.Expr("cost_platform_micros + ?", entry.CostPlatformMicros),
+			"cost_vendor_nanos":         gorm.Expr("cost_vendor_nanos + ?", entry.CostVendorNanos),
+			"cost_platform_nanos":       gorm.Expr("cost_platform_nanos + ?", entry.CostPlatformNanos),
 		}),
 	}).Create(&row).Error
 	if err != nil {
@@ -243,12 +264,12 @@ func (s *Store) SumModelDailyTokens(ctx context.Context, providerModelID uint) (
 	return total, nil
 }
 
-// SumUsageCostMicrosInWindow 统计过滤条件命中的用量明细在 [from, to) 的平台结算币种金额（微元）。
+// SumUsageCostNanosInWindow 统计过滤条件命中的用量明细在 [from, to) 的平台结算币种金额（纳元）。
 // 明细表的金额列即记账时刻定死的值，配额路径据此与 cost 限额比较。
 //
 // 只统计 count_toward_quota 的行：网关自身的内部开销（如 auto 路由的决策调用）照记账、
 // 但不消耗用户配额（见 count_toward_quota 字段注释）。
-func (s *Store) SumUsageCostMicrosInWindow(ctx context.Context, f UsageFilter, from time.Time, to *time.Time) (int64, error) {
+func (s *Store) SumUsageCostNanosInWindow(ctx context.Context, f UsageFilter, from time.Time, to *time.Time) (int64, error) {
 	q := s.applyUsageFilter(s.db.WithContext(ctx).Model(&LLMUsageLog{}), f, "created_at").
 		Where("created_at >= ?", from).
 		Where("count_toward_quota = ?", true)
@@ -256,8 +277,8 @@ func (s *Store) SumUsageCostMicrosInWindow(ctx context.Context, f UsageFilter, f
 		q = q.Where("created_at < ?", *to)
 	}
 	var total int64
-	if err := q.Select("COALESCE(SUM(cost_platform_micros), 0)").Scan(&total).Error; err != nil {
-		return 0, fmt.Errorf("sum usage cost micros: %w", err)
+	if err := q.Select("COALESCE(SUM(cost_platform_nanos), 0)").Scan(&total).Error; err != nil {
+		return 0, fmt.Errorf("sum usage cost nanos: %w", err)
 	}
 	return total, nil
 }
@@ -292,11 +313,11 @@ type UsageSummaryRow struct {
 	RequestCount           int64      `json:"request_count"`
 	// Currency 仅在 group_by=model 时唯一有意义；跨模型聚合时币种可能混合（见 MixedCurrency）。
 	Currency string `json:"currency,omitempty"`
-	// CostVendorMicros 模型币种金额（微元）：仅 group_by=model 时有意义，
+	// CostVendorNanos 模型币种金额（纳元）：仅 group_by=model 时有意义，
 	// 其余维度币种可能混合、不可相加，恒为 0。
-	CostVendorMicros int64 `json:"cost_vendor_micros"`
-	// CostPlatformMicros 平台结算币种金额（微元）：记账时刻已统一到结算币种，任何维度都可相加。
-	CostPlatformMicros int64 `json:"cost_platform_micros"`
+	CostVendorNanos int64 `json:"cost_vendor_nanos,string"`
+	// CostPlatformNanos 平台结算币种金额（纳元）：记账时刻已统一到结算币种，任何维度都可相加。
+	CostPlatformNanos int64 `json:"cost_platform_nanos,string"`
 	// MixedCurrency 标识本聚合行跨越了多个计价币种（MAX(currency) <> MIN(currency)）。
 	MixedCurrency bool `json:"mixed_currency,omitempty"`
 }
@@ -307,8 +328,8 @@ const usageSumSelect = "COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens, " +
 	"COALESCE(SUM(prompt_cache_read_tokens), 0) AS prompt_cache_read_tokens, " +
 	"COALESCE(SUM(prompt_cache_write_tokens), 0) AS prompt_cache_write_tokens, " +
 	"COALESCE(SUM(request_count), 0) AS request_count, " +
-	"COALESCE(SUM(cost_vendor_micros), 0) AS cost_vendor_micros, " +
-	"COALESCE(SUM(cost_platform_micros), 0) AS cost_platform_micros, " +
+	"COALESCE(SUM(cost_vendor_nanos), 0) AS cost_vendor_nanos, " +
+	"COALESCE(SUM(cost_platform_nanos), 0) AS cost_platform_nanos, " +
 	"COALESCE(MAX(currency), '') AS currency, " +
 	"CASE WHEN MAX(currency) <> MIN(currency) THEN 1 ELSE 0 END AS mixed_currency"
 
@@ -336,10 +357,10 @@ func (s *Store) QueryUsageSummary(ctx context.Context, f UsageFilter, groupBy st
 		return nil, fmt.Errorf("query usage summary: %w", err)
 	}
 	// 非 model 维度可能跨币种：模型币种金额不可相加，置 0 并由 mixed_currency 提示，
-	// 只有结算币种金额（cost_platform_micros）在这些维度上仍有意义。
+	// 只有结算币种金额（cost_platform_nanos）在这些维度上仍有意义。
 	if groupBy != "model" {
 		for i := range rows {
-			rows[i].CostVendorMicros = 0
+			rows[i].CostVendorNanos = 0
 		}
 	}
 	return rows, nil

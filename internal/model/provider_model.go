@@ -67,7 +67,7 @@ type ProviderModel struct {
 	Enabled           bool   `gorm:"not null;default:true"`
 	// Currency 模型计价币种（ISO 4217 三位大写）；空串表示未配置，不参与金额记账。
 	Currency string `gorm:"size:3;not null;default:''"`
-	// EnablePeakPricing 是否启用峰谷定价；关闭时所有请求都按 offpeak_* 三列计价。
+	// EnablePeakPricing 是否启用峰谷定价；关闭时仅使用基础价与 period='' 的通配费率行。
 	EnablePeakPricing bool `gorm:"not null;default:false"`
 	// UseUpstreamCost 是否优先采信上游自报的 usage.cost（>0 时直接采信，不再自算）。
 	UseUpstreamCost bool `gorm:"not null;default:true"`
@@ -193,7 +193,11 @@ func (s *Store) DeleteServiceModel(ctx context.Context, id uint) error {
 	})
 }
 
-// DeleteProviderModel 删除模型并清理其价目快照（单事务）。
+// DeleteProviderModel 删除模型并清理其价目快照与费率行（单事务）。
+//
+// 先按价目 id 删除 ai_model_price_rates（子查询必须在删除 ai_model_prices 之前执行，
+// 否则会留下孤儿费率行），再删价目与模型。**不删除 ai_model_price_corrections**：
+// 纠错审计是 append-only 的历史记录，前后 JSON 自包含。
 //
 // 被关联边（service_model_targets）引用的上游不允许删除：调用方先用
 // CountProviderModelTargets 拒绝（409），这属于引用保护而不是级联。
@@ -203,6 +207,10 @@ func (s *Store) DeleteServiceModel(ctx context.Context, id uint) error {
 // 下游模型删除时的绑定清理属 DeleteServiceModel。
 func (s *Store) DeleteProviderModel(ctx context.Context, id uint) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("price_id IN (SELECT id FROM ai_model_prices WHERE provider_model_id = ?)", id).
+			Delete(&AIModelPriceRate{}).Error; err != nil {
+			return fmt.Errorf("delete model price rates: %w", err)
+		}
 		// 价目快照随模型一起删除，避免留下无人引用、也不会再被计价读取的历史行。
 		if err := tx.Where("provider_model_id = ?", id).Delete(&AIModelPrice{}).Error; err != nil {
 			return fmt.Errorf("delete model prices: %w", err)
