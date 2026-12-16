@@ -102,7 +102,7 @@ export function PriceEditor({ model, onClose }: { model: ProviderModel; onClose:
     const code = currency.trim().toUpperCase();
     setSavingSettings(true);
     try {
-      await api("/admin/provider-models/" + model.id, {
+      await api("/admin/provider-model-groups/" + model.id, {
         method: "PUT",
         body: JSON.stringify({
           currency: code,
@@ -166,7 +166,7 @@ export function PriceEditor({ model, onClose }: { model: ProviderModel; onClose:
         offpeak_input_miss_micros: payload.offpeak_input_miss_micros ?? 0,
         offpeak_output_micros: payload.offpeak_output_micros ?? 0,
       };
-      await api("/admin/provider-models/" + model.id + "/prices", { method: "POST", body: JSON.stringify(body) });
+      await api("/admin/provider-model-groups/" + model.id + "/prices", { method: "POST", body: JSON.stringify(body) });
       await client.invalidateQueries({ queryKey: ["model-prices", model.id] });
       await client.invalidateQueries({ queryKey: ["provider-models"] });
       toast(t("common.saved"), "success");
@@ -180,7 +180,7 @@ export function PriceEditor({ model, onClose }: { model: ProviderModel; onClose:
   async function remove(price: ProviderModelPrice) {
     setBusy(true);
     try {
-      await api("/admin/model-prices/" + price.id, { method: "DELETE" });
+      await api("/admin/provider-model-groups/" + model.id + "/prices/" + price.id, { method: "DELETE" });
       await client.invalidateQueries({ queryKey: ["model-prices", model.id] });
       await client.invalidateQueries({ queryKey: ["provider-models"] });
       toast(t("common.saved"), "success");
