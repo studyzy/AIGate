@@ -229,7 +229,7 @@ export const en = {
   "model.quotaDay": "Daily token quota",
   "model.rpm": "RPM limit",
   "model.tpm": "TPM limit",
-  "model.rpmHint": "0 = unlimited; limits are counted over a rolling 60-second window.",
+  "model.rpmHint": "0 = unlimited; limits are counted over a fixed 60-second window.",
   "model.test": "Test connectivity",
   "model.testOk": "Reachable in {ms} ms",
   "model.testReply": "upstream replied: {reply}",

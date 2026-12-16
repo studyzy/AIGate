@@ -103,6 +103,8 @@ func New(redisURL string) (Limiter, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse redis url: %w", err)
 	}
+	// 开启后 ctx deadline 才会成为 socket 读写 deadline，Reserve 的 reserveTimeout 方能生效。
+	opts.ContextTimeoutEnabled = true
 	client := redis.NewClient(opts)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()

@@ -83,6 +83,10 @@ end
 return 1
 `
 
+// reserveTimeout 限制占用命令的等待时间：Redis 网络分区（丢包而非拒绝连接）时
+// go-redis 默认重试与读超时会拖住每个推理请求，必须先超时再由 proxy 侧 fail-open。
+const reserveTimeout = 500 * time.Millisecond
+
 var (
 	reserveLua = redis.NewScript(reserveScript)
 	settleLua  = redis.NewScript(settleScript)
@@ -95,6 +99,8 @@ type redisLimiter struct {
 
 // NewRedis 用 go-redis 选项构造 Redis 限流器（供测试直接传 miniredis 地址）。
 func NewRedis(opts *redis.Options) Limiter {
+	// 开启后 ctx deadline 才会成为 socket 读写 deadline，Reserve 的 reserveTimeout 方能生效。
+	opts.ContextTimeoutEnabled = true
 	return &redisLimiter{client: redis.NewClient(opts)}
 }
 
@@ -118,6 +124,8 @@ func (r *redisLimiter) Reserve(ctx context.Context, scopes []Scope, tpmTokens in
 	}
 
 	// 命令错误原样返回，由 proxy 侧 fail-open，本包不吞错、不放行。
+	ctx, cancel := context.WithTimeout(ctx, reserveTimeout)
+	defer cancel()
 	res, err := reserveLua.Run(ctx, r.client, keys, args...).Result()
 	if err != nil {
 		return Decision{}, err

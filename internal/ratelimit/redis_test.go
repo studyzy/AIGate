@@ -16,6 +16,7 @@ package ratelimit_test
 import (
 	"context"
 	"errors"
+	"net"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -196,6 +197,63 @@ func TestRedis_CommandErrorReturnsError(t *testing.T) {
 	}
 	if err := lim.Settle(context.Background(), ratelimit.TpmScopes(scopes), 0); err != nil {
 		t.Errorf("Settle with delta=0: %v", err)
+	}
+}
+
+// TestRedis_ReserveBoundsUnresponsiveRedis 模拟 Redis 网络分区（只收包、不回包）：
+// Reserve 必须在有限时间内返回命令错误，由 proxy 侧 fail-open，而不是拖住推理请求。
+func TestRedis_ReserveBoundsUnresponsiveRedis(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+
+	// accept 循环在监听关闭时退出；已接受的连接在清理时逐一关闭。
+	var mu sync.Mutex
+	var conns []net.Conn
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			conns = append(conns, conn)
+			mu.Unlock()
+		}
+	}()
+	t.Cleanup(func() {
+		if err := ln.Close(); err != nil {
+			t.Errorf("ln.Close: %v", err)
+		}
+		<-done
+		mu.Lock()
+		defer mu.Unlock()
+		for _, conn := range conns {
+			if err := conn.Close(); err != nil {
+				t.Errorf("conn.Close: %v", err)
+			}
+		}
+	})
+
+	lim := ratelimit.NewRedis(&redis.Options{Addr: ln.Addr().String()})
+	t.Cleanup(func() {
+		if err := lim.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	})
+
+	scopes := []ratelimit.Scope{{Kind: ratelimit.RPM, Key: "test:rpm", Limit: 1}}
+	start := time.Now()
+	_, err = lim.Reserve(context.Background(), scopes, 0, fixedNow)
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("Reserve on unresponsive redis: got nil error, want command error (proxy fail-open)")
+	}
+	if elapsed >= 2*time.Second {
+		t.Errorf("Reserve took %v, want < 2s (Redis 分区不得拖慢推理请求)", elapsed)
 	}
 }
 
