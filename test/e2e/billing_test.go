@@ -21,49 +21,46 @@ package e2e
 // 时钟口径：e2e 不控制时钟。峰谷判定依赖「记账时刻落在哪个时段」，一旦在 e2e 里伪造时间，
 // 网关进程、数据库时间与请求时刻就不再是同一个事实源，断言会变成对测试脚手架的断言。
 // 因此高峰档与跨午夜窗口的边界只由 internal/billing 的单元测试覆盖（可注入时刻）；
-// 这里只覆盖空闲价路径（enable_peak_pricing=false → 恒取 offpeak_* 三列）与上游自报成本路径。
+// 这里只覆盖关闭峰谷的路径（enable_peak_pricing=false → 仅用基础价与 period='' 费率）与上游自报成本路径。
 
 import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"testing"
 	"time"
 )
 
-// 本文件用到的金额（微元，1 单位 = 1e6 微元）。
+// 本文件用到的金额（纳元，1 单位 = 1e9 纳元）。
 //
-// 口径来自设计文档「计价口径」：单价 *_micros 是「每百万 token 的微元数」，
-// 金额 = token × 单价 / 1e6。据此：
+// 口径来自设计文档「计价口径」：单价 *_nanos 是「每百万 token 的纳元数」，
+// 金额 = token × 单价 / 1_000_000。据此：
 //
-//	输出单价 4 元/百万 = 4_000_000，500 个输出 token → 500 × 4_000_000 / 1e6 = 2_000 微元 = 0.002 元
-//	按 1 元 = 0.14 美元的汇率折算 → 2_000 × 0.14 = 280 微元
-//
-// 注意：实现计划 Task 14 的示例期望 2_000_000 / 280_000，与同一份设计文档的公式相差 1000 倍
-// （该数量级只有 token 数为整百万时才成立，如 internal/billing 的用例都用 1_000_000 token）。
-// 这里以文档公式、billing 包与 engine/pricing 单测三者一致的 2_000 / 280 为准。
+//	输出单价 4 元/百万 = 4_000_000_000，500 个输出 token → 500 × 4_000_000_000 / 1e6 = 2_000_000 纳元 = 0.002 元
+//	按 1 元 = 0.14 美元的汇率折算 → 2_000_000 × 0.14 = 280_000 纳元
 const (
-	// priceOutputMicrosPerMtok 是 4 元/百万 token（CNY）。
-	priceOutputMicrosPerMtok int64 = 4_000_000
+	// priceOutputNanosPerMtok 是 4 元/百万 token（CNY）。
+	priceOutputNanosPerMtok int64 = 4_000_000_000
 	// mockCompletionTokens 是本用例 mock 上游回报的输出 token 数。
 	mockCompletionTokens int64 = 500
-	// wantVendorMicros 是模型币种金额：500 × 4 元/百万 = 0.002 元 = 2_000 微元。
-	wantVendorMicros int64 = 2_000
-	// rateCNYToUSDMicros 是 1 CNY = 0.14 USD。
+	// wantVendorNanos 是模型币种金额：500 × 4 元/百万 = 0.002 元 = 2_000_000 纳元。
+	wantVendorNanos int64 = 2_000_000
+	// rateCNYToUSDMicros 是 1 CNY = 0.14 USD（汇率仍以微元比率表示，与金额的纳元刻度区分）。
 	rateCNYToUSDMicros int64 = 140_000
-	// wantPlatformMicros 是折算后的结算金额：2_000 × 0.14 = 280 微元。
-	wantPlatformMicros int64 = 280
+	// wantPlatformNanos 是折算后的结算金额：2_000_000 × 0.14 = 280_000 纳元。
+	wantPlatformNanos int64 = 280_000
 	// costQuotaLimitUnits 是密钥级金额配额：月窗口 1 USD。
 	costQuotaLimitUnits int64 = 1
-	// wantCostQuotaWindowMicros 是配额窗口内应攒到的结算金额：1 USD = 1e6 微元。
-	wantCostQuotaWindowMicros int64 = costQuotaLimitUnits * 1_000_000
-	// costQuotaOutputMicros 是金额配额专用模型的输出单价：1000 元/百万 token。
-	// 配合 mock 的 500 输出 token 与 0.14 的折算率，单笔结算金额 70_000 微元（0.07 USD），
+	// wantCostQuotaWindowNanos 是配额窗口内应攒到的结算金额：1 USD = 1e9 纳元。
+	wantCostQuotaWindowNanos int64 = costQuotaLimitUnits * 1_000_000_000
+	// costQuotaOutputNanos 是金额配额专用模型的输出单价：1000 元/百万 token。
+	// 配合 mock 的 500 输出 token 与 0.14 的折算率，单笔结算金额 70_000_000 纳元（0.07 USD），
 	// 十几笔即可越过 1 USD，无需为了攒额度打出几千次请求。
-	costQuotaOutputMicros   int64 = 1_000_000_000
-	costQuotaVendorMicros   int64 = mockCompletionTokens * costQuotaOutputMicros / 1_000_000
-	costQuotaPlatformMicros int64 = costQuotaVendorMicros * rateCNYToUSDMicros / 1_000_000
+	costQuotaOutputNanos   int64 = 1_000_000_000_000
+	costQuotaVendorNanos   int64 = mockCompletionTokens * costQuotaOutputNanos / 1_000_000
+	costQuotaPlatformNanos int64 = costQuotaVendorNanos * rateCNYToUSDMicros / 1_000_000
 	// maxCostQuotaAttempts 是配额用例的请求上限：超出仍未 429 即判定失败，避免无界循环。
 	maxCostQuotaAttempts = 40
 )
@@ -82,11 +79,11 @@ func newBillingDownstream(t *testing.T, baseURL, mockURL, baseName string, extra
 	return newDownstream(t, baseURL, baseName, mockURL+"/v1", "openai-completions", modelExtra)
 }
 
-// billingCosts 是一次请求落库后的金额快照（微元）。
+// billingCosts 是一次请求落库后的金额快照（纳元）。
 type billingCosts struct {
-	CostVendorMicros   int64
-	CostPlatformMicros int64
-	CompletionTokens   int64
+	CostVendorNanos   int64
+	CostPlatformNanos int64
+	CompletionTokens  int64
 }
 
 // waitForKeyUsageCosts 等待某把密钥出现 n 条用量明细（异步落库），返回它们按主键倒序的金额。
@@ -98,8 +95,8 @@ func waitForKeyUsageCosts(t *testing.T, db *sql.DB, apiKeyID int64, n int) []bil
 	waitFor(t, fmt.Sprintf("usage rows of api_key_id=%d reach %d with costs billed", apiKeyID, n),
 		usagePollTimeout, func() error {
 			rows, err := db.Query(
-				// 明细表不冗余币种：币种是模型行的属性（cost_vendor_micros 即模型币种金额）。
-				`SELECT cost_vendor_micros, cost_platform_micros, completion_tokens
+				// 明细表不冗余币种：币种是模型行的属性（cost_vendor_nanos 即模型币种金额）。
+				`SELECT cost_vendor_nanos, cost_platform_nanos, completion_tokens
 				   FROM llm_usage_logs WHERE api_key_id = ? ORDER BY id DESC`, apiKeyID)
 			if err != nil {
 				return err
@@ -109,7 +106,7 @@ func waitForKeyUsageCosts(t *testing.T, db *sql.DB, apiKeyID int64, n int) []bil
 			var out []billingCosts
 			for rows.Next() {
 				var c billingCosts
-				if err := rows.Scan(&c.CostVendorMicros, &c.CostPlatformMicros, &c.CompletionTokens); err != nil {
+				if err := rows.Scan(&c.CostVendorNanos, &c.CostPlatformNanos, &c.CompletionTokens); err != nil {
 					return err
 				}
 				out = append(out, c)
@@ -135,7 +132,7 @@ func setPlatformCurrency(t *testing.T, baseURL, currency string) {
 		}))
 }
 
-// TestE2E_BillingCostLoop 覆盖一条完整链路：CNY 计价模型 + 空闲价目 + CNY→USD 汇率，
+// TestE2E_BillingCostLoop 覆盖一条完整链路：CNY 计价模型 + 基础价目 + CNY→USD 汇率，
 // 一次请求的金额要同时出现在明细表、日聚合表、报表合计，并驱动金额配额。
 func TestE2E_BillingCostLoop(t *testing.T) {
 	bin := requireEnv(t, envBinKey)
@@ -168,7 +165,7 @@ func TestE2E_BillingCostLoop(t *testing.T) {
 		costQuotaKeyID     int64
 	)
 
-	t.Run("1. a CNY model with an off-peak price and a CNY→USD rate", func(t *testing.T) {
+	t.Run("1. a CNY model with a base price and a CNY→USD rate", func(t *testing.T) {
 		// 平台结算币种必须是 USD，否则 CNY 模型恒按恒等汇率记账，折算路径不会被走到。
 		status, body := doRequest(t, http.MethodGet, gw.baseURL+"/admin/settings", adminToken, nil)
 		if status != http.StatusOK {
@@ -194,16 +191,21 @@ func TestE2E_BillingCostLoop(t *testing.T) {
 		// 1 CNY = 0.14 USD：rate_micros 即 0.14 × 1e6。
 		createRate(t, gw.baseURL, "CNY", "USD", rateCNYToUSDMicros, effectiveAt)
 
-		// 只配空闲输出单价（4 元/百万 token），高峰三列留空：未启用峰谷的模型取这三列。
+		// 只配基础输出单价（4 元/百万 token）：关闭峰谷的模型只用基础价与 period='' 费率。
 		createPrice(t, gw.baseURL, costModelID, map[string]any{
-			"effective_at":              effectiveAt,
-			"offpeak_output_micros":     priceOutputMicrosPerMtok,
-			"offpeak_input_hit_micros":  0,
-			"offpeak_input_miss_micros": 0,
+			"effective_at": effectiveAt,
+			"peak_hours":   "{}",
+			"base": map[string]any{
+				"input_nanos":       "0",
+				"output_nanos":      fmt.Sprintf("%d", priceOutputNanosPerMtok),
+				"cache_read_nanos":  "0",
+				"cache_write_nanos": "0",
+			},
+			"rates": []map[string]any{},
 		})
 	})
 
-	t.Run("2. one request is billed 2000 CNY micros and converted to 280 USD micros", func(t *testing.T) {
+	t.Run("2. one request is billed 2000000 CNY nanos and converted to 280000 USD nanos", func(t *testing.T) {
 		created := createKey(t, gw.baseURL, map[string]any{
 			"name": "billing-loop", "user_id": 1, "group_id": 0,
 			"bindings": []map[string]any{{"service_model_id": costServiceModelID}},
@@ -223,11 +225,11 @@ func TestE2E_BillingCostLoop(t *testing.T) {
 
 		rows := waitForKeyUsageCosts(t, db, created.ID, 1)
 		row := rows[0]
-		// 上游 mock 固定回 completion_tokens=500：500 × 4 元/百万 = 0.002 元 = 2_000 微元；
-		// 按 0.14 折算 = 280 微元（美元）。
-		if row.CostVendorMicros != wantVendorMicros || row.CostPlatformMicros != wantPlatformMicros {
+		// 上游 mock 固定回 completion_tokens=500：500 × 4 元/百万 = 0.002 元 = 2_000_000 纳元；
+		// 按 0.14 折算 = 280_000 纳元（美元）。
+		if row.CostVendorNanos != wantVendorNanos || row.CostPlatformNanos != wantPlatformNanos {
 			t.Fatalf("llm_usage_logs row = %+v, want vendor %d / platform %d",
-				row, wantVendorMicros, wantPlatformMicros)
+				row, wantVendorNanos, wantPlatformNanos)
 		}
 		if row.CompletionTokens != mockCompletionTokens {
 			t.Fatalf("completion_tokens = %d, want %d from the mock upstream", row.CompletionTokens, mockCompletionTokens)
@@ -243,7 +245,7 @@ func TestE2E_BillingCostLoop(t *testing.T) {
 			rowsCount int
 		)
 		if err := db.QueryRow(
-			`SELECT COUNT(*), COALESCE(SUM(cost_vendor_micros), 0), COALESCE(SUM(cost_platform_micros), 0),
+			`SELECT COUNT(*), COALESCE(SUM(cost_vendor_nanos), 0), COALESCE(SUM(cost_platform_nanos), 0),
 			        COALESCE(MAX(currency), '')
 			   FROM daily_usage_summaries WHERE api_key_id = ? AND provider_model_id = ?`,
 			costQuotaKeyID, costModelID,
@@ -253,24 +255,24 @@ func TestE2E_BillingCostLoop(t *testing.T) {
 		if rowsCount != 1 {
 			t.Fatalf("daily_usage_summaries has %d rows for this key/model, want 1", rowsCount)
 		}
-		if vendor != wantVendorMicros || platform != wantPlatformMicros || currency != "CNY" {
+		if vendor != wantVendorNanos || platform != wantPlatformNanos || currency != "CNY" {
 			t.Errorf("daily_usage_summaries = vendor %d / platform %d / %q, want %d / %d / CNY",
-				vendor, platform, currency, wantVendorMicros, wantPlatformMicros)
+				vendor, platform, currency, wantVendorNanos, wantPlatformNanos)
 		}
 	})
 
 	t.Run("4. usage summary by model reports the settlement currency and the converted total", func(t *testing.T) {
 		type summaryRow struct {
-			ProviderModelID    int64  `json:"provider_model_id"`
-			Currency           string `json:"currency"`
-			CostVendorMicros   int64  `json:"cost_vendor_micros"`
-			CostPlatformMicros int64  `json:"cost_platform_micros"`
+			ProviderModelID   int64  `json:"provider_model_id"`
+			Currency          string `json:"currency"`
+			CostVendorNanos   string `json:"cost_vendor_nanos"`
+			CostPlatformNanos string `json:"cost_platform_nanos"`
 		}
 		var summary struct {
-			GroupBy                 string       `json:"group_by"`
-			Rows                    []summaryRow `json:"rows"`
-			TotalCostPlatformMicros int64        `json:"total_cost_platform_micros"`
-			PlatformCurrency        string       `json:"platform_currency"`
+			GroupBy                string       `json:"group_by"`
+			Rows                   []summaryRow `json:"rows"`
+			TotalCostPlatformNanos string       `json:"total_cost_platform_nanos"`
+			PlatformCurrency       string       `json:"platform_currency"`
 		}
 		adminCLI(t, requireEnv(t, envCLIBinKey), gw.baseURL, &summary, "usage", "summary", "--group-by", "model")
 
@@ -282,34 +284,49 @@ func TestE2E_BillingCostLoop(t *testing.T) {
 				summary.PlatformCurrency)
 		}
 		// 平台的成本列是模型币种金额，跨模型不可相加；合计走结算币种列，必须含这一笔。
+		wantVendor := strconv.FormatInt(wantVendorNanos, 10)
+		wantPlatform := strconv.FormatInt(wantPlatformNanos, 10)
 		var found bool
 		for _, r := range summary.Rows {
 			if r.ProviderModelID != costModelID {
 				continue
 			}
 			found = true
-			if r.Currency != "CNY" || r.CostVendorMicros != wantVendorMicros || r.CostPlatformMicros != wantPlatformMicros {
-				t.Errorf("summary row = %+v, want CNY %d / %d", r, wantVendorMicros, wantPlatformMicros)
+			if r.Currency != "CNY" || r.CostVendorNanos != wantVendor || r.CostPlatformNanos != wantPlatform {
+				t.Errorf("summary row = %+v, want CNY %s / %s", r, wantVendor, wantPlatform)
 			}
 		}
 		if !found {
 			t.Errorf("group_by=model is missing model %d: %+v", costModelID, summary.Rows)
 		}
 		// 合计是本库全部行的折算金额之和，只断言「至少含本用例这一笔」。
-		if summary.TotalCostPlatformMicros < wantPlatformMicros {
-			t.Errorf("total_cost_platform_micros = %d, want >= %d",
-				summary.TotalCostPlatformMicros, wantPlatformMicros)
+		totalPlatform, err := strconv.ParseInt(summary.TotalCostPlatformNanos, 10, 64)
+		if err != nil {
+			t.Fatalf("total_cost_platform_nanos = %q is not an integer string: %v", summary.TotalCostPlatformNanos, err)
+		}
+		if totalPlatform < wantPlatformNanos {
+			t.Errorf("total_cost_platform_nanos = %d, want >= %d", totalPlatform, wantPlatformNanos)
 		}
 	})
 
 	t.Run("5. CLI round-trip: prices list --id and rates list", func(t *testing.T) {
 		var prices struct {
 			Prices []struct {
-				ProviderModelID     int64  `json:"provider_model_id"`
-				Currency            string `json:"currency"`
-				PeakHours           string `json:"peak_hours"`
-				OffpeakOutputMicros int64  `json:"offpeak_output_micros"`
-				PeakOutputMicros    int64  `json:"peak_output_micros"`
+				ProviderModelID int64  `json:"provider_model_id"`
+				Currency        string `json:"currency"`
+				PeakHours       string `json:"peak_hours"`
+				Base            struct {
+					InputNanos      int64 `json:"input_nanos,string"`
+					OutputNanos     int64 `json:"output_nanos,string"`
+					CacheReadNanos  int64 `json:"cache_read_nanos,string"`
+					CacheWriteNanos int64 `json:"cache_write_nanos,string"`
+				} `json:"base"`
+				Rates []struct {
+					Component        string `json:"component"`
+					Period           string `json:"period"`
+					ContextMinTokens int64  `json:"context_min_tokens"`
+					AmountNanos      int64  `json:"amount_nanos,string"`
+				} `json:"rates"`
 			} `json:"prices"`
 		}
 		adminCLI(t, requireEnv(t, envCLIBinKey), gw.baseURL, &prices,
@@ -318,12 +335,14 @@ func TestE2E_BillingCostLoop(t *testing.T) {
 			t.Fatalf("prices list --id %d returned no price", costModelID)
 		}
 		p := prices.Prices[0]
-		// 币种缺省取模型币种；未给峰谷时段时 peak_hours 回显 "{}"，高峰三列原样为 0。
-		if p.ProviderModelID != costModelID || p.Currency != "CNY" || p.OffpeakOutputMicros != priceOutputMicrosPerMtok {
-			t.Errorf("prices list returned %+v, want CNY / %d for model %d", p, priceOutputMicrosPerMtok, costModelID)
+		// 币种缺省取模型币种；未给峰谷时段时 peak_hours 回显 "{}"，基础单价原样返回，rates 为空。
+		if p.ProviderModelID != costModelID || p.Currency != "CNY" || p.PeakHours != "{}" ||
+			p.Base.OutputNanos != priceOutputNanosPerMtok {
+			t.Errorf("prices list returned %+v, want CNY / %d for model %d",
+				p, priceOutputNanosPerMtok, costModelID)
 		}
-		if p.PeakOutputMicros != 0 {
-			t.Errorf("peak_output_micros = %d, want 0 (no peak columns were configured)", p.PeakOutputMicros)
+		if len(p.Rates) != 0 {
+			t.Errorf("rates = %+v, want empty (no extended rates were configured)", p.Rates)
 		}
 
 		var rates struct {
@@ -387,7 +406,7 @@ func TestE2E_BillingCostLoop(t *testing.T) {
 	})
 
 	t.Run("7. a key-level month cost quota of 1 USD rejects with unit=cost", func(t *testing.T) {
-		// 第 2 步那个模型单笔只记 280 微元，攒满 1 USD 要上千次请求；
+		// 第 2 步那个模型单笔只记 280_000 纳元，攒满 1 USD 要上千次请求；
 		// 这里专门建一个高价模型，让十几次请求就跨过 1 USD（汇率复用第 1 步的 CNY→USD）。
 		quotaModelID, quotaServiceModelID, quotaDownstreamName := newBillingDownstream(
 			t, gw.baseURL, mock.URL(), "billing-cost-quota", map[string]any{
@@ -395,8 +414,15 @@ func TestE2E_BillingCostLoop(t *testing.T) {
 				"use_upstream_cost":   false,
 			})
 		createPrice(t, gw.baseURL, quotaModelID, map[string]any{
-			"effective_at":          effectiveAt,
-			"offpeak_output_micros": 1_000_000_000,
+			"effective_at": effectiveAt,
+			"peak_hours":   "{}",
+			"base": map[string]any{
+				"input_nanos":       "0",
+				"output_nanos":      fmt.Sprintf("%d", costQuotaOutputNanos),
+				"cache_read_nanos":  "0",
+				"cache_write_nanos": "0",
+			},
+			"rates": []map[string]any{},
 		})
 
 		// 新密钥的窗口用量为 0，低于 1 USD 限额：第一次放行。
@@ -431,7 +457,7 @@ func TestE2E_BillingCostLoop(t *testing.T) {
 				if err := json.Unmarshal(body, &errResp); err != nil {
 					t.Fatalf("failed to parse the 429 body: %v, response: %s", err, body)
 				}
-				// 金额口径的拒绝必须自报单位与结算币种：调用方据此判断 used/limit 是微元而非 token。
+				// 金额口径的拒绝必须自报单位与结算币种：调用方据此判断 used/limit 是纳元而非 token。
 				if errResp.Error.Unit != "cost" {
 					t.Errorf("the 429 body error.unit = %q, want cost, response: %s", errResp.Error.Unit, body)
 				}
@@ -457,16 +483,16 @@ func TestE2E_BillingCostLoop(t *testing.T) {
 
 		var used int64
 		if err := db.QueryRow(
-			`SELECT COALESCE(SUM(cost_platform_micros), 0) FROM llm_usage_logs
+			`SELECT COALESCE(SUM(cost_platform_nanos), 0) FROM llm_usage_logs
 			  WHERE api_key_id = ? AND created_at >= ?`, costQuotaKeyID, windowStart.UTC(),
 		).Scan(&used); err != nil {
 			t.Fatalf("sum the cost quota window: %v", err)
 		}
-		// 该密钥每笔记 costQuotaPlatformMicros（0.07 USD）：被拒之前窗口里必然已攒到 1 USD 以上。
+		// 该密钥每笔记 costQuotaPlatformNanos（0.07 USD）：被拒之前窗口里必然已攒到 1 USD 以上。
 		// 这也证明配额比较的是折算后的结算金额，而不是 token 数（500 token 远谈不上任何 token 限额）。
-		if used < wantCostQuotaWindowMicros {
-			t.Errorf("the cost quota window sees %d platform micros, want >= %d (1 USD): "+
-				"the key was rejected on converted amounts, not on tokens", used, wantCostQuotaWindowMicros)
+		if used < wantCostQuotaWindowNanos {
+			t.Errorf("the cost quota window sees %d platform nanos, want >= %d (1 USD): "+
+				"the key was rejected on converted amounts, not on tokens", used, wantCostQuotaWindowNanos)
 		}
 
 		// 交叉核对：该密钥「计入配额」的明细行数与日聚合累计的请求数一致
@@ -522,11 +548,18 @@ func TestE2E_BillingUpstreamReportedCost(t *testing.T) {
 			"use_upstream_cost":   true,
 		})
 
-	// 故意配一份很贵的价目：若采信价目，100 token 会算出 100 × 20 元/百万 = 0.002 元 = 2_000 微元，
-	// 与上游自报的 3_500 微元（0.0035 元）不同，据此可区分两条取价路径。
+	// 故意配一份很贵的价目：若采信价目，100 token 会算出 100 × 20 元/百万 = 0.002 元 = 2_000_000 纳元，
+	// 与上游自报的 3_500_000 纳元（0.0035 元）不同，据此可区分两条取价路径。
 	createPrice(t, gw.baseURL, modelRowID, map[string]any{
-		"effective_at":          effectiveAt,
-		"offpeak_output_micros": 20_000_000,
+		"effective_at": effectiveAt,
+		"peak_hours":   "{}",
+		"base": map[string]any{
+			"input_nanos":       "0",
+			"output_nanos":      "20000000000",
+			"cache_read_nanos":  "0",
+			"cache_write_nanos": "0",
+		},
+		"rates": []map[string]any{},
 	})
 
 	created := createKey(t, gw.baseURL, map[string]any{
@@ -544,14 +577,14 @@ func TestE2E_BillingUpstreamReportedCost(t *testing.T) {
 
 	rows := waitForKeyUsageCosts(t, db, created.ID, 1)
 	row := rows[0]
-	// cost=0.0035 → 3500 微元；模型币种为 CNY，平台是否也是 CNY 由设置决定，
+	// cost=0.0035 → 3_500_000 纳元；模型币种为 CNY，平台是否也是 CNY 由设置决定，
 	// 故只断言模型币种金额，平台金额按同一口径（CNY→CNY 为恒等）。
-	if row.CostVendorMicros != 3500 {
-		t.Fatalf("cost_vendor_micros = %d, want 3500 (the upstream-reported cost), row: %+v",
-			row.CostVendorMicros, row)
+	if row.CostVendorNanos != 3_500_000 {
+		t.Fatalf("cost_vendor_nanos = %d, want 3500000 (the upstream-reported cost), row: %+v",
+			row.CostVendorNanos, row)
 	}
-	if row.CostPlatformMicros != row.CostVendorMicros && row.CostPlatformMicros == 0 {
-		t.Errorf("cost_platform_micros = %d, a reported cost must also produce a platform amount", row.CostPlatformMicros)
+	if row.CostPlatformNanos != row.CostVendorNanos && row.CostPlatformNanos == 0 {
+		t.Errorf("cost_platform_nanos = %d, a reported cost must also produce a platform amount", row.CostPlatformNanos)
 	}
 	if row.CompletionTokens != 100 {
 		t.Errorf("completion_tokens = %d, want 100 (the usage of this mock)", row.CompletionTokens)
@@ -562,7 +595,7 @@ func TestE2E_BillingUpstreamReportedCost(t *testing.T) {
 // 模型的计价币种没配（空串），但价目快照自己带了 CNY。
 //
 // 旧实现用模型币种作金额币种，跨币种折算退化成 "->CNY" 的非法币种对，
-// 结果是 cost_vendor_micros 有值、cost_platform_micros 恒为 0 —— 用量页的
+// 结果是 cost_vendor_nanos 有值、cost_platform_nanos 恒为 0 —— 用量页的
 // 「花费（结算币）」整列都是 0，而「花费（模型币）」看起来一切正常。
 func TestE2E_Billing_ModelCurrencyEmptyUsesPriceCurrency(t *testing.T) {
 	bin := requireEnv(t, envBinKey)
@@ -583,9 +616,16 @@ func TestE2E_Billing_ModelCurrencyEmptyUsesPriceCurrency(t *testing.T) {
 		})
 
 	createPrice(t, gw.baseURL, modelRowID, map[string]any{
-		"currency":              "CNY",
-		"effective_at":          time.Now().UTC().Add(-time.Hour).Format(time.RFC3339),
-		"offpeak_output_micros": 20_000_000,
+		"currency":     "CNY",
+		"effective_at": time.Now().UTC().Add(-time.Hour).Format(time.RFC3339),
+		"peak_hours":   "{}",
+		"base": map[string]any{
+			"input_nanos":       "0",
+			"output_nanos":      "20000000000",
+			"cache_read_nanos":  "0",
+			"cache_write_nanos": "0",
+		},
+		"rates": []map[string]any{},
 	})
 
 	created := createKey(t, gw.baseURL, map[string]any{
@@ -603,8 +643,8 @@ func TestE2E_Billing_ModelCurrencyEmptyUsesPriceCurrency(t *testing.T) {
 
 	rows := waitForKeyUsageCosts(t, db, created.ID, 1)
 	row := rows[0]
-	if row.CostVendorMicros <= 0 {
-		t.Fatalf("cost_vendor_micros = %d, want a positive amount billed from the price table", row.CostVendorMicros)
+	if row.CostVendorNanos <= 0 {
+		t.Fatalf("cost_vendor_nanos = %d, want a positive amount billed from the price table", row.CostVendorNanos)
 	}
 	// 核心断言：平台金额必须真的被算出（旧实现在这里恒为 0）。
 	// 平台结算币种可能被前面的用例改成过非 CNY，因此按 settings 动态判定：
@@ -612,15 +652,15 @@ func TestE2E_Billing_ModelCurrencyEmptyUsesPriceCurrency(t *testing.T) {
 	//   - 不同币 → 平台列必须 > 0（说明汇率折算真的发生了，而不是被空币种短路成 0）。
 	platform := platformCurrency(t, gw.baseURL)
 	if platform == "CNY" {
-		if row.CostPlatformMicros != row.CostVendorMicros {
-			t.Fatalf("cost_platform_micros = %d, want %d (same currency as the platform): %+v",
-				row.CostPlatformMicros, row.CostVendorMicros, row)
+		if row.CostPlatformNanos != row.CostVendorNanos {
+			t.Fatalf("cost_platform_nanos = %d, want %d (same currency as the platform): %+v",
+				row.CostPlatformNanos, row.CostVendorNanos, row)
 		}
 		return
 	}
-	if row.CostPlatformMicros <= 0 {
-		t.Fatalf("cost_platform_micros = %d, want a positive converted amount (platform %s): %+v",
-			row.CostPlatformMicros, platform, row)
+	if row.CostPlatformNanos <= 0 {
+		t.Fatalf("cost_platform_nanos = %d, want a positive converted amount (platform %s): %+v",
+			row.CostPlatformNanos, platform, row)
 	}
 }
 

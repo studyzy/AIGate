@@ -291,7 +291,7 @@ func TestE2E_Admin_QuotaAndUsage(t *testing.T) {
 			Usages []struct {
 				Mode   string `json:"mode"`
 				Limit  int    `json:"limit"`
-				Used   int64  `json:"used"`
+				Used   string `json:"used"`
 				Active bool   `json:"active"`
 			} `json:"usages"`
 		}
@@ -301,8 +301,12 @@ func TestE2E_Admin_QuotaAndUsage(t *testing.T) {
 		if q.UserID != userID || len(q.Usages) != 1 {
 			t.Fatalf("unexpected quota view: %+v, response: %s", q, b)
 		}
-		if u := q.Usages[0]; u.Mode != "day" || u.Limit != 5 || u.Used <= 0 || !u.Active {
+		if u := q.Usages[0]; u.Mode != "day" || u.Limit != 5 || !u.Active {
 			t.Errorf("unexpected quota entry: %+v", u)
+		}
+		used, err := strconv.ParseInt(q.Usages[0].Used, 10, 64)
+		if err != nil || used <= 0 {
+			t.Errorf("the quota used field should be a positive integer string, got %q (err=%v)", q.Usages[0].Used, err)
 		}
 
 		// 行级隔离：user 角色传他人 user_id 被忽略，仍只返回自己的记录。

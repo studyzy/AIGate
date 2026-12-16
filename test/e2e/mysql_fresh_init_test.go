@@ -82,7 +82,8 @@ func TestE2E_MySQLFreshInit(t *testing.T) {
 			"llm_usage_logs": true, "daily_usage_summaries": true, "user_groups": true,
 			"settings": true, "credentials": true, "webhooks": true, "webhook_deliveries": true,
 			"response_states": true,
-			"ai_model_prices": true, "billing_calendar": true, "currency_rates": true,
+			"ai_model_prices": true, "ai_model_price_rates": true, "ai_model_price_corrections": true,
+			"billing_calendar": true, "currency_rates": true,
 			"mcp_servers": true, "api_key_mcp_servers": true, "mcp_tool_calls": true,
 			"guardrails": true, "guardrail_bindings": true, "guardrail_runs": true,
 			"service_models": true, "service_model_targets": true, "api_key_service_models": true,
@@ -173,7 +174,8 @@ func TestE2E_MySQLFreshInit(t *testing.T) {
 			"users", "provider_models", "api_keys", "llm_usage_logs",
 			"daily_usage_summaries", "user_groups", "settings", "credentials",
 			"webhooks", "webhook_deliveries", "response_states",
-			"ai_model_prices", "billing_calendar", "currency_rates",
+			"ai_model_prices", "ai_model_price_rates", "ai_model_price_corrections",
+			"billing_calendar", "currency_rates",
 			"mcp_servers", "api_key_mcp_servers", "mcp_tool_calls",
 			"guardrails", "guardrail_bindings", "guardrail_runs",
 			"service_models", "service_model_targets", "api_key_service_models",
@@ -186,6 +188,18 @@ func TestE2E_MySQLFreshInit(t *testing.T) {
 			if err := rows.Close(); err != nil {
 				t.Errorf("close %q result set: %v", table, err)
 			}
+		}
+		for _, q := range []string{
+			"SELECT cost_vendor_nanos, cost_platform_nanos, price_id, pricing_period, pricing_source, fx_rate_micros FROM llm_usage_logs LIMIT 0",
+			"SELECT cost_nanos FROM mcp_tool_calls LIMIT 0",
+			"SELECT base_input_nanos, base_output_nanos, base_cache_read_nanos, base_cache_write_nanos FROM ai_model_prices LIMIT 0",
+		} {
+			rows, err := freshDBHandle.Query(q)
+			if err != nil {
+				t.Errorf("%s: %v", q, err)
+				continue
+			}
+			_ = rows.Close()
 		}
 	})
 }

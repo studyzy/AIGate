@@ -19,7 +19,7 @@ import (
 )
 
 // pricesDataBody 是 create 用例经 --data 传入并期望逐字节送达的请求体。
-var pricesDataBody = []byte(`{"currency":"CNY","effective_at":"2026-11-01T00:00:00Z","offpeak_output_micros":4000000}`)
+var pricesDataBody = []byte(`{"currency":"CNY","effective_at":"2026-11-01T00:00:00Z","peak_hours":"{}","base":{"input_nanos":"0","output_nanos":"4000000","cache_read_nanos":"0","cache_write_nanos":"0"},"rates":[]}`)
 
 // TestPricesCommands 覆盖 prices 资源 3 条命令：list/create 的 --id 是上游模型 id，
 // delete 的 --id 是价目 id，断言方法、路径、请求体与管理面令牌逐字匹配。
