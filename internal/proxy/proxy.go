@@ -35,6 +35,7 @@ import (
 	"aigate/internal/model"
 	"aigate/internal/provider"
 	"aigate/internal/quota"
+	"aigate/internal/ratelimit"
 )
 
 // IngressKind 是入口类型：决定解析链按哪种协议过滤候选集。
@@ -94,6 +95,10 @@ type Handler struct {
 	// 入口的所有护栏步骤被跳过，行为与接入前完全一致。
 	// 装配阶段由 SetGuardrailEngine 设置，运行期只读（引擎自身并发安全），故不需要加锁。
 	guardrails *guardrail.Engine
+
+	// rateLimiter 是限流引擎；nil 表示本次部署未启用限流，入口的准入与预留步骤全部跳过。
+	// 装配阶段由 SetRateLimiter 设置，运行期只读（引擎自身并发安全），故不需要加锁。
+	rateLimiter ratelimit.Limiter
 }
 
 // SetGuardrailEngine 装配护栏引擎。传入 nil 表示关闭护栏（所有护栏步骤跳过）。
@@ -118,6 +123,11 @@ func (h *Handler) SetMaxRequestBodyBytes(n int64) {
 		n = 0
 	}
 	h.maxBodyBytes = n
+}
+
+// SetRateLimiter 装配限流引擎；传入 nil 表示关闭限流（行为零变化）。
+func (h *Handler) SetRateLimiter(l ratelimit.Limiter) {
+	h.rateLimiter = l
 }
 
 // readRequestBody 按数据面上限读取请求体；超限返回 httpx.ErrBodyTooLarge。
