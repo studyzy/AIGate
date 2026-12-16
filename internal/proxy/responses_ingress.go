@@ -172,6 +172,15 @@ func (h *Handler) handleResponses(w http.ResponseWriter, r *http.Request) {
 	// 原样下发会被上游 400。这里按模型声明再收敛一次，只收紧、不放大。
 	capOutputBudgetByModel(reqBody, resolved)
 
+	// 密钥限流准入（设计 §5.4a）：排在输出预算收敛之后、护栏 pre_call 与 background 分支
+	// 之前，background 请求同样必经；超限已写出 429，直接返回。
+	st, ok := h.admitKeyRateLimit(w, r, key, resolved, reqBody)
+	if !ok {
+		return
+	}
+	r = r.WithContext(withRateLimitState(r.Context(), st))
+	defer st.refundUnsettled()
+
 	// 护栏 pre_call（设计 §5.3）：必须在 background 分支**之前**，且排在
 	//    prepareResponsesState 之后（扫描的 input 已含拼好的历史）。mask 只原地改写 reqBody，
 	//    三条转发路径各自从 reqBody 派生 body，入口胶水不再调任何转换器（否则双重转换）。

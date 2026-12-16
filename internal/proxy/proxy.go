@@ -204,6 +204,15 @@ func (h *Handler) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 	}
 	isStreaming, _ := reqBody["stream"].(bool)
 
+	// 密钥限流准入（设计 §5.4a）：用 prepareForward 收敛后的 reqBody 计算 TPM 预留，
+	// 排在护栏 pre_call 之前；超限已写出 429，直接返回。
+	st, ok := h.admitKeyRateLimit(w, r, key, resolved, reqBody)
+	if !ok {
+		return
+	}
+	r = r.WithContext(withRateLimitState(r.Context(), st))
+	defer st.refundUnsettled()
+
 	// 4. 护栏 pre_call（设计 §数据面调用顺序 第 4 步）：引擎为 nil 时原样返回，
 	//    后续路径与未接入护栏时完全一致。
 	pre, ok := h.runChatPreCall(w, r, key, resolved, reqBody, modifiedBody, isStreaming)
@@ -847,6 +856,16 @@ func (h *Handler) logUsage(
 	statusCode int,
 	start time.Time,
 ) {
+	// 限流结算（设计 §5.4d）：入口把租约挂在 ctx 上，正常记账点按真实 usage 结算一次；
+	// 未到这里的提前返回由入口 defer 全额退回。logUsageDeferred 也汇入本函数。
+	if st := rateLimitStateFromContext(ctx); st != nil {
+		var actual int64
+		if usage != nil {
+			actual = int64(usage.PromptTokens + usage.CompletionTokens)
+		}
+		st.settle(resolved.ProviderModelID, actual)
+	}
+
 	entry := model.LLMUsageLog{
 		APIKeyID:        key.ID,
 		UserID:          key.UserID,

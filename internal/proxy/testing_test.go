@@ -45,6 +45,7 @@ import (
 	"aigate/internal/model"
 	"aigate/internal/provider"
 	"aigate/internal/proxy"
+	"aigate/internal/ratelimit"
 )
 
 // ctx 返回测试用上下文。
@@ -415,6 +416,8 @@ type env struct {
 	dsn   string
 	usage *proxy.UsageWriter
 	user  *model.User
+	// handler 由 newEnvWithLimiter 填充，供用例追加装配（护栏引擎等）；newEnv 不需要它。
+	handler *proxy.Handler
 
 	upstream *httptest.Server
 	rec      *upstreamRequest
@@ -458,6 +461,50 @@ func newEnv(
 		dsn:      dsn,
 		usage:    usage,
 		user:     mustCreateUser(t, store, "tester"),
+		upstream: upstream,
+		rec:      rec,
+		server:   server,
+		client:   server.Client(),
+	}
+	t.Cleanup(e.stopUsage)
+	return e
+}
+
+// newEnvWithLimiter 与 newEnv 完全一致，仅额外装配限流引擎（黑盒经导出的 SetRateLimiter）。
+func newEnvWithLimiter(
+	t *testing.T,
+	respond func(w http.ResponseWriter, r *http.Request),
+	lim ratelimit.Limiter,
+	middleware ...func(http.Handler) http.Handler,
+) *env {
+	t.Helper()
+	allowPrivateUpstreams(t)
+
+	store, dsn := newTestStore(t)
+	upstream, rec := startUpstream(t, respond)
+
+	usage := proxy.NewUsageWriter(store, 0, nil)
+	usage.Start()
+
+	mux := http.NewServeMux()
+	// 与生产装配一致：auto 路由与记账共用同一个价目来源。
+	handler := proxy.NewHandler(store, usage, 429)
+	handler.SetAutoPriceSource(billing.NewStoreSource(store))
+	handler.SetRateLimiter(lim)
+	handler.Register(mux)
+	var gateway http.Handler = mux
+	for i := len(middleware) - 1; i >= 0; i-- {
+		gateway = middleware[i](gateway)
+	}
+	server := httptest.NewServer(gateway)
+	t.Cleanup(server.Close)
+
+	e := &env{
+		store:    store,
+		dsn:      dsn,
+		usage:    usage,
+		user:     mustCreateUser(t, store, "tester"),
+		handler:  handler,
 		upstream: upstream,
 		rec:      rec,
 		server:   server,

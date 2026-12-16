@@ -264,6 +264,15 @@ func (h *Handler) handleAnthropicMessages(w http.ResponseWriter, r *http.Request
 	}
 	isStream, _ := reqBody["stream"].(bool)
 
+	// 密钥限流准入（设计 §5.4a）：用 prepareForward 改写后的 OpenAI 形状 body 计算预留，
+	// 排在护栏 pre_call 之前；超限已写出 Anthropic 风格 429，直接返回。
+	st, ok := h.admitKeyRateLimit(w, r, key, resolved, openAIBody)
+	if !ok {
+		return
+	}
+	r = r.WithContext(withRateLimitState(r.Context(), st))
+	defer st.refundUnsettled()
+
 	// 7. 护栏 pre_call（设计 §5.2）：引擎为 nil 时原样返回，后续路径与接入前一致。
 	pre, ok := h.runAnthropicPreCall(w, r, key, resolved, reqBody,
 		rawBody, rewrittenBody, openAIBody, isStream)
