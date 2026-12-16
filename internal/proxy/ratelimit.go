@@ -137,8 +137,20 @@ func (s *rateLimitState) settle(providerModelID uint, actual int64) {
 // refundUnsettled 是处理函数 / goroutine 的 defer 兜底：未结算租约按实际用量 0 全额退回。
 // transfer 之后所有权已交给后台任务，入口的兜底不得再动这些租约。
 func (s *rateLimitState) refundUnsettled() {
+	s.refundUnsettledLocked(false)
+}
+
+// refundUnsettledForce 是后台任务的 defer 兜底：transfer 已把入口兜底关掉，
+// 后台任务提前终止（行没了 / 已取消 / 读行失败）时必须无视 transferred 完成结算。
+func (s *rateLimitState) refundUnsettledForce() {
+	s.refundUnsettledLocked(true)
+}
+
+// refundUnsettledLocked 是两种兜底共用的退款逻辑，内部自行加解锁；
+// force=true 表示所有权已转交给本调用方，transferred 不再构成提前返回条件。
+func (s *rateLimitState) refundUnsettledLocked(force bool) {
 	s.mu.Lock()
-	if s.transferred {
+	if s.transferred && !force {
 		s.mu.Unlock()
 		return
 	}

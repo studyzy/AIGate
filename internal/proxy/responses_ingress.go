@@ -197,6 +197,10 @@ func (h *Handler) handleResponses(w http.ResponseWriter, r *http.Request) {
 	if state.background {
 		// background 没有客户端字节要保护：结果落在库里由客户端轮询，
 		// 换模型的窗口比同步路径宽得多，但为控制改动面这里仍走单次尝试（只享受 L1 重试）。
+		// 上游满时直接 429：不建行、不启后台任务（设计 §5.4d）。
+		if !h.reserveBackgroundUpstream(w, r, resolved) {
+			return
+		}
 		h.startResponsesBackground(w, r, key, resolved, state, reqBody, requestedModel)
 		return
 	}
@@ -356,14 +360,26 @@ func (h *Handler) forwardResponsesWithFallback(
 	ctx := r.Context()
 	chain := h.fallbackChainFor(ctx, primary, reqBody)
 	tried := map[uint]bool{}
+	sel := &fallbackSelection{}
+	st := rateLimitStateFromContext(ctx)
+	reserved := int64(0)
+	if st != nil {
+		reserved = st.reserve()
+	}
 
 	for attempt := 0; ; attempt++ {
-		target := h.nextFallbackTarget(chain, tried)
+		// 候选选择处同时占用上游桶；被限流跳过的候选也已标记进 tried（预检与失败语义一致）。
+		target := h.nextAttemptTarget(ctx, chain, tried, sel, reserved)
 		if target == nil {
+			// 一次尝试都没发出、且至少跳过过一个满的上游桶：回 429 而非既有 502。
+			if !sel.attempted && sel.rateLimited {
+				h.writeRateLimitExceeded(w, r, msgUpstreamRateLimit, sel.effectiveRetryAfter())
+				return
+			}
 			httpx.WriteError(w, http.StatusBadGateway, msgUpstreamConnect)
 			return
 		}
-		tried[target.ProviderModelID] = true
+		sel.attempted = true
 		// 每次上游尝试开始时计数：失败尝试通常不经过记账点，只能在这里计入。
 		callback.ObserveAttempt(ctx)
 		// 响应头必须在首字节之前写：流式路线开始写 SSE 之后就没有机会再改了。
@@ -399,6 +415,9 @@ func (h *Handler) forwardResponsesWithFallback(
 			slog.Warn("responses upstream unavailable, falling back",
 				"model", target.ModelID, "status", outcome.failure.status,
 				"error", outcome.failure.err, "attempt", attempt)
+			if st != nil {
+				st.refundUpstream()
+			}
 			continue
 		}
 		if outcome.err != nil && !outcome.committed {
@@ -461,11 +480,16 @@ func (h *Handler) startResponsesBackground(
 		reqBody:        reqBody,
 		passthrough:    resolved.ModelType == model.ModelTypeResponses,
 		customHeaders:  upstreamHeaders(r, resolved),
+		rateLimit:      rateLimitStateFromContext(r.Context()),
 	}
 	if err := h.startResponseBackground(bg); err != nil {
 		slog.Error("create background response state failed", "error", err, "model", resolved.ModelID)
 		httpx.WriteError(w, http.StatusInternalServerError, msgInternalError)
 		return
+	}
+	// 建行 + 启动 goroutine 成功后结算所有权交给后台任务：入口的兜底 defer 不再退回租约。
+	if bg.rateLimit != nil {
+		bg.rateLimit.transfer()
 	}
 	if requestedModel == "" {
 		requestedModel = resolved.ModelID

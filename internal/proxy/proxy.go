@@ -253,16 +253,28 @@ func (h *Handler) forwardChatWithFallback(
 	ctx := r.Context()
 	chain := h.fallbackChainFor(ctx, primary, reqBody)
 	tried := map[uint]bool{}
+	sel := &fallbackSelection{}
+	st := rateLimitStateFromContext(ctx)
+	reserved := int64(0)
+	if st != nil {
+		reserved = st.reserve()
+	}
 
 	for attempt := 0; ; attempt++ {
-		target := h.nextFallbackTarget(chain, tried)
+		// 候选选择处同时占用上游桶；被限流跳过的候选也已标记进 tried（预检与失败语义一致）。
+		target := h.nextAttemptTarget(ctx, chain, tried, sel, reserved)
 		if target == nil {
+			// 一次尝试都没发出、且至少跳过过一个满的上游桶：回 429 而非既有 502。
+			if !sel.attempted && sel.rateLimited {
+				h.writeRateLimitExceeded(w, r, msgUpstreamRateLimit, sel.effectiveRetryAfter())
+				return
+			}
 			// 链已用尽：按最后一次失败回写（调用方在循环内已处理，这里只是防御）。
 			abortGuardrailSink(w, nil)
 			httpx.WriteError(w, http.StatusBadGateway, msgUpstreamConnect)
 			return
 		}
-		tried[target.ProviderModelID] = true
+		sel.attempted = true
 		// 每次上游尝试开始时计数：失败尝试通常不经过记账点，只能在这里计入。
 		callback.ObserveAttempt(ctx)
 		// 响应头必须在首字节之前写：流式路线开始写 SSE 之后就没有机会再改了。
@@ -292,6 +304,9 @@ func (h *Handler) forwardChatWithFallback(
 					"model", target.ModelID, "status", outcome.failure.status,
 					"error", outcome.failure.err, "attempt", attempt)
 				if h.nextFallbackTarget(chain, tried) != nil {
+					if st != nil {
+						st.refundUpstream()
+					}
 					continue
 				}
 			}
@@ -314,6 +329,9 @@ func (h *Handler) forwardChatWithFallback(
 			slog.Warn("chat upstream unavailable, falling back",
 				"model", target.ModelID, "status", outcome.failure.status,
 				"error", outcome.failure.err, "attempt", attempt)
+			if st != nil {
+				st.refundUpstream()
+			}
 			continue
 		}
 		h.observeAttempt(target, outcome)
