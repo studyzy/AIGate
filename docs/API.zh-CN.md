@@ -998,6 +998,10 @@ curl -X PUT http://127.0.0.1:8080/admin/provider-models/1 \
 
 删除上游模型。仍被下游服务模型的关联边引用时拒绝：需先解除这些关联边。
 
+删除会在同一事务内**级联**清理该模型的价目快照与费率行，即使历史 `llm_usage_logs.price_id`
+引用了这些快照；用量明细行与 `ai_model_price_corrections` 纠错审计行保留。直接调用
+`DELETE /admin/model-prices/{id}` 仍保留 `409` 已计费用量保护。
+
 响应 `200 OK`：
 
 ```json
@@ -1006,7 +1010,7 @@ curl -X PUT http://127.0.0.1:8080/admin/provider-models/1 \
 
 | 状态码 | 条件 |
 |--------|------|
-| 200 | 已删除（价目快照在同一事务内删除）。 |
+| 200 | 已删除；价目快照与费率行在同一事务内级联删除（即使有历史用量引用；用量与纠错审计行保留）。 |
 | 400 | id 非法。 |
 | 404 | 模型不存在。 |
 | 409 | `provider model is referenced by N service model target(s); detach them before deleting`。 |
@@ -1140,7 +1144,7 @@ OpenAI / Anthropic / Gemini 的老形状，把各路别名归一到这一套字�
 
 ##### DELETE /admin/provider-model-groups/{id}
 
-在一个事务内删除组内全部变体及其全部价目快照。只要任一变体仍被下游服务模型的关联边引用，就不删除任何行并返回 `409 provider model is referenced by N service model target(s); detach them before deleting`。
+在一个事务内删除组内全部变体及其全部价目快照与费率行。删除会**级联**清理，即使历史 `llm_usage_logs.price_id` 引用了这些快照；用量明细行与 `ai_model_price_corrections` 纠错审计行保留（直接调用 `DELETE /admin/provider-model-groups/{id}/prices/{price_id}` 与 `DELETE /admin/model-prices/{id}` 仍保留 `409` 已计费用量保护）。只要任一变体仍被下游服务模型的关联边引用，就不删除任何行并返回 `409 provider model is referenced by N service model target(s); detach them before deleting`。
 
 响应 `200 OK`：
 
@@ -1150,7 +1154,7 @@ OpenAI / Anthropic / Gemini 的老形状，把各路别名归一到这一套字�
 
 | 状态码 | 条件 |
 |--------|------|
-| 200 | 已删除。 |
+| 200 | 已删除；全部变体、价目快照与费率行级联删除（用量与纠错审计行保留）。 |
 | 400 | id 非法。 |
 | 401 / 403 | 鉴权 / 授权失败。 |
 | 404 | 模型/模型组不存在。 |
@@ -1178,7 +1182,7 @@ OpenAI / Anthropic / Gemini 的老形状，把各路别名归一到这一套字�
 
 ##### DELETE /admin/provider-model-groups/{id}/prices/{price_id}
 
-在一个事务内删除组内每个变体在 `price_id` 对应 `effective_at` 的价目快照及其费率行。`price_id` 必须属于组内某一行，否则返回 `404 price not found`。若任何 `llm_usage_logs` 行引用被删除的任一份快照，则不删除任何行并返回 `409 price snapshot has billed usage; correct it instead of deleting`。
+在一个事务内删除组内每个变体在 `price_id` 对应 `effective_at` 的价目快照及其费率行。`price_id` 必须属于组内某一行，否则返回 `404 price not found`。若任何 `llm_usage_logs` 行引用被删除的任一份快照，则不删除任何行并返回 `409 price snapshot has billed usage; correct it instead of deleting`。与这种直接删价不同，删除整个上游模型或模型组会级联删除价目快照/费率行而不再因引用拒绝，同时保留用量与纠错审计行。
 
 响应 `200 OK`：
 
@@ -2149,7 +2153,7 @@ API 里所有金额都是**整数纳元**（字段后缀 `_nanos`），1 纳元 
 |------|------|
 | `GET /admin/provider-models/{id}/prices` | 列价目快照，新版本在前：`{"prices": [...]}`。每份快照含 `base`、`rates` 与 `usage_count`。 |
 | `POST /admin/provider-models/{id}/prices` | **追加**一份快照（调价，不影响历史）；成功返回 `201` 与价目行。`effective_at`（RFC 3339）必填；`currency` 缺省取模型币种；同模型同 `effective_at` 重复追加返回 `409`。 |
-| `DELETE /admin/model-prices/{id}` | 按**价目行** id 删除：`{"ok": true}`。若任何 `llm_usage_logs.price_id = id` 的用量行引用该快照，返回 `409`（`price snapshot has billed usage; correct it instead of deleting`）；未被引用的快照仍可删除，已有纠错审计行不删除。 |
+| `DELETE /admin/model-prices/{id}` | 按**价目行** id 删除：`{"ok": true}`。若任何 `llm_usage_logs.price_id = id` 的用量行引用该快照，返回 `409`（`price snapshot has billed usage; correct it instead of deleting`）；未被引用的快照仍可删除，已有纠错审计行不删除。删除上游模型或模型组则改为级联删除其全部快照/费率行（即使有用量引用），并保留用量与审计行。 |
 | `POST /admin/model-prices/{id}/correct` | **纠错**已有快照并回溯重算历史自算用量；请求体必须显式给出 `peak_hours`、`base`、`rates`（见下），成功返回 `200` 与 `{"price", "affected_usage_count", "skipped_upstream_count", "resynced_usage_count"}`；价目不存在返回 `404`。 |
 | `POST /admin/provider-model-groups/{id}/prices` | 为组内每个变体追加同一份 `base + rates` 快照；成功返回 `201` 与 `{"models": [...]}`。任一变体该 `effective_at` 已有价目返回 `409`。 |
 | `DELETE /admin/provider-model-groups/{id}/prices/{price_id}` | 删除组内该 `effective_at` 的全部变体快照及其费率行；任一快照被用量引用返回 `409`。 |

@@ -72,8 +72,8 @@ schema 变更需在 GORM 模型与 `sql/init.sql` 两处同步（`init.sql` 是�
 事实源）：直接修改 `sql/init.sql`。**0.4.0 不提供就地升级**（0.3.0 起也不支持）：既有
 MySQL 实例（0.3.x 及更早）请先备份，再按新的 `sql/init.sql` 重新初始化并重新创建业务数据
 （模型、路由、密钥等）；旧库无法原地推导新价目表与纳元化列。SQLite 开发库由启动时
-AutoMigrate 重建（删除旧数据库文件）。旧的 `sql/2026*.sql` 增量脚本只适用于 0.2.x，
-不得对 0.4.0 schema 执行。
+AutoMigrate 重建（删除旧数据库文件）。0.4.0 仅支持全新安装：`sql/2026*.sql` 增量脚本
+（含仅适用于 pre-0.3.0 实例的 `sql/20261216-rate-limit.sql`）不得对 0.3.0 或 0.4.0 schema 执行。
 
 ## 配置项
 
@@ -403,16 +403,17 @@ MCP 面还需显式开启 `-mcp-enabled=true`（默认 `false`），建表本身
 
 数据面请求体上限是启动参数而非表结构：`-max-request-body-mb` 默认 200，只作用于 `/v1/*`。
 
-### 限流相关的 schema 升级（0.3.0）
+### 限流相关的 schema 升级（仅 pre-0.3.0）
 
-已在 0.3.0 schema 上的 MySQL 实例，启动带限流的新二进制前还需执行
-`sql/20261216-rate-limit.sql`：
+`api_key_model_rate_limits` 与限流列随 **0.3.0** 发布（当时 `sql/init.sql` 为 24 张表；
+0.4.0 为 26 张表并已包含）。`sql/20261216-rate-limit.sql` 仅适用于 0.3.0 之前创建
+（pre-0.3.0 / 20261216 前）的 MySQL 实例，不得对 0.3.0 或 0.4.0 schema 执行；
+**0.4.0 仅支持全新安装**，请直接导入 `sql/init.sql`。
 
 ```bash
 mysql -u... -p dbname < sql/20261216-rate-limit.sql     # api_keys / provider_models 的 rpm_limit + tpm_limit，以及 api_key_model_rate_limits 表
 ```
 
 该脚本**仅用于升级、不可重复执行**（`ALTER TABLE ... ADD COLUMN` + `CREATE TABLE`），第二次执行
-会以 `Duplicate column name` 报错，这是刻意为之。全新安装导入 `sql/init.sql`（现为 26 张表），
-SQLite 由 AutoMigrate 补齐列与新表。脚本只加列/建表、不改写已有行，因此未配置上限时
-（全部为 0 = 不限）数据面行为与之前一致。
+会以 `Duplicate column name` 报错，这是刻意为之。SQLite 由 AutoMigrate 补齐列与新表。
+脚本只加列/建表、不改写已有行，因此未配置上限时（全部为 0 = 不限）数据面行为与之前一致。

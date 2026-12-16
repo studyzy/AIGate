@@ -294,6 +294,8 @@ func parsePriceCreateRequest(req priceCreateRequest, modelCurrency string) (*mod
 	if err != nil {
 		return nil, nil, "effective_at must be an RFC3339 timestamp"
 	}
+	// 统一按 UTC 落库与回显：SQLite 以字符串存时间，带偏移的写法会让同一时刻绕过唯一索引。
+	effectiveAt = effectiveAt.UTC()
 	peakHours, msg := normalizePeakHours(req.PeakHours)
 	if msg != "" {
 		return nil, nil, msg

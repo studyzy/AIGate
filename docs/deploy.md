@@ -85,8 +85,9 @@ existing MySQL instance (0.3.x or older), re-initialize it from the new
 `sql/init.sql`, and recreate the application data (models, routing, keys, etc.);
 the old schema cannot derive the new pricing tables or nano columns in place.
 SQLite dev databases are rebuilt by AutoMigrate on startup (delete the old file).
-The `sql/2026*.sql` incremental scripts apply to `0.2.x` only and must not be
-run against a 0.4.0 schema.
+0.4.0 is fresh-install only: the `sql/2026*.sql` incremental scripts (including
+`sql/20261216-rate-limit.sql`, which applies to pre-0.3.0 instances only) must not
+be run against a 0.3.0 or 0.4.0 schema.
 
 ## Configuration reference
 
@@ -484,10 +485,12 @@ scripts before starting the new binary; the switch only controls MCP routes.
 The data-plane body limit is a flag rather than a schema change: `-max-request-body-mb`
 defaults to 200 and applies to `/v1/*` only.
 
-### Rate-limiting schema upgrade (0.3.0)
+### Rate-limiting schema upgrade (pre-0.3.0 only)
 
-A MySQL instance already on the 0.3.0 schema needs `sql/20261216-rate-limit.sql` before
-starting the rate-limiting-enabled binary:
+`api_key_model_rate_limits` and the rate-limit columns shipped in **0.3.0** (`sql/init.sql`
+created 24 tables then; 0.4.0 creates 26 including them). `sql/20261216-rate-limit.sql`
+applies only to MySQL instances created before 0.3.0 (pre-0.3.0 / 20261216); do not run it
+on 0.3.0 or 0.4.0 schemas. **0.4.0 is fresh-install only** — import `sql/init.sql`.
 
 ```bash
 mysql -u... -p dbname < sql/20261216-rate-limit.sql     # api_keys / provider_models rpm_limit + tpm_limit, api_key_model_rate_limits
@@ -495,6 +498,6 @@ mysql -u... -p dbname < sql/20261216-rate-limit.sql     # api_keys / provider_mo
 
 It is an **upgrade-only, non-idempotent** script (`ALTER TABLE ... ADD COLUMN` plus
 `CREATE TABLE`); a second run fails with `Duplicate column name`, which is deliberate.
-Fresh installs use `sql/init.sql` (now 26 tables); SQLite picks up the columns and the
-new table from AutoMigrate. The script only adds columns/tables and rewrites no existing
-rows, so with no limits configured (all `0` = unlimited) data-plane behaviour is unchanged.
+SQLite picks up the columns and the new table from AutoMigrate. The script only adds
+columns/tables and rewrites no existing rows, so with no limits configured (all `0` =
+unlimited) data-plane behaviour is unchanged.

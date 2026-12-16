@@ -399,6 +399,46 @@ func TestDeleteProviderModel_CascadesPrices(t *testing.T) {
 	}
 }
 
+// 删除上游模型遵循明确的级联契约：即使历史用量引用其价目快照，也连同快照与费率行一起删除；
+// 用量明细与纠错审计行保留（与直接 DELETE /admin/model-prices/{id} 的 409 保护不同）。
+func TestDeleteProviderModel_CascadesPricesWithReferencingUsage(t *testing.T) {
+	s, dsn := newTestStoreAt(t)
+	ctx := testCtx()
+	m := &model.ProviderModel{ModelID: "m", URL: "https://x", Currency: "CNY"}
+	if err := s.CreateProviderModel(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	p := &model.AIModelPrice{ProviderModelID: m.ID, Currency: "CNY", EffectiveAt: time.Now().UTC()}
+	if err := s.CreateProviderModelPrice(ctx, p,
+		[]model.AIModelPriceRate{{Component: "input", Period: "", ContextMinTokens: 0, AmountNanos: 100}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.InsertUsageLog(ctx, &model.LLMUsageLog{UserID: 1, TotalTokens: 1, PriceID: p.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.InsertAIModelPriceCorrection(ctx, &model.AIModelPriceCorrection{
+		PriceID: p.ID, ProviderModelID: m.ID, BeforeJSON: "{}", AfterJSON: "{}",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteProviderModel(ctx, m.ID); err != nil {
+		t.Fatalf("DeleteProviderModel with referencing usage: %v", err)
+	}
+	if snaps, err := s.ListProviderModelPriceSnapshots(ctx, m.ID); err != nil || len(snaps) != 0 {
+		t.Fatalf("price snapshots after model delete = %+v err=%v, want 0", snaps, err)
+	}
+	db := openReadDB(t, dsn)
+	if n := countRows(t, db, &model.AIModelPriceRate{}, "price_id = ?", p.ID); n != 0 {
+		t.Fatalf("rates after model delete = %d, want 0", n)
+	}
+	if n := countRows(t, db, &model.LLMUsageLog{}, "price_id = ?", p.ID); n != 1 {
+		t.Fatalf("usage rows after model delete = %d, want 1 (retained)", n)
+	}
+	if n := countRows(t, db, &model.AIModelPriceCorrection{}, "price_id = ?", p.ID); n != 1 {
+		t.Fatalf("correction audit rows after model delete = %d, want 1 (retained)", n)
+	}
+}
+
 // 删除模型时级联清理其价目费率行（含多个快照），且不影响其他模型的价目与费率。
 func TestDeleteProviderModel_CascadesRates(t *testing.T) {
 	s, dsn := newTestStoreAt(t)

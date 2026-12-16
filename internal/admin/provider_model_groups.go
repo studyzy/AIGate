@@ -471,6 +471,14 @@ func handleCorrectModelGroupPrice(store *model.Store, src *billing.StoreSource) 
 			writeInternalError(w, err)
 			return
 		}
+		// 纠错已提交，刷新组内行用于缓存失效与响应；刷新失败时回退到提交前读到的行，
+		// 但后续响应绝不能因刷新/组装失败再返回 500。
+		refreshed, rerr := store.ListProviderModelGroup(r.Context(), id)
+		if rerr != nil {
+			slog.Warn("refresh model group after price correction failed", "model_id", id, "error", rerr)
+		} else {
+			groupRows = refreshed
+		}
 		for _, row := range groupRows {
 			invalidateModel(src, row.ID)
 		}
@@ -485,8 +493,11 @@ func handleCorrectModelGroupPrice(store *model.Store, src *billing.StoreSource) 
 		}
 		out, err := toModelResponsesWithPrice(r, store, groupRows)
 		if err != nil {
-			writeInternalError(w, err)
-			return
+			slog.Warn("build model responses after group price correction failed", "model_id", id, "error", err)
+			out = make([]modelResponse, 0, len(groupRows))
+			for i := range groupRows {
+				out = append(out, toModelResponse(&groupRows[i]))
+			}
 		}
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{
 			"models":                 out,

@@ -253,6 +253,58 @@ func TestAdminBilling_PriceCRUD(t *testing.T) {
 	}
 }
 
+// TestAdminBilling_PriceEffectiveAtNormalizedToUTC 覆盖同一生效时刻的不同时区写法按 UTC
+// 归一化：首次以 +08:00 写入并回显 UTC，第二次以 Z 写入同一时刻返回 409。单模型与分组创建都覆盖。
+func TestAdminBilling_PriceEffectiveAtNormalizedToUTC(t *testing.T) {
+	srv, store, _ := newTestBillingServer(t)
+	_, adminToken := seedAdmin(t, store)
+
+	t.Run("single model", func(t *testing.T) {
+		modelID := createBillingModel(t, srv, adminToken, map[string]any{"currency": "CNY"})
+		pricesPath := fmt.Sprintf("/admin/provider-models/%d/prices", modelID)
+
+		status, raw := doRequest(t, srv, http.MethodPost, pricesPath, adminToken,
+			newPriceBody(map[string]any{"effective_at": "2026-12-01T08:00:00+08:00"}))
+		assertStatus(t, status, http.StatusCreated, raw)
+		created := mustDecode[priceResp](t, raw)
+		if created.EffectiveAt != "2026-12-01T00:00:00Z" {
+			t.Fatalf("effective_at = %q, want UTC 2026-12-01T00:00:00Z", created.EffectiveAt)
+		}
+
+		status, raw = doRequest(t, srv, http.MethodPost, pricesPath, adminToken,
+			newPriceBody(map[string]any{"effective_at": "2026-12-01T00:00:00Z"}))
+		assertStatus(t, status, http.StatusConflict, raw)
+	})
+
+	t.Run("model group", func(t *testing.T) {
+		c1 := createCredential(t, srv, adminToken, "utc-c1", []map[string]any{headerSecret("api_key", "sk-utc-1")}, nil)
+		c2 := createCredential(t, srv, adminToken, "utc-c2", []map[string]any{headerSecret("api_key", "sk-utc-2")}, nil)
+		groupReq := createGroupReqForModel("gpt-utc-normalize", []uint{c1.ID, c2.ID})
+		groupReq["currency"] = "CNY"
+		status, raw := doRequest(t, srv, http.MethodPost, "/admin/provider-model-groups", adminToken, groupReq)
+		assertStatus(t, status, http.StatusCreated, raw)
+		group := mustDecode[modelGroupResp](t, raw).Models
+		groupPricesPath := "/admin/provider-model-groups/" + itoa(group[0].ID) + "/prices"
+
+		status, raw = doRequest(t, srv, http.MethodPost, groupPricesPath, adminToken,
+			newPriceBody(map[string]any{"effective_at": "2026-12-01T08:00:00+08:00"}))
+		assertStatus(t, status, http.StatusCreated, raw)
+		priced := mustDecode[modelGroupResp](t, raw).Models
+		if len(priced) != 2 {
+			t.Fatalf("priced models = %+v, want 2", priced)
+		}
+		for i, m := range priced {
+			if m.CurrentPrice == nil || m.CurrentPrice.EffectiveAt != "2026-12-01T00:00:00Z" {
+				t.Fatalf("variant %d current_price = %+v, want effective_at UTC", i, m.CurrentPrice)
+			}
+		}
+
+		status, raw = doRequest(t, srv, http.MethodPost, groupPricesPath, adminToken,
+			newPriceBody(map[string]any{"effective_at": "2026-12-01T00:00:00Z"}))
+		assertStatus(t, status, http.StatusConflict, raw)
+	})
+}
+
 // TestAdminBilling_RejectsBadPeakHours 覆盖时段与币种的写入校验：不可评估的时段必须 400。
 func TestAdminBilling_RejectsBadPeakHours(t *testing.T) {
 	srv, store, _ := newTestBillingServer(t)

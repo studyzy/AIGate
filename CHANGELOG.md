@@ -60,14 +60,15 @@ migration and no dual-write or legacy JSON compatibility layer.
   requests are now billed `0`. With `enable_peak_pricing=true`, peak/off-peak resolution is
   unchanged and an unevaluable schedule still fails closed to `peak`.
 - **Schema: 26 tables, no in-place upgrade.** `sql/init.sql` now creates **26 tables**
-  (was 24 in 0.3.1): the 23 base tables, `api_key_model_rate_limits` from 0.3.1, and the
+  (was 24 in 0.3.1): the 23 base tables, `api_key_model_rate_limits` shipped in 0.3.0, and the
   new `ai_model_price_rates` and `ai_model_price_corrections`;
   `llm_usage_logs` adds `price_id`, `pricing_period`, `pricing_source`, and
   `fx_rate_micros`; cost columns are renamed as above. MySQL instances (0.3.x or older) are
   **not supported for in-place upgrade** — back up, re-initialize from the new
   `sql/init.sql`, and recreate downstream data. SQLite dev databases are rebuilt from
-  AutoMigrate (delete the old file). The `sql/2026*.sql` incremental scripts apply to
-  **0.2.x only** and must not be run against a 0.4.0 schema.
+  AutoMigrate (delete the old file). 0.4.0 is fresh-install only: the `sql/2026*.sql`
+  incremental scripts (including `sql/20261216-rate-limit.sql`, which applies to pre-0.3.0
+  instances only) must not be run against a 0.3.0 or 0.4.0 schema.
 
 ### Added
 
@@ -129,8 +130,8 @@ migration and no dual-write or legacy JSON compatibility layer.
   `POST /admin/provider-model-groups/{id}/variants` manage `(provider, model_id)` groups and their
   credential variants transactionally: group updates sync model-level fields across variants,
   price writes/deletes apply to every variant, variant creation copies the representative's
-  model-level fields and current effective price, and deleting a group is refused with 409 while
-  any variant is a service-model target. `GET /admin/provider-models` now populates
+  model-level fields and all price snapshots (including future-dated snapshots) with their rate
+  rows, and deleting a group is refused with 409 while any variant is a service-model target. `GET /admin/provider-models` now populates
   `current_price`.
 - **Provider page aggregation and multi-credential UI.** The providers page aggregates model
   entries by `(provider, model_id)`, expands them into credential variants, allows selecting
@@ -166,8 +167,9 @@ automatic migration and no dual-write compatibility layer.
   edges (the old database cannot derive them). The six `sql/2026*.sql` incremental scripts
   (`20261123-cost-billing.sql`, `20261124-auto-routing.sql`, `20261124-model-capabilities.sql`,
   `20261130-model-compat-options.sql`, `20261214-guardrails.sql`, `20261214-mcp-gateway.sql`)
-  apply to **0.2.x only** and must not be run against a 0.3.0 schema. SQLite dev databases
-  are rebuilt from AutoMigrate (reset the file).
+  and `sql/20261216-rate-limit.sql` apply to **pre-0.3.0 (0.2.x) only** and must not be run
+  against a 0.3.0 or 0.4.0 schema. SQLite dev databases are rebuilt from AutoMigrate (reset
+  the file).
 - **Endpoints**: `/admin/models` → `/admin/provider-models` (CRUD, `/discover`,
   `/{id}/connectivity`, `/{id}/prices`); the seven `/admin/model-routers*` endpoints are
   removed. New: `/admin/service-models` CRUD, `/admin/service-models/strategies`,
@@ -254,8 +256,9 @@ automatic migration and no dual-write compatibility layer.
   `Key rate limit exceeded (rpm|tpm)`, `Key model rate limit exceeded (rpm|tpm)` and
   `Upstream model rate limit exceeded`. No `X-RateLimit-*` headers or new webhook events.
 - **Schema, admin fields and console.** `sql/init.sql` now creates **24 tables** (was 23),
-  adding `api_key_model_rate_limits`; `sql/20261216-rate-limit.sql` is the upgrade-only,
-  non-idempotent MySQL script. Admin key CRUD accepts/returns `rpm_limit`, `tpm_limit`,
+  adding `api_key_model_rate_limits` (so it shipped in 0.3.0); `sql/20261216-rate-limit.sql`
+  is the upgrade-only, non-idempotent MySQL script for pre-0.3.0 instances (0.3.0 fresh
+  installs already include it; 0.4.0 is fresh-install only). Admin key CRUD accepts/returns `rpm_limit`, `tpm_limit`,
   `model_rpm_limit`, `model_tpm_limit` (negatives → 400 with English messages, unknown
   downstream names → 400; PUT maps are per-metric whole replacements), provider-model CRUD
   accepts `rpm_limit` / `tpm_limit`, the keys page gains RPM/TPM inputs plus a per-model

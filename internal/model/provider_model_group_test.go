@@ -294,9 +294,9 @@ func TestProviderModelGroup_CurrentPricesNonUTCAndHistory(t *testing.T) {
 	}
 }
 
-// TestProviderModelGroup_AddVariantSkipsFuturePrice 覆盖添加变体不复制未生效的未来价目，
-// 且同时存在有效价目时复制最新有效快照。
-func TestProviderModelGroup_AddVariantSkipsFuturePrice(t *testing.T) {
+// TestProviderModelGroup_AddVariantCopiesAllPriceSnapshots 覆盖添加变体复制代表行的全部
+// 价目快照（含尚未生效的未来快照及各自费率行），避免组级纠错/删除在变体上漏掉快照。
+func TestProviderModelGroup_AddVariantCopiesAllPriceSnapshots(t *testing.T) {
 	store := newTestStore(t)
 	ctx := testCtx()
 	now := time.Now().UTC()
@@ -305,7 +305,8 @@ func TestProviderModelGroup_AddVariantSkipsFuturePrice(t *testing.T) {
 	future := model.AIModelPrice{
 		ProviderModelID: rep.ID, Currency: "USD", EffectiveAt: now.Add(time.Hour), PeakHours: "{}", BaseOutputNanos: 50,
 	}
-	if err := store.CreateProviderModelPrice(ctx, &future, nil); err != nil {
+	if err := store.CreateProviderModelPrice(ctx, &future,
+		[]model.AIModelPriceRate{{Component: "output", Period: "", ContextMinTokens: 0, AmountNanos: 51}}); err != nil {
 		t.Fatalf("create future price: %v", err)
 	}
 	variant, err := store.AddProviderModelVariant(ctx, rep.ID, 2, "", true)
@@ -316,8 +317,9 @@ func TestProviderModelGroup_AddVariantSkipsFuturePrice(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListProviderModelPriceSnapshots: %v", err)
 	}
-	if len(snaps) != 0 {
-		t.Fatalf("variant copied a not-yet-effective price: %+v", snaps)
+	if len(snaps) != 1 || snaps[0].Price.BaseOutputNanos != 50 ||
+		len(snaps[0].Rates) != 1 || snaps[0].Rates[0].AmountNanos != 51 {
+		t.Fatalf("variant did not copy future snapshot with rates: %+v", snaps)
 	}
 
 	rep2 := mustCreatePM(t, store, "p", "past-and-future", 1, 0, false)
@@ -338,8 +340,75 @@ func TestProviderModelGroup_AddVariantSkipsFuturePrice(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListProviderModelPriceSnapshots: %v", err)
 	}
-	if len(snaps2) != 1 || snaps2[0].Price.BaseOutputNanos != 10 {
-		t.Fatalf("variant copied prices = %+v, want latest effective snapshot (10)", snaps2)
+	if len(snaps2) != 2 {
+		t.Fatalf("variant copied snapshots = %+v, want both past and future", snaps2)
+	}
+	got := map[int64]bool{}
+	for _, s := range snaps2 {
+		got[s.Price.BaseOutputNanos] = true
+	}
+	if !got[10] || !got[50] {
+		t.Fatalf("variant copied snapshots = %+v, want past (10) and future (50)", snaps2)
+	}
+}
+
+// TestProviderModelGroup_DeleteCascadesPricesWithReferencingUsage 覆盖删除模型组同样显式级联
+// 价目快照与费率行（即使历史用量引用 price_id），用量明细与纠错审计行保留。
+func TestProviderModelGroup_DeleteCascadesPricesWithReferencingUsage(t *testing.T) {
+	store, dsn := newTestStoreAt(t)
+	ctx := testCtx()
+	rows := []model.ProviderModel{
+		{Provider: "p", ModelID: "m", ModelName: "M", URL: "https://up/v1", CredentialID: 1, ModelType: "openai-completions", QuotaDay: -1, Enabled: true, UseUpstreamCost: true},
+		{Provider: "p", ModelID: "m", ModelName: "M", URL: "https://up/v1", CredentialID: 2, ModelType: "openai-completions", QuotaDay: -1, Enabled: true, UseUpstreamCost: true},
+	}
+	if err := store.CreateProviderModelGroup(ctx, rows, nil); err != nil {
+		t.Fatalf("CreateProviderModelGroup: %v", err)
+	}
+	priced, err := store.CreateProviderModelPriceGroup(ctx, rows[0].ID, model.AIModelPrice{
+		Currency: "CNY", EffectiveAt: time.Now().UTC(), PeakHours: "{}", BaseOutputNanos: 123,
+	}, []model.AIModelPriceRate{{Component: "output", Period: "", ContextMinTokens: 0, AmountNanos: 456}})
+	if err != nil || len(priced) != 2 {
+		t.Fatalf("CreateProviderModelPriceGroup = %v len=%d", err, len(priced))
+	}
+	priceIDs := make([]uint, 0, len(priced))
+	for _, r := range priced {
+		snaps, err := store.ListProviderModelPriceSnapshots(ctx, r.ID)
+		if err != nil || len(snaps) != 1 {
+			t.Fatalf("row %d snapshots = %+v err=%v", r.ID, snaps, err)
+		}
+		priceIDs = append(priceIDs, snaps[0].Price.ID)
+	}
+	if err := store.InsertUsageLog(ctx, &model.LLMUsageLog{
+		UserID: 1, ProviderModelID: priced[0].ID, TotalTokens: 1, PriceID: priceIDs[0],
+	}); err != nil {
+		t.Fatalf("insert usage: %v", err)
+	}
+	if err := store.InsertAIModelPriceCorrection(ctx, &model.AIModelPriceCorrection{
+		PriceID: priceIDs[0], ProviderModelID: priced[0].ID, BeforeJSON: "{}", AfterJSON: "{}",
+	}); err != nil {
+		t.Fatalf("insert correction audit: %v", err)
+	}
+
+	deleted, err := store.DeleteProviderModelGroup(ctx, rows[0].ID)
+	if err != nil || len(deleted) != 2 {
+		t.Fatalf("DeleteProviderModelGroup with referencing usage = %v deleted=%v", err, deleted)
+	}
+	for _, r := range priced {
+		if snaps, err := store.ListProviderModelPriceSnapshots(ctx, r.ID); err != nil || len(snaps) != 0 {
+			t.Fatalf("row %d snapshots after group delete = %+v err=%v, want 0", r.ID, snaps, err)
+		}
+	}
+	db := openReadDB(t, dsn)
+	for _, pid := range priceIDs {
+		if n := countRows(t, db, &model.AIModelPriceRate{}, "price_id = ?", pid); n != 0 {
+			t.Fatalf("price %d rates after group delete = %d, want 0", pid, n)
+		}
+	}
+	if n := countRows(t, db, &model.LLMUsageLog{}, "price_id = ?", priceIDs[0]); n != 1 {
+		t.Fatalf("usage rows after group delete = %d, want 1 (retained)", n)
+	}
+	if n := countRows(t, db, &model.AIModelPriceCorrection{}, "price_id = ?", priceIDs[0]); n != 1 {
+		t.Fatalf("correction audit rows after group delete = %d, want 1 (retained)", n)
 	}
 }
 

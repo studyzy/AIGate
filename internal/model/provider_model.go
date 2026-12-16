@@ -203,8 +203,11 @@ func (s *Store) DeleteServiceModel(ctx context.Context, id uint) error {
 // DeleteProviderModel 删除模型并清理其价目快照与费率行（单事务）。
 //
 // 先按价目 id 删除 ai_model_price_rates（子查询必须在删除 ai_model_prices 之前执行，
-// 否则会留下孤儿费率行），再删价目与模型。**不删除 ai_model_price_corrections**：
-// 纠错审计是 append-only 的历史记录，前后 JSON 自包含。
+// 否则会留下孤儿费率行），再删价目与模型。级联删除是明确契约：即使历史
+// llm_usage_logs.price_id 引用了该模型的价目快照，也连同快照与费率行一起删除；
+// 用量明细行保留，**不删除 ai_model_price_corrections**（纠错审计是 append-only 的
+// 历史记录，前后 JSON 自包含）。直接删除单份价目的 DeleteProviderModelPrice 在存在
+// 被引用用量时仍返回 ErrPriceInUse。
 //
 // 被关联边（service_model_targets）引用的上游不允许删除：调用方先用
 // CountProviderModelTargets 拒绝（409），这属于引用保护而不是级联。

@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
-import type { ConnectivityResult, Credential, ProviderModel } from "@/api/types";
+import type { ConnectivityResult, Credential, ProviderModel, ProviderModelGroupUpdate } from "@/api/types";
 import { ConfirmDialog, Drawer } from "@/components/ui/Overlay";
 import { useToast } from "@/components/ui/Toast";
 import { Badge, Button, ErrorText, Field, Input, Select } from "@/components/ui/primitives";
@@ -213,18 +213,19 @@ export function ModelGroupDrawer({
     }
     setBusy(true);
     try {
+      const payload: ProviderModelGroupUpdate = {
+        model_name: modelName,
+        quota_day: quotaDay,
+        rpm_limit: rpmLimit,
+        tpm_limit: tpmLimit,
+        context_window: context,
+        max_output_tokens: output,
+        supports_image: capabilities.supportsImage,
+        effort_levels: capabilities.effortLevels,
+      };
       await api("/admin/provider-model-groups/" + rep.id, {
         method: "PUT",
-        body: JSON.stringify({
-          model_name: modelName,
-          quota_day: quotaDay,
-          rpm_limit: rpmLimit,
-          tpm_limit: tpmLimit,
-          context_window: context,
-          max_output_tokens: output,
-          supports_image: capabilities.supportsImage,
-          effort_levels: capabilities.effortLevels,
-        }),
+        body: JSON.stringify(payload),
       });
       await client.invalidateQueries({ queryKey: ["provider-models"] });
       onClose();

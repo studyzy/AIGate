@@ -158,7 +158,12 @@ func (s *Store) UpdateProviderModelGroup(ctx context.Context, id uint, fields ma
 	return out, err
 }
 
-// DeleteProviderModelGroup 事务内删除组内全部变体及价目；任一行被 targets 引用则拒绝（不删任何行）。
+// DeleteProviderModelGroup 事务内删除组内全部变体及其价目快照与费率行；任一行被 targets
+// 引用则拒绝（不删任何行）。
+//
+// 级联删除是明确契约：即使历史 llm_usage_logs.price_id 引用了组内价目，也会连同快照与
+// 费率行一起删除；用量明细行与 append-only 的 ai_model_price_corrections 审计行保留。
+// 仅直接删除单份价目的 DeleteProviderModelPriceGroup 在存在引用时返回 ErrPriceInUse。
 func (s *Store) DeleteProviderModelGroup(ctx context.Context, id uint) ([]uint, error) {
 	var deleted []uint
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -261,6 +266,8 @@ func (s *Store) CreateProviderModelPriceGroup(ctx context.Context, id uint, pric
 
 // DeleteProviderModelPriceGroup 事务内删除组内所有行在 priceID 对应生效时刻的价目快照。
 // priceID 必须属于组内某行，否则返回 gorm.ErrRecordNotFound。
+// 若任一份被删快照仍被历史 llm_usage_logs.price_id 引用则返回 ErrPriceInUse（不删任何行）；
+// 这是直接删除单份价目的保护，删除上游模型/模型组时的级联删除不受此限制。
 func (s *Store) DeleteProviderModelPriceGroup(ctx context.Context, id, priceID uint) ([]uint, error) {
 	var groupIDs []uint
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -319,7 +326,8 @@ func (s *Store) DeleteProviderModelPriceGroup(ctx context.Context, id, priceID u
 	return groupIDs, err
 }
 
-// AddProviderModelVariant 事务内为模型组添加一个凭据变体：复制代表行的模型级字段与当前生效价目。
+// AddProviderModelVariant 事务内为模型组添加一个凭据变体：复制代表行的模型级字段与全部价目快照
+// （含未来生效的快照及其费率行，保证组级纠错/删除仍能覆盖所有变体）。
 // enabled=false / quota_day=0 / use_upstream_cost=false 会在事务内补写（绕过 GORM default 跳过零值）。
 func (s *Store) AddProviderModelVariant(ctx context.Context, representativeID, credentialID uint, url string, enabled bool) (*ProviderModel, error) {
 	var created ProviderModel
@@ -393,28 +401,28 @@ func (s *Store) AddProviderModelVariant(ctx context.Context, representativeID, c
 			var repPrices []AIModelPrice
 			if err := tx.Where("provider_model_id = ?", rep.ID).
 				Order("effective_at DESC").Find(&repPrices).Error; err != nil {
-				return fmt.Errorf("load representative price: %w", err)
+				return fmt.Errorf("load representative prices: %w", err)
 			}
-			if current, ok := pickLatestEffectivePrice(repPrices, time.Now().UTC()); ok {
-				copied := current
+			for _, price := range repPrices {
+				copied := price
 				copied.ID = 0
 				copied.ProviderModelID = created.ID
 				copied.CreatedAt = time.Time{}
 				if err := tx.Create(&copied).Error; err != nil {
 					return fmt.Errorf("copy price to variant: %w", err)
 				}
-				var currentRates []AIModelPriceRate
-				if err := tx.Where("price_id = ?", current.ID).
+				var priceRates []AIModelPriceRate
+				if err := tx.Where("price_id = ?", price.ID).
 					Order("component ASC, period ASC, context_min_tokens ASC").
-					Find(&currentRates).Error; err != nil {
+					Find(&priceRates).Error; err != nil {
 					return fmt.Errorf("load representative price rates: %w", err)
 				}
-				if len(currentRates) > 0 {
-					for i := range currentRates {
-						currentRates[i].ID = 0
-						currentRates[i].PriceID = copied.ID
+				if len(priceRates) > 0 {
+					for i := range priceRates {
+						priceRates[i].ID = 0
+						priceRates[i].PriceID = copied.ID
 					}
-					if err := tx.Create(&currentRates).Error; err != nil {
+					if err := tx.Create(&priceRates).Error; err != nil {
 						return fmt.Errorf("copy price rates to variant: %w", err)
 					}
 				}
@@ -442,24 +450,6 @@ func isSQLiteBusyError(err error) bool {
 	}
 	msg := err.Error()
 	return strings.Contains(msg, "SQLITE_BUSY") || strings.Contains(msg, "database is locked")
-}
-
-// pickLatestEffectivePrice 返回 rows 中生效时刻不晚于 now 的最新一条价目。
-// SQLite 以带偏移的字符串存储时间，SQL 比较 effective_at 会在非 UTC 边界上出错，
-// 因此统一在 Go 里按 time.Time 比较。
-func pickLatestEffectivePrice(rows []AIModelPrice, now time.Time) (AIModelPrice, bool) {
-	var best AIModelPrice
-	found := false
-	for _, row := range rows {
-		if row.EffectiveAt.After(now) {
-			continue
-		}
-		if !found || row.EffectiveAt.After(best.EffectiveAt) {
-			best = row
-			found = true
-		}
-	}
-	return best, found
 }
 
 // ListProviderModelCurrentPrices 返回 ids 中每个模型在 now 时刻生效的价目快照（含费率行；无生效价目的 ID 不在 map 中）。

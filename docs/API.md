@@ -1013,6 +1013,11 @@ Response `200 OK` — the updated model object.
 Deletes an upstream provider model. A model still referenced by any service model target edge is
 rejected: detach those targets first.
 
+Deletion **cascades** the model's price snapshots and their rate rows in the same transaction,
+even when historical `llm_usage_logs.price_id` rows reference those snapshots; the usage rows
+and `ai_model_price_corrections` audit rows are retained. Direct
+`DELETE /admin/model-prices/{id}` keeps its `409` billed-usage guard.
+
 Response `200 OK`:
 
 ```json
@@ -1021,7 +1026,7 @@ Response `200 OK`:
 
 | Status | Condition |
 |--------|-----------|
-| 200 | Deleted (its price snapshots are deleted in the same transaction). |
+| 200 | Deleted; its price snapshots and rate rows are cascaded in the same transaction even with referencing usage (usage and correction audit rows are retained). |
 | 400 | Invalid id. |
 | 404 | Model not found. |
 | 409 | `provider model is referenced by N service model target(s); detach them before deleting`. |
@@ -1181,8 +1186,12 @@ Response `200 OK`:
 
 ##### DELETE /admin/provider-model-groups/{id}
 
-Deletes every variant in the group and all of their price snapshots in one transaction. If any
-variant is referenced by a service-model target, nothing is deleted and the request fails with
+Deletes every variant in the group and all of their price snapshots and rate rows in one
+transaction. Deletion **cascades** even when historical `llm_usage_logs.price_id` rows reference
+those snapshots; the usage rows and `ai_model_price_corrections` audit rows are retained
+(direct `DELETE /admin/provider-model-groups/{id}/prices/{price_id}` and
+`DELETE /admin/model-prices/{id}` keep their `409` billed-usage guard). If any variant is
+referenced by a service-model target, nothing is deleted and the request fails with
 `409 provider model is referenced by N service model target(s); detach them before deleting`.
 
 Response `200 OK`:
@@ -1193,7 +1202,7 @@ Response `200 OK`:
 
 | Status | Condition |
 |--------|-----------|
-| 200 | Deleted. |
+| 200 | Deleted; all variants, price snapshots and rate rows are cascaded (usage and correction audit rows are retained). |
 | 400 | Invalid id. |
 | 401 / 403 | Authentication / authorisation failure. |
 | 404 | Model/group not found. |
@@ -1229,7 +1238,9 @@ Deletes the price snapshots and their rate rows at `price_id`'s `effective_at` f
 variant in the group in one transaction. `price_id` must belong to one of the group's rows;
 otherwise `404 price not found`. If any `llm_usage_logs` row references any snapshot being
 deleted, nothing is deleted and the request returns `409 price snapshot has billed usage;
-correct it instead of deleting`.
+correct it instead of deleting`. Unlike this direct price deletion, deleting the whole upstream
+model or model group cascades price snapshots/rates regardless of referencing usage while
+retaining the usage and correction audit rows.
 
 Response `200 OK`:
 
@@ -2224,7 +2235,7 @@ that references it.
 |-------|---------|
 | `GET /admin/provider-models/{id}/prices` | List price snapshots, newest first: `{"prices": [...]}`. Each snapshot carries `base`, `rates`, and `usage_count`. |
 | `POST /admin/provider-models/{id}/prices` | **Append** a snapshot (price adjustment; never rewrites history); `201` with the price row. `effective_at` (RFC 3339) is required; `currency` defaults to the model's. A duplicate `effective_at` for the same model returns `409`. |
-| `DELETE /admin/model-prices/{id}` | Delete a price row by **price** id: `{"ok": true}`. If any `llm_usage_logs.price_id = id` row references it, returns `409` (`price snapshot has billed usage; correct it instead of deleting`); unreferenced snapshots remain deletable and existing correction audit rows are never deleted. |
+| `DELETE /admin/model-prices/{id}` | Delete a price row by **price** id: `{"ok": true}`. If any `llm_usage_logs.price_id = id` row references it, returns `409` (`price snapshot has billed usage; correct it instead of deleting`); unreferenced snapshots remain deletable and existing correction audit rows are never deleted. Deleting the upstream model or model group instead cascades all of its snapshots/rates even with referencing usage, retaining usage and audit rows. |
 | `POST /admin/model-prices/{id}/correct` | **Correct** an existing snapshot and recompute the historical computed usage that references it; the request must explicitly provide `peak_hours`, `base`, and `rates` (see below), responds `200` with `{"price", "affected_usage_count", "skipped_upstream_count", "resynced_usage_count"}`; unknown price returns `404`. |
 | `POST /admin/provider-model-groups/{id}/prices` | Append the same `base + rates` snapshot to every variant in the group; responds `201` with `{"models": [...]}`. Duplicate `effective_at` on any variant returns `409`. |
 | `DELETE /admin/provider-model-groups/{id}/prices/{price_id}` | Delete the group snapshots and their rate rows at that `effective_at`; `409` when any referencing usage exists. |

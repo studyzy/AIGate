@@ -74,7 +74,10 @@ export interface ProviderModelGroupUpdate {
   model_type?: string;
   billing_mode?: string;
   custom_http_headers?: Record<string, string>;
+  compat_options?: Record<string, unknown>;
   quota_day?: number;
+  rpm_limit?: number;
+  tpm_limit?: number;
   currency?: string;
   enable_peak_pricing?: boolean;
   use_upstream_cost?: boolean;
