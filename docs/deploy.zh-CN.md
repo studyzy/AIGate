@@ -147,9 +147,11 @@ schema 变更需在 GORM 模型与 `sql/init.sql` 两处同步（`init.sql` 是�
 `GET /v1/models` **不接入**限流。
 
 **窗口与桶。** 每个桶都是固定 **60 秒**窗口，由 TTL 驱动；走 Redis 时桶 key 以
-`aigate:rl:` 为前缀，窗口时间取 Redis `TIME`，避免多实例时钟漂移。固定窗口允许边界处的瞬时
-突发（相邻两个窗口合计最多约为上限的两倍），这是固定窗口的固有行为，属预期。三组桶互不混用、
-各自独立检查：
+`aigate:rl:` 为前缀。窗口起点是该桶在本窗口的**首次写入**：首次 `INCRBY` 时用 `PEXPIRE`
+设置 60 秒 TTL，`PTTL` 给出剩余窗口（用于 `Retry-After`），key 过期即开启下一个窗口。
+Lua 脚本刻意**不调用** Redis `TIME`，因此不存在多实例时钟漂移，也便于用 miniredis
+`FastForward` 推进 TTL 驱动窗口。固定窗口允许边界处的瞬时突发（相邻两个窗口合计最多约为
+上限的两倍），这是固定窗口的固有行为，属预期。三组桶互不混用、各自独立检查：
 
 1. 密钥整体 —— `api_keys.rpm_limit` / `tpm_limit`。
 2. 密钥 × 下游服务模型 —— `api_key_model_rate_limits`，管理面密钥接口以 `model_rpm_limit` /

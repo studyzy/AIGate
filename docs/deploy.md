@@ -169,10 +169,14 @@ internal routing decision calls, the MCP plane and `GET /v1/models` are **not** 
 limited.
 
 **Window and buckets.** Every bucket is a fixed **60-second** window driven by its TTL;
-with Redis, bucket keys are prefixed `aigate:rl:` and the window is derived from Redis
-`TIME` so replicas agree on it. A fixed window permits a short burst across a window
-boundary (up to twice a limit in two adjacent windows) — this is inherent to fixed
-windows and is expected. Three independent bucket groups are checked with no mixing:
+with Redis, bucket keys are prefixed `aigate:rl:`. The window starts at the bucket's first
+write: `PEXPIRE` sets the 60 s TTL on that first `INCRBY`, `PTTL` reports the remaining
+window (used for `Retry-After`), and the key expiring starts the next window. The Lua script
+deliberately does **not** call Redis `TIME`, so there is no replica clock drift and the
+TTL-driven window can be advanced with miniredis `FastForward` in tests. A fixed window
+permits a short burst across a window boundary (up to twice a limit in two adjacent
+windows) — this is inherent to fixed windows and is expected. Three independent bucket
+groups are checked with no mixing:
 
 1. Key overall — `api_keys.rpm_limit` / `tpm_limit`.
 2. Key × downstream service model — `api_key_model_rate_limits`, exposed on the admin
