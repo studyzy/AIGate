@@ -36,15 +36,24 @@ func TestToTokens_FourComponentsWithClamps(t *testing.T) {
 }
 
 func TestResolveRate_Precedence(t *testing.T) {
-	base := billing.BasePrice{Input: 1}
+	base := billing.BasePrice{Input: 1, Output: 7}
 	rates := []billing.Rate{
 		{Component: "input", Period: "", ContextMinTokens: 128000, AmountNanos: 20},
 		{Component: "input", Period: "peak", ContextMinTokens: 0, AmountNanos: 10},
 		{Component: "input", Period: "peak", ContextMinTokens: 128000, AmountNanos: 30},
 		{Component: "output", Period: "peak", ContextMinTokens: 256000, AmountNanos: 99},
 	}
+	// 同档位精确 period 优先于空串通配：peak 128k=30 压过 wildcard 128k=20。
 	if got := billing.ResolveRate(base, rates, "input", "peak", 200000); got != 30 {
-		t.Fatalf("tier-first exact same tier = %d, want 30", got)
+		t.Fatalf("same-tier exact beats wildcard = %d, want 30", got)
+	}
+	// 高上下文无关 period 的档位优先于低上下文精确 period：128k 通配 20 压过 peak 0 档 10。
+	tierBeatsPeriod := []billing.Rate{
+		{Component: "input", Period: "", ContextMinTokens: 128000, AmountNanos: 20},
+		{Component: "input", Period: "peak", ContextMinTokens: 0, AmountNanos: 10},
+	}
+	if got := billing.ResolveRate(base, tierBeatsPeriod, "input", "peak", 200000); got != 20 {
+		t.Fatalf("tier beats period = %d, want 20", got)
 	}
 	if got := billing.ResolveRate(base, rates, "input", "peak", 100000); got != 10 {
 		t.Fatalf("peak tier 0 at prompt 100k = %d, want 10", got)
@@ -55,8 +64,8 @@ func TestResolveRate_Precedence(t *testing.T) {
 	if got := billing.ResolveRate(base, rates, "input", "", 200000); got != 20 {
 		t.Fatalf("disabled period matches only wildcard = %d, want 20", got)
 	}
-	if got := billing.ResolveRate(base, rates, "output", "peak", 200000); got != base.Output {
-		t.Fatalf("no eligible tier falls back to base = %d", got)
+	if got := billing.ResolveRate(base, rates, "output", "peak", 200000); got != 7 {
+		t.Fatalf("no eligible tier falls back to base = %d, want 7", got)
 	}
 }
 
@@ -78,6 +87,20 @@ func TestCostNanos_PrecisionAndSaturation(t *testing.T) {
 	big := billing.BasePrice{Output: math.MaxInt64}
 	if got := billing.CostNanos(billing.Tokens{Output: math.MaxInt64}, big, nil, ""); got != math.MaxInt64 {
 		t.Fatalf("overflow = %d, want MaxInt64", got)
+	}
+	// 恰好落在溢出边界：1_000_000 × MaxInt64 / 1e6 = MaxInt64，不 panic。
+	if got := billing.CostNanos(billing.Tokens{Output: 1_000_000}, big, nil, ""); got != math.MaxInt64 {
+		t.Fatalf("exact boundary = %d, want MaxInt64", got)
+	}
+	// 乘积 1e9 × 1e12 = 1e21 超过 64 位，但商 1e21 / 1e6 = 1e15 仍可表示。
+	wideRates := []billing.Rate{{Component: "output", ContextMinTokens: 0, AmountNanos: 1_000_000_000_000}}
+	if got := billing.CostNanos(billing.Tokens{Output: 1_000_000_000}, base, wideRates, ""); got != 1_000_000_000_000_000 {
+		t.Fatalf("product >64bit but quotient representable = %d, want 1000000000000000", got)
+	}
+	// 两项乘积各为 2×2^62 = 2^63，低位相加进位到高位：总和 2^64，商 2^64 / 1e6 = 18446744073709。
+	carryBase := billing.BasePrice{Input: 1 << 62, Output: 1 << 62}
+	if got := billing.CostNanos(billing.Tokens{Input: 2, Output: 2}, carryBase, nil, ""); got != 18_446_744_073_709 {
+		t.Fatalf("multi-term carry across 64-bit halves = %d, want 18446744073709", got)
 	}
 }
 
@@ -110,5 +133,8 @@ func TestFromReportedCost_NanosAndGuards(t *testing.T) {
 	}
 	if got := billing.FromReportedCost(-1); got != 0 {
 		t.Fatalf("negative = %d, want 0", got)
+	}
+	if got := billing.FromReportedCost(math.MaxFloat64); got != math.MaxInt64 {
+		t.Fatalf("MaxFloat64 = %d, want MaxInt64", got)
 	}
 }

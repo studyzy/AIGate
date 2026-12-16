@@ -34,7 +34,7 @@ type DatedRate struct {
 	RateMicros  int64
 }
 
-// SelectRate 返回 at 时刻生效的最新汇率（微元）。入参可无序；
+// SelectRate 返回 at 时刻生效的最新汇率（微元比率）。入参可无序；
 // 无汇率或全部汇率晚于 at 时返回 false，调用方据此记 warn。
 func SelectRate(rates []DatedRate, at time.Time) (int64, bool) {
 	if len(rates) == 0 {

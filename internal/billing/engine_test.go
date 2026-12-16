@@ -51,7 +51,7 @@ func ptr(f float64) *float64 { return &f }
 // 用例一律使用固定时刻，不依赖 time.Now()，避免随执行时刻变档导致偶发失败。
 var offpeakAt = time.Date(2026, 11, 21, 3, 0, 0, 0, time.UTC)
 
-func TestEngine_OffpeakScheduleSelectsOffpeakColumns(t *testing.T) {
+func TestEngine_PeakScheduleSelectsPeakColumns(t *testing.T) {
 	loc, _ := time.LoadLocation("Asia/Shanghai")
 	at := time.Date(2026, 11, 23, 10, 0, 0, 0, loc) // 周一 10:00 → 高峰
 	sched, _ := ParsePeakSchedule(`{"timezone":"Asia/Shanghai","windows":[{"days":[1,2,3,4,5],"start":"09:00","end":"12:00"}]}`)
@@ -214,7 +214,7 @@ func TestEngine_CrossCurrencyUsesRate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 8 USD = 8_000_000 纳元 → ×7.1 = 56_800_000 纳元 CNY
+	// 8_000_000 纳元（0.008 USD）→ ×7.1 = 56_800_000 纳元 CNY
 	if r.VendorNanos != 8_000_000 || r.PlatformNanos != 56_800_000 || r.PlatformCurrency != "CNY" {
 		t.Fatalf("result = %+v", r)
 	}
