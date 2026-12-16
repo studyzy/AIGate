@@ -356,7 +356,7 @@ func TestCountCredentialRefs(t *testing.T) {
 	if n, err := store.CountCredentialRefs(ctx, cred.ID); err != nil || n != 0 {
 		t.Fatalf("CountCredentialRefs(no refs) = (%d, %v)", n, err)
 	}
-	_, m := mustModelWithCredential(t, store, "ref-1", cred.ID)
+	m := mustModelWithCredential(t, store, "ref-1", cred.ID)
 	srv := newMCPServer("github")
 	srv.AuthMode = "credential"
 	srv.CredentialID = cred.ID

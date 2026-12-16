@@ -30,9 +30,10 @@ func TestProviderModelTableName(t *testing.T) {
 
 // TestProviderModelHasNoSecretColumns 断言上游模型实体不再携带密钥类字段。
 //
-// provider_models.api_key 与 user_key_required 在双通道删除后已无读写者：上游密钥只经
+// 模型自带的 api_key 与「按上游自备密钥」开关在双通道删除后已无读写者：上游密钥只经
 // credential_id 实时解析。两个字段与 sql/init.sql 的同名列必须一起消失，否则会留下列级
-// 技术债并让「模型行不保存密钥」这一不变量在 schema 上不成立。
+// 技术债并让「模型行不保存密钥」这一不变量在 schema 上不成立（列名见
+// schema_parity_internal_test.go 的 TestInitSQLRenameIsComplete）。
 func TestProviderModelHasNoSecretColumns(t *testing.T) {
 	typ := reflect.TypeOf(model.ProviderModel{})
 	for _, gone := range []string{"APIKey", "UserKeyRequired"} {
@@ -42,11 +43,21 @@ func TestProviderModelHasNoSecretColumns(t *testing.T) {
 	}
 }
 
-// TestAPIKeyModelHasNoSecretColumn 断言旧绑定表实体不再携带绑定级密钥字段
-// （api_key_models.api_key 已随 BYOK 一起废弃；表本身由 Task 12 删除）。
-func TestAPIKeyModelHasNoSecretColumn(t *testing.T) {
-	if _, ok := reflect.TypeOf(model.APIKeyModel{}).FieldByName("APIKey"); ok {
-		t.Error("APIKeyModel still declares the removed field APIKey")
+// TestSchemaHasNoLegacyBindingTable 断言旧绑定表实体已不存在：密钥与模型的绑定只剩
+// api_key_service_models（可见性）与 service_model_targets（路由边）。
+func TestSchemaHasNoLegacyBindingTable(t *testing.T) {
+	_, dsn := newTestStoreAt(t)
+	db := openReadDB(t, dsn)
+	for _, gone := range []string{"api_key_" + "models", "model_" + "routers"} {
+		var n int64
+		if err := db.Raw(
+			"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?", gone,
+		).Scan(&n).Error; err != nil {
+			t.Fatalf("read sqlite_master: %v", err)
+		}
+		if n != 0 {
+			t.Errorf("AutoMigrate still creates the removed table %q", gone)
+		}
 	}
 }
 

@@ -55,7 +55,7 @@ func newAuditFixture(t *testing.T, upstream string) *auditFixture {
 		Name: "audit-key", UserID: 7, GroupID: 3,
 		ProxyTokenHash: model.HashToken(toolsTokenA), ProxyTokenPrefix: toolsTokenA[:6], Enabled: true,
 	}
-	if err := store.CreateAPIKey(context.Background(), key, nil); err != nil {
+	if err := store.CreateAPIKeyWithServiceModels(context.Background(), key, nil); err != nil {
 		t.Fatalf("CreateAPIKey: %v", err)
 	}
 	f.keyID = key.ID

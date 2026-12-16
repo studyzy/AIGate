@@ -80,7 +80,7 @@ func internalTestKey(t *testing.T, store *Store, ownerID uint, name string) uint
 		t.Fatalf("generate key token: %v", err)
 	}
 	k := &APIKey{Name: name, UserID: ownerID, ProxyTokenHash: hash, ProxyTokenPrefix: prefix}
-	if err := store.CreateAPIKey(context.Background(), k, nil); err != nil {
+	if err := store.CreateAPIKeyWithServiceModels(context.Background(), k, nil); err != nil {
 		t.Fatalf("create api key %q: %v", name, err)
 	}
 	return k.ID

@@ -285,7 +285,7 @@ func describeCandidate(p pricedCandidate, cheapest, priciest int64) string {
 	return b.String()
 }
 
-// pickCheapest 返回已定价候选中比价标量最小者；无已定价候选时退回第一个（按 sort_order）。
+// pickCheapest 返回已定价候选中比价标量最小者；无已定价候选时退回第一个（按候选集顺序）。
 //
 // 这是短路的落点：本地已判定任务简单，选最便宜的即可，不需要问决策模型。
 func pickCheapest(priced []pricedCandidate) model.Candidate {

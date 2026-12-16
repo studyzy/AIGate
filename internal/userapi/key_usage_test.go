@@ -32,7 +32,7 @@ func mustSeedKey(t *testing.T, store *model.Store, userID uint) uint {
 		t.Fatalf("generate key token: %v", err)
 	}
 	k := &model.APIKey{Name: "usage-key", UserID: userID, ProxyTokenHash: hash, ProxyTokenPrefix: prefix, Enabled: true}
-	if err := store.CreateAPIKey(context.Background(), k, nil); err != nil {
+	if err := store.CreateAPIKeyWithServiceModels(context.Background(), k, nil); err != nil {
 		t.Fatalf("create api key: %v", err)
 	}
 	return k.ID

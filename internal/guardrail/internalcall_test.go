@@ -128,7 +128,7 @@ func TestResolveChatModelRejects(t *testing.T) {
 			t.Fatalf("ResolveChatModel(%d) 失败: %v", id, err)
 		}
 		// 第二步取数必须真的拿到已解析的凭据，而非 GetProviderModel 的落库密文/空 key。
-		if got.AIModelID != id || got.ModelID != "enabled-chat" || got.APIKey != "sk-resolved-by-store" {
+		if got.ProviderModelID != id || got.ModelID != "enabled-chat" || got.APIKey != "sk-resolved-by-store" {
 			t.Fatalf("Resolved = %+v, 期望已解析的模型与明文 key", got)
 		}
 	})

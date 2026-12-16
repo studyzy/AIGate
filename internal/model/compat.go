@@ -56,7 +56,7 @@ const (
 	// FallbackOff 关闭换模型（默认，行为与旧版本逐字一致）。
 	FallbackOff = "off"
 	// FallbackOn 开启换模型：首字节写出之前，上游出现可用性问题（连接失败、429、5xx、529）
-	// 且重试用尽时，按密钥绑定的 sort_order 切到下一个 role=fallback 的模型。
+	// 且重试用尽时，按候选集的 (priority, provider_model_id) 切到下一个上游模型。
 	FallbackOn = "on"
 )
 

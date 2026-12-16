@@ -53,14 +53,14 @@ func TestWriteMutationError(t *testing.T) {
 	if err := store.AutoMigrate(); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	vErr := store.CreateAPIKey(context.Background(),
+	// 重复的 service_model_id 在写库前就被校验拒绝，是 model 层真实的参数校验错误。
+	// 刻意选一个文案不含 HTML 转义字符（如 ">"）的错误：HTTP 层按 JSON 输出会转义它，
+	// 那样这里断言的「400 原文回显」就变成在断 JSON 编码细节。
+	vErr := store.CreateAPIKeyWithServiceModels(context.Background(),
 		&model.APIKey{Name: "k", ProxyTokenHash: "hash-validation", ProxyTokenPrefix: "sk-v"},
-		[]model.APIKeyModel{
-			{AIModelID: 1, Role: model.ModelRolePrimary},
-			{AIModelID: 2, Role: model.ModelRolePrimary},
-		})
+		[]uint{1, 1})
 	if !model.IsValidationError(vErr) {
-		t.Fatalf("expected a validation error from CreateAPIKey, got %v", vErr)
+		t.Fatalf("expected a validation error from CreateAPIKeyWithServiceModels, got %v", vErr)
 	}
 	rec := httptest.NewRecorder()
 	writeMutationError(rec, vErr)

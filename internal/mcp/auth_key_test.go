@@ -63,7 +63,7 @@ func mustCreateAuthKey(t *testing.T, store *model.Store, name, token string, exp
 		ProxyTokenHash: model.HashToken(token), ProxyTokenPrefix: token[:min(6, len(token))],
 		Enabled: true, ExpiresAt: expiresAt,
 	}
-	if err := store.CreateAPIKey(context.Background(), key, nil); err != nil {
+	if err := store.CreateAPIKeyWithServiceModels(context.Background(), key, nil); err != nil {
 		t.Fatalf("CreateAPIKey(%q): %v", name, err)
 	}
 	return key

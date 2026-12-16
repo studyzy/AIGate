@@ -232,7 +232,7 @@ func (h *Handler) forwardChatWithFallback(
 	start time.Time,
 ) {
 	ctx := r.Context()
-	chain := h.fallbackChainFor(ctx, key, primary, reqBody)
+	chain := h.fallbackChainFor(ctx, primary, reqBody)
 	tried := map[uint]bool{}
 
 	for attempt := 0; ; attempt++ {
@@ -409,7 +409,6 @@ func (h *Handler) chatAttempt(
 // fallbackChainFor 组装本次请求的 fallback 候选链；未开启 fallback 时只含 primary。
 func (h *Handler) fallbackChainFor(
 	ctx context.Context,
-	key *model.APIKey,
 	primary *model.Resolved,
 	reqBody map[string]any,
 ) fallbackChain {
@@ -581,7 +580,7 @@ func (h *Handler) resolveAndCheckQuota(
 	slog.Debug("service model routing decision",
 		"key_id", key.ID, "service_model_id", svc.ID, "provider_model_id", res.ProviderModelID,
 		"cause", result.Cause, "model", res.ModelID)
-	// 响应头只回告实际选中的上游 model_id；X-AIGate-Router-Id 已随 model_routers 退役。
+	// 响应头只回告实际选中的上游 model_id（下游名由响应体的 model 字段回显）。
 	w.Header().Set(autoRoutedHeader, res.ModelID)
 
 	return res, h.checkQuota(w, r, key, res)

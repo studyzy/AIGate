@@ -166,11 +166,11 @@ func defaultConfig(t *testing.T) string {
 // defaultResolved 是 fake 决策模型：类型为 OpenAI Decisions 协议。
 func defaultResolved() *model.Resolved {
 	return &model.Resolved{
-		AIModelID: 21,
-		ModelID:   "decider-1",
-		ModelType: protocol.TypeOpenAIDecisions,
-		URL:       "http://127.0.0.1:1/v1",
-		APIKey:    "decider-secret",
+		ProviderModelID: 21,
+		ModelID:         "decider-1",
+		ModelType:       protocol.TypeOpenAIDecisions,
+		URL:             "http://127.0.0.1:1/v1",
+		APIKey:          "decider-secret",
 	}
 }
 

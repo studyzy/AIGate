@@ -129,7 +129,7 @@ func TestCreateModel_AliasTypeRejected(t *testing.T) {
 // 上游模型被下游名关联时禁止跨族改 model_type；解除关联后放行。
 //
 // 夹具刻意全部走**生产写路径**（管理面建上游 → 建下游名 → 建关联边）：
-// 早前用它手写 `api_key_models` 旧绑定行，恰好让「按密钥绑定数判断」的错误判据通过，
+// 早前用它手写旧绑定表的绑定行，恰好让「按密钥绑定数判断」的错误判据通过，
 // 掩盖了该守卫在生产上恒为 0 的事实。
 func TestUpdateModel_CrossFamilyRejectedWhenReferenced(t *testing.T) {
 	withStrategies(t)
@@ -173,20 +173,6 @@ func TestUpdateModel_CrossFamilyRejectedWhenReferenced(t *testing.T) {
 	if got := mustDecode[modelResp](t, body); got.ModelType != model.ModelTypeOpenAI {
 		t.Fatalf("model_type after detach = %q, want openai-completions", got.ModelType)
 	}
-}
-
-// seedKeyFor 构造一把最小可用密钥（哈希与显示前缀已生成）。
-func seedKeyFor(t *testing.T, _ *model.Store, ownerID uint) *model.APIKey {
-	t.Helper()
-	_, hash, prefix, err := model.GenerateToken(model.TokenPrefixKey)
-	if err != nil {
-		t.Fatalf("generate key token: %v", err)
-	}
-	return &model.APIKey{Name: "binding-key", UserID: ownerID, ProxyTokenHash: hash, ProxyTokenPrefix: prefix}
-}
-
-func primaryBinding(id uint) model.APIKeyModel {
-	return model.APIKeyModel{AIModelID: id, Role: model.ModelRolePrimary}
 }
 
 // 决策模型的探测发一道 noul 问句，回执是形式如 yes=0.97 的概率。

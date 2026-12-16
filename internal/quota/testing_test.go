@@ -194,8 +194,8 @@ func mustCreateGroupWithGlobal(t *testing.T, store *model.Store, name, userRules
 	return g
 }
 
-// mustCreateKey 入库一个数据面密钥；aiModelID>0 时绑定为 primary。
-func mustCreateKey(t *testing.T, store *model.Store, ownerID, groupID, aiModelID uint) *model.APIKey {
+// mustCreateKey 入库一个数据面密钥（不绑定下游模型：配额判定只读传入的 resolved）。
+func mustCreateKey(t *testing.T, store *model.Store, ownerID, groupID uint) *model.APIKey {
 	t.Helper()
 	_, hash, prefix, err := model.GenerateToken(model.TokenPrefixKey)
 	if err != nil {
@@ -209,11 +209,7 @@ func mustCreateKey(t *testing.T, store *model.Store, ownerID, groupID, aiModelID
 		ProxyTokenPrefix: prefix,
 		Enabled:          true,
 	}
-	var bindings []model.APIKeyModel
-	if aiModelID > 0 {
-		bindings = append(bindings, model.APIKeyModel{AIModelID: aiModelID, Role: model.ModelRolePrimary})
-	}
-	if err := store.CreateAPIKey(testCtx(), key, bindings); err != nil {
+	if err := store.CreateAPIKeyWithServiceModels(testCtx(), key, nil); err != nil {
 		t.Fatalf("create api key: %v", err)
 	}
 	return key

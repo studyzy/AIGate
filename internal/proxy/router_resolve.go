@@ -41,28 +41,15 @@ const (
 	causeSingleCandidate autoCause = "single_candidate"
 	causeShortCircuit    autoCause = "short_circuit"
 	causeLLMClassifier   autoCause = "llm_classifier"
-	causeFallbackPrimary autoCause = "fallback_primary"
+	// causeFirstCandidate 是「策略未给出可用结论，按不变量取候选集首个」的判定原因。
+	// 旧值 fallback_primary 是 primary/fallback 时代的对外契约值：那个语义（回退到 primary）
+	// 已随旧结构删除，继续沿用它会让预览与日志指向一个不存在的概念。
+	causeFirstCandidate autoCause = "first_candidate"
 )
 
 // SetAutoPriceSource 装配路由取价来源（与记账共用同一个 billing.StoreSource）。
 func (h *Handler) SetAutoPriceSource(src PriceSource) {
 	h.autoPrices = src
-}
-
-// autoRoutedModelID 返回本次请求由路由选定的模型 ID（0 表示未发生路由）。
-type autoRoutedKey struct{}
-
-// withAutoRouted 把路由结果写进请求上下文，供响应头使用。
-func withAutoRouted(ctx context.Context, modelID uint) context.Context {
-	return context.WithValue(ctx, autoRoutedKey{}, modelID)
-}
-
-// autoRoutedFrom 读取上下文里的路由结果（0 表示未发生）。
-func autoRoutedFrom(ctx context.Context) uint {
-	if v, ok := ctx.Value(autoRoutedKey{}).(uint); ok {
-		return v
-	}
-	return 0
 }
 
 // strategyDeps 组装策略可用的外部能力。

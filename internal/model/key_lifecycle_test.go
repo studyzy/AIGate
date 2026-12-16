@@ -72,75 +72,42 @@ func TestAPIKey_ExpiryFieldsAndMarkIfFirst(t *testing.T) {
 	}
 }
 
-// TestDeleteProviderModel_PromotesFallback 覆盖删除模型时：
-//   - primary 被删且仍有其他绑定 → sort_order 最小者提升为 primary；
-//   - primary 被删且无剩余绑定 → 保持无绑定（不制造残留 primary）；
-//   - 删除非 primary（fallback）→ 其余角色不变。
-func TestDeleteProviderModel_PromotesFallback(t *testing.T) {
+// TestDeleteProviderModel_RemovesPriceSnapshots 覆盖删除上游模型的剩余语义：
+// 价目快照随模型在同一事务内删除，密钥的下游模型绑定与关联边都不受影响
+// （旧绑定池与 primary 提升已随 Task 12 删除；引用保护由 CountProviderModelTargets 承担）。
+func TestDeleteProviderModel_RemovesPriceSnapshots(t *testing.T) {
 	store := newTestStore(t)
 	ctx := testCtx()
-	owner := mustCreateUser(t, store, "owner")
-	a := mustCreateProviderModel(t, store, "model-a")
-	b := mustCreateProviderModel(t, store, "model-b")
-	c := mustCreateProviderModel(t, store, "model-c")
+	m := mustCreateProviderModel(t, store, "model-with-price")
+	other := mustCreateProviderModel(t, store, "model-kept")
+	svc := mustCreateServiceModel(t, store, "Price-Downstream")
 
-	k1, _ := mustCreateAPIKey(t, store, owner.ID,
-		binding(a.ID, model.ModelRolePrimary, 0),
-		binding(c.ID, model.ModelRoleFallback, 20),
-		binding(b.ID, model.ModelRoleFallback, 5),
-	)
-	k2, _ := mustCreateAPIKey(t, store, owner.ID, binding(a.ID, model.ModelRolePrimary, 0))
-	k3, _ := mustCreateAPIKey(t, store, owner.ID,
-		binding(c.ID, model.ModelRolePrimary, 0),
-		binding(b.ID, model.ModelRoleFallback, 3),
-	)
-
-	if err := store.DeleteProviderModel(ctx, a.ID); err != nil {
-		t.Fatalf("DeleteProviderModel(a): %v", err)
+	if err := store.CreateServiceModelTarget(ctx, &model.ServiceModelTarget{
+		ServiceModelID: svc.ID, ProviderModelID: m.ID, Enabled: true,
+	}); err != nil {
+		t.Fatalf("create target: %v", err)
 	}
 
-	// k1：sort_order 最小的 fallback（b，5）提升为 primary，c 保持 fallback。
-	infos, err := store.ListKeyModels(ctx, k1.ID, false)
-	if err != nil {
-		t.Fatalf("ListKeyModels(k1): %v", err)
-	}
-	if len(infos) != 2 {
-		t.Fatalf("k1 bindings = %+v, want 2", infos)
-	}
-	roles := map[uint]string{}
-	for _, in := range infos {
-		roles[in.AIModelID] = in.Role
-	}
-	if roles[b.ID] != model.ModelRolePrimary || roles[c.ID] != model.ModelRoleFallback {
-		t.Fatalf("k1 roles after delete = %+v, want b=primary c=fallback", roles)
+	at := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	for _, id := range []uint{m.ID, other.ID} {
+		if err := store.CreateProviderModelPrice(ctx, &model.AIModelPrice{
+			ProviderModelID: id, Currency: "CNY", EffectiveAt: at,
+		}); err != nil {
+			t.Fatalf("create price for %d: %v", id, err)
+		}
 	}
 
-	// k2：无剩余绑定。
-	if infos2, err := store.ListKeyModels(ctx, k2.ID, false); err != nil || len(infos2) != 0 {
-		t.Fatalf("k2 bindings = %+v err=%v, want empty", infos2, err)
+	if err := store.DeleteProviderModel(ctx, m.ID); err != nil {
+		t.Fatalf("DeleteProviderModel: %v", err)
 	}
 
-	// k3：与 a 无关，角色不变；随后删除其 fallback b（非 primary）也不影响 c 的 primary。
-	infos3, err := store.ListKeyModels(ctx, k3.ID, false)
-	if err != nil {
-		t.Fatalf("ListKeyModels(k3): %v", err)
+	if prices, err := store.ListProviderModelPrices(ctx, m.ID); err != nil || len(prices) != 0 {
+		t.Errorf("prices of the deleted model = %+v err=%v, want none", prices, err)
 	}
-	roles3 := map[uint]string{}
-	for _, in := range infos3 {
-		roles3[in.AIModelID] = in.Role
+	if prices, err := store.ListProviderModelPrices(ctx, other.ID); err != nil || len(prices) != 1 {
+		t.Errorf("prices of the kept model = %+v err=%v, want 1", prices, err)
 	}
-	if roles3[c.ID] != model.ModelRolePrimary || roles3[b.ID] != model.ModelRoleFallback {
-		t.Fatalf("k3 roles after deleting a = %+v, want c=primary b=fallback", roles3)
-	}
-
-	if err := store.DeleteProviderModel(ctx, b.ID); err != nil {
-		t.Fatalf("DeleteProviderModel(b): %v", err)
-	}
-	infos3b, err := store.ListKeyModels(ctx, k3.ID, false)
-	if err != nil {
-		t.Fatalf("ListKeyModels(k3 after b): %v", err)
-	}
-	if len(infos3b) != 1 || infos3b[0].AIModelID != c.ID || infos3b[0].Role != model.ModelRolePrimary {
-		t.Fatalf("k3 after deleting fallback b = %+v, want only c(primary)", infos3b)
+	if _, err := store.GetProviderModel(ctx, m.ID); !model.IsNotFound(err) {
+		t.Errorf("deleted model still readable: %v", err)
 	}
 }

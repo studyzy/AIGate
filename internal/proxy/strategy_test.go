@@ -75,6 +75,15 @@ func TestStrategyInvariantFallsBackToFirstCandidate(t *testing.T) {
 			if chosen.ProviderModelID != tc.want || result.ProviderModelID != tc.want {
 				t.Fatalf("chosen = %+v result = %+v, want provider_model_id=%d", chosen, result, tc.want)
 			}
+			// 兜底原因的对外契约值：primary/fallback 语义已删除，取值随之改为 first_candidate
+			// （预览与日志都读它，改口径必须在这里钉住，否则会悄悄换掉对外字符串）。
+			wantCause := "first_candidate"
+			if tc.name == "strategy returns a valid candidate" {
+				wantCause = "ok"
+			}
+			if result.Cause != wantCause {
+				t.Fatalf("cause = %q, want %q", result.Cause, wantCause)
+			}
 		})
 	}
 }

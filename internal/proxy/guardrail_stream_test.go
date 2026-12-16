@@ -494,7 +494,7 @@ func TestRunChatPreCallWritesOutcomeOnlyForBuffer(t *testing.T) {
 		r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 		body := map[string]any{"stream": true, "messages": []any{}}
 		res, ok := h.runChatPreCall(w, r, &model.APIKey{ID: 1},
-			&model.Resolved{ModelID: "mock-a", AIModelID: 1}, body, []byte(`{}`), true)
+			&model.Resolved{ModelID: "mock-a", ProviderModelID: 1}, body, []byte(`{}`), true)
 		if !ok || res.meta.RequestID == "" {
 			t.Fatalf("runChatPreCall 应继续转发, ok=%v meta=%+v", ok, res.meta)
 		}

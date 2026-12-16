@@ -470,7 +470,7 @@ func TestCheckRequest_Priority(t *testing.T) {
 	now := localTime(t, "2026-04-03 14:00:00")
 	u := mustCreateUser(t, store, "u-priority")
 	m := mustCreateModel(t, store, "m-priority", 500000)
-	key := mustCreateKey(t, store, u.ID, 0, m.ID)
+	key := mustCreateKey(t, store, u.ID, 0)
 
 	mustLogUsage(t, store, u.ID, 0, m.ID, 150000, now)
 	mustSumDailyUsage(t, store, u.ID, m.ID, 500000)
@@ -511,11 +511,11 @@ func TestCheckRequest_SkipsModelCheck(t *testing.T) {
 	mustSetSettings(t, store, "[]", "[]", "site")
 
 	// 无解析结果（resolved=nil）→ 跳过模型检查。
-	unbound := mustCreateKey(t, store, u.ID, 0, 0)
+	unbound := mustCreateKey(t, store, u.ID, 0)
 	assertStatus(t, quota.CheckRequest(testCtx(), store, unbound, nil, now), quota.Status{})
 
 	// quotaDay<0 → 跳过模型检查（即使模型已超额）。
-	bound := mustCreateKey(t, store, u.ID, 0, m.ID)
+	bound := mustCreateKey(t, store, u.ID, 0)
 	assertStatus(t, quota.CheckRequest(testCtx(), store, bound, ref(m, -1), now), quota.Status{})
 }
 
@@ -527,8 +527,8 @@ func TestCheckRequest_GroupScopedGlobal(t *testing.T) {
 	gB := mustCreateGroup(t, store, "B", "")
 	uA := mustCreateUser(t, store, "u-a")
 	uB := mustCreateUser(t, store, "u-b")
-	keyA := mustCreateKey(t, store, uA.ID, gA.ID, 0)
-	keyB := mustCreateKey(t, store, uB.ID, gB.ID, 0)
+	keyA := mustCreateKey(t, store, uA.ID, gA.ID)
+	keyB := mustCreateKey(t, store, uB.ID, gB.ID)
 
 	mustSetSettings(t, store, "[]", `[{"mode":"day","limit":100}]`, "group")
 	mustLogUsage(t, store, uA.ID, gA.ID, 0, 200, now)
@@ -569,7 +569,7 @@ func TestCheckRequest_UsesResolvedModel(t *testing.T) {
 	u := mustCreateUser(t, store, "u-resolved")
 	primary := mustCreateModel(t, store, "m-primary", -1)
 	alt := mustCreateModel(t, store, "m-alt", 100)
-	key := mustCreateKey(t, store, u.ID, 0, primary.ID)
+	key := mustCreateKey(t, store, u.ID, 0)
 	mustSumDailyUsage(t, store, u.ID, alt.ID, 150)
 	mustSetSettings(t, store, "[]", "[]", "site")
 
@@ -588,8 +588,8 @@ func TestCheckKey(t *testing.T) {
 	store := newTestStore(t)
 	now := localTime(t, "2026-04-03 14:00:00")
 	u := mustCreateUser(t, store, "u-key")
-	kA := mustCreateKey(t, store, u.ID, 0, 0)
-	kB := mustCreateKey(t, store, u.ID, 0, 0)
+	kA := mustCreateKey(t, store, u.ID, 0)
+	kB := mustCreateKey(t, store, u.ID, 0)
 	rules := mustParseRules(t, `[{"mode":"day","limit":100}]`)
 
 	mustLogKeyUsage(t, store, kA.ID, u.ID, 0, 60, now)
@@ -637,7 +637,7 @@ func TestCheckRequest_KeyLevel(t *testing.T) {
 	now := localTime(t, "2026-04-03 14:00:00")
 	u := mustCreateUser(t, store, "u-four")
 	m := mustCreateModel(t, store, "m-four", -1)
-	key := mustCreateKey(t, store, u.ID, 0, m.ID)
+	key := mustCreateKey(t, store, u.ID, 0)
 
 	// 配置密钥级 day=50；写入 50 tokens → 命中第四级。
 	if _, err := store.UpdateAPIKey(testCtx(), key.ID, map[string]any{
@@ -685,8 +685,8 @@ func TestCheckRequest_GroupGlobalOverride(t *testing.T) {
 	gB := mustCreateGroup(t, store, "B", "")
 	mustSetSettings(t, store, "[]", `[{"mode":"day","limit":1000000}]`, "site")
 
-	keyA := mustCreateKey(t, store, u.ID, gA.ID, m.ID)
-	keyB := mustCreateKey(t, store, u.ID, gB.ID, m.ID)
+	keyA := mustCreateKey(t, store, u.ID, gA.ID)
+	keyB := mustCreateKey(t, store, u.ID, gB.ID)
 	resolved := &model.Resolved{ProviderModelID: m.ID, QuotaDay: -1}
 
 	// 组 A 用量 50 → 命中组级规则被拒；组 B 无用量 → 放行。

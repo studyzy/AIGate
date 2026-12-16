@@ -186,7 +186,7 @@ func TestRequestLogs_FilterMapping(t *testing.T) {
 	srv, store, token, fake := newRequestLogServer(t)
 	const keyHash = "deadbeef"
 	key := &model.APIKey{Name: "mapping", ProxyTokenHash: keyHash}
-	if err := store.CreateAPIKey(context.Background(), key, nil); err != nil {
+	if err := store.CreateAPIKeyWithServiceModels(context.Background(), key, nil); err != nil {
 		t.Fatalf("create api key: %v", err)
 	}
 
@@ -240,7 +240,7 @@ func TestRequestLogs_FilterMapping(t *testing.T) {
 func TestRequestLogs_APIKeyIDTranslation(t *testing.T) {
 	srv, store, token, fake := newRequestLogServer(t)
 	key := &model.APIKey{Name: "translate", ProxyTokenHash: "hash-from-key"}
-	if err := store.CreateAPIKey(context.Background(), key, nil); err != nil {
+	if err := store.CreateAPIKeyWithServiceModels(context.Background(), key, nil); err != nil {
 		t.Fatalf("create api key: %v", err)
 	}
 

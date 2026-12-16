@@ -27,11 +27,11 @@ func TestListAndCountAPIKeysByOwner(t *testing.T) {
 
 	alice := mustCreateUser(t, store, "alice")
 	bob := mustCreateUser(t, store, "bob")
-	m1 := mustCreateProviderModel(t, store, "m1")
+	svc := mustCreateServiceModel(t, store, "Owner-Downstream")
 
-	aliceFirst, _ := mustCreateAPIKey(t, store, alice.ID, binding(m1.ID, model.ModelRolePrimary, 0))
+	aliceFirst, _ := mustCreateAPIKey(t, store, alice.ID, svc.ID)
 	aliceSecond, _ := mustCreateAPIKey(t, store, alice.ID)
-	bobKey, _ := mustCreateAPIKey(t, store, bob.ID, binding(m1.ID, model.ModelRolePrimary, 0))
+	bobKey, _ := mustCreateAPIKey(t, store, bob.ID, svc.ID)
 
 	t.Run("lists filtered by owner, ordered by ID asc", func(t *testing.T) {
 		got, err := store.ListAPIKeysByOwner(ctx, alice.ID)
@@ -102,7 +102,7 @@ func TestResolveAPIKeyForModel_Branches(t *testing.T) {
 		store := newTestStore(t)
 		ctx := testCtx()
 		cred := mustCreateCredential(t, store, "cred", "sk-from-credential")
-		_, m := mustModelWithCredential(t, store, "m-cred", cred.ID)
+		m := mustModelWithCredential(t, store, "m-cred", cred.ID)
 
 		got, err := model.ResolveAPIKeyForModel(ctx, store, m)
 		if err != nil {
@@ -116,7 +116,7 @@ func TestResolveAPIKeyForModel_Branches(t *testing.T) {
 	t.Run("no-credential-reference-returns-empty", func(t *testing.T) {
 		store := newTestStore(t)
 		ctx := testCtx()
-		_, m := mustModelWithCredential(t, store, "m-plain", 0)
+		m := mustModelWithCredential(t, store, "m-plain", 0)
 
 		got, err := model.ResolveAPIKeyForModel(ctx, store, m)
 		if err != nil {
@@ -131,7 +131,7 @@ func TestResolveAPIKeyForModel_Branches(t *testing.T) {
 		store := newTestStore(t)
 		ctx := testCtx()
 		cred := mustCreateCredential(t, store, "cred", "sk-disabled")
-		_, m := mustModelWithCredential(t, store, "m-disabled", cred.ID)
+		m := mustModelWithCredential(t, store, "m-disabled", cred.ID)
 		if _, err := store.UpdateCredential(ctx, cred.ID, map[string]any{"enabled": false}); err != nil {
 			t.Fatalf("disable credential: %v", err)
 		}
@@ -146,8 +146,8 @@ func TestResolveAPIKeyForModel_Branches(t *testing.T) {
 		ctx := testCtx()
 		withMasterKey(t, testMasterKey)
 		cred := mustCreateCredential(t, store, "cred-enc", "sk-encrypted")
-		_, withCred := mustModelWithCredential(t, store, "m-bad-cred", cred.ID)
-		_, plainModel := mustModelWithCredential(t, store, "m-bad-key", 0)
+		withCred := mustModelWithCredential(t, store, "m-bad-cred", cred.ID)
+		plainModel := mustModelWithCredential(t, store, "m-bad-key", 0)
 
 		// 更换主密钥：凭据密文不可解必须显式报错；未引用凭据的模型不再读模型 api_key。
 		if err := crypto.Configure(otherMasterKey); err != nil {
@@ -188,7 +188,7 @@ func TestCreateProviderModelHasNoSecretColumn(t *testing.T) {
 	}
 
 	db := openReadDB(t, dsn)
-	for _, gone := range []string{"api_key", "user_key_required"} {
+	for _, gone := range []string{"api_key", "user_key_required"} { // renamed:asserts-absence
 		var n int
 		if err := db.Raw(
 			"SELECT COUNT(*) FROM pragma_table_info('provider_models') WHERE name = ?", gone,

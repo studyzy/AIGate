@@ -261,7 +261,7 @@ func TestE2E_BillingCostLoop(t *testing.T) {
 
 	t.Run("4. usage summary by model reports the settlement currency and the converted total", func(t *testing.T) {
 		type summaryRow struct {
-			AIModelID          int64  `json:"provider_model_id"`
+			ProviderModelID    int64  `json:"provider_model_id"`
 			Currency           string `json:"currency"`
 			CostVendorMicros   int64  `json:"cost_vendor_micros"`
 			CostPlatformMicros int64  `json:"cost_platform_micros"`
@@ -284,7 +284,7 @@ func TestE2E_BillingCostLoop(t *testing.T) {
 		// 平台的成本列是模型币种金额，跨模型不可相加；合计走结算币种列，必须含这一笔。
 		var found bool
 		for _, r := range summary.Rows {
-			if r.AIModelID != costModelID {
+			if r.ProviderModelID != costModelID {
 				continue
 			}
 			found = true
@@ -305,7 +305,7 @@ func TestE2E_BillingCostLoop(t *testing.T) {
 	t.Run("5. CLI round-trip: prices list --id and rates list", func(t *testing.T) {
 		var prices struct {
 			Prices []struct {
-				AIModelID           int64  `json:"provider_model_id"`
+				ProviderModelID     int64  `json:"provider_model_id"`
 				Currency            string `json:"currency"`
 				PeakHours           string `json:"peak_hours"`
 				OffpeakOutputMicros int64  `json:"offpeak_output_micros"`
@@ -319,7 +319,7 @@ func TestE2E_BillingCostLoop(t *testing.T) {
 		}
 		p := prices.Prices[0]
 		// 币种缺省取模型币种；未给峰谷时段时 peak_hours 回显 "{}"，高峰三列原样为 0。
-		if p.AIModelID != costModelID || p.Currency != "CNY" || p.OffpeakOutputMicros != priceOutputMicrosPerMtok {
+		if p.ProviderModelID != costModelID || p.Currency != "CNY" || p.OffpeakOutputMicros != priceOutputMicrosPerMtok {
 			t.Errorf("prices list returned %+v, want CNY / %d for model %d", p, priceOutputMicrosPerMtok, costModelID)
 		}
 		if p.PeakOutputMicros != 0 {

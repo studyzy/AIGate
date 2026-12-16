@@ -220,7 +220,7 @@ func ensureBindingTargets(t *testing.T, store *model.Store) {
 			ProxyTokenHash: "hash-" + fmt.Sprint(testKeyID), ProxyTokenPrefix: "sk-test",
 			Enabled: true,
 		}
-		if err := store.CreateAPIKey(ctx, k, nil); err != nil {
+		if err := store.CreateAPIKeyWithServiceModels(ctx, k, nil); err != nil {
 			t.Fatalf("create binding target key: %v", err)
 		}
 	}

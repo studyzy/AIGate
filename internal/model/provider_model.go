@@ -193,21 +193,16 @@ func (s *Store) DeleteServiceModel(ctx context.Context, id uint) error {
 	})
 }
 
-// DeleteProviderModel 删除模型并清理其密钥绑定与价目快照（单事务）。
-// 与来源仓库语义一致：若被删模型是某密钥的 primary 且该密钥仍绑定其他模型，
-// 先把剩余绑定中 sort_order 最小（并列取 id 最小）者提升为 primary，再清理绑定。
+// DeleteProviderModel 删除模型并清理其价目快照（单事务）。
+//
+// 被关联边（service_model_targets）引用的上游不允许删除：调用方先用
+// CountProviderModelTargets 拒绝（409），这属于引用保护而不是级联。
 //
 // **不清理 guardrail_bindings**：scope=model 的 target_id 指下游 service_models.id
 // （裁决 37），与上游模型 ID 是两个独立自增空间；按 ID 删除会误删同 ID 的下游绑定。
 // 下游模型删除时的绑定清理属 DeleteServiceModel（Task 8）。
 func (s *Store) DeleteProviderModel(ctx context.Context, id uint) error {
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := promoteFallbackForDeletedModel(tx, id); err != nil {
-			return err
-		}
-		if err := tx.Where("provider_model_id = ?", id).Delete(&APIKeyModel{}).Error; err != nil {
-			return fmt.Errorf("delete model bindings: %w", err)
-		}
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// 价目快照随模型一起删除，避免留下无人引用、也不会再被计价读取的历史行。
 		if err := tx.Where("provider_model_id = ?", id).Delete(&AIModelPrice{}).Error; err != nil {
 			return fmt.Errorf("delete model prices: %w", err)
@@ -217,44 +212,6 @@ func (s *Store) DeleteProviderModel(ctx context.Context, id uint) error {
 		}
 		return nil
 	})
-	return err
-}
-
-// promoteFallbackForDeletedModel 为「primary 正是被删模型」的密钥提升新的 primary。
-// 无剩余绑定时保持无 primary（数据面按「无可解析模型」拒绝，不制造残留绑定）。
-func promoteFallbackForDeletedModel(tx *gorm.DB, providerModelID uint) error {
-	var keyIDs []uint
-	if err := tx.Model(&APIKeyModel{}).
-		Where("provider_model_id = ? AND role = ?", providerModelID, ModelRolePrimary).
-		Pluck("DISTINCT api_key_id", &keyIDs).Error; err != nil {
-		return fmt.Errorf("scan keys with deleted primary: %w", err)
-	}
-	for _, keyID := range keyIDs {
-		var next APIKeyModel
-		err := tx.Where("api_key_id = ? AND provider_model_id != ?", keyID, providerModelID).
-			Order("sort_order ASC, id ASC").First(&next).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			continue
-		}
-		if err != nil {
-			return fmt.Errorf("find promoted binding for key %d: %w", keyID, err)
-		}
-		if err := tx.Model(&APIKeyModel{}).Where("id = ?", next.ID).
-			Update("role", ModelRolePrimary).Error; err != nil {
-			return fmt.Errorf("promote binding for key %d: %w", keyID, err)
-		}
-	}
-	return nil
-}
-
-// CountProviderModelBindings 返回引用该模型的密钥绑定数量。
-// CountProviderModelBindings 返回引用该模型的密钥绑定数量。
-func (s *Store) CountProviderModelBindings(ctx context.Context, id uint) (int64, error) {
-	var n int64
-	if err := s.db.WithContext(ctx).Model(&APIKeyModel{}).Where("provider_model_id = ?", id).Count(&n).Error; err != nil {
-		return 0, fmt.Errorf("count model bindings: %w", err)
-	}
-	return n, nil
 }
 
 // effortLevelLadder 是 reasoning_effort 的合法等级，升序；用于校验与归一化顺序。

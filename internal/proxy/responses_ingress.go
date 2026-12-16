@@ -146,6 +146,13 @@ func (h *Handler) handleResponses(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// 回显口径：响应体、response_states.request_model 与 lifecycle 的 GET 回显一律用下游名
+	// （service_models.name），而不是客户端的原始拼写——归一化后大小写/分隔符可能不同，
+	// 回显它会让「请求什么就回什么」在客户端看来是另一个模型。此处覆盖一次，后续所有
+	// 落库与回显路径（含 background）都取这个值。
+	if resolved.ServiceModelName != "" {
+		requestedModel = resolved.ServiceModelName
+	}
 	// 协议守卫：Responses 入口不接受决策模型（否则会被当成 chat 转换路径发给上游）。
 	if provider.IsDecisionModelType(resolved.ModelType) {
 		h.writeIngressError(w, r, http.StatusBadRequest, fmt.Sprintf(msgDecisionOnChatRoute, resolved.ModelType))
@@ -337,7 +344,7 @@ func (h *Handler) forwardResponsesWithFallback(
 	state *responsesStatefulInput,
 ) {
 	ctx := r.Context()
-	chain := h.fallbackChainFor(ctx, key, primary, reqBody)
+	chain := h.fallbackChainFor(ctx, primary, reqBody)
 	tried := map[uint]bool{}
 
 	for attempt := 0; ; attempt++ {

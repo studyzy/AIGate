@@ -307,36 +307,34 @@ func TestCredential_FirstHeaderSecretValue(t *testing.T) {
 	}
 }
 
-// 构造一个「模型 + 主密钥绑定 + 引用凭据」的解析场景，返回密钥与模型。
+// mustModelWithCredential 入库一个引用凭据的上游模型，返回模型本身。
+// 凭据解析与密钥身份无关（上游密钥只经 credential_id 取首条 header 密钥）。
 func mustModelWithCredential(
 	t *testing.T,
 	store *model.Store,
 	modelID string,
 	credID uint,
-) (*model.APIKey, *model.ProviderModel) {
+) *model.ProviderModel {
 	t.Helper()
-	ctx := testCtx()
-	owner := mustCreateUser(t, store, "owner-"+modelID)
 	m := newTestProviderModel(modelID)
 	m.CredentialID = credID
-	if err := store.CreateProviderModel(ctx, m); err != nil {
+	if err := store.CreateProviderModel(testCtx(), m); err != nil {
 		t.Fatalf("CreateProviderModel: %v", err)
 	}
-	key, _ := mustCreateAPIKey(t, store, owner.ID, binding(m.ID, model.ModelRolePrimary, 0))
-	return key, m
+	return m
 }
 
-// TestResolveModelForKey_CredentialChain 覆盖凭据实时解析、凭据不可用直接报错与无回退。
-func TestResolveModelForKey_CredentialChain(t *testing.T) {
+// TestResolveProviderModelByID_CredentialChain 覆盖凭据实时解析、凭据不可用直接报错与无回退。
+func TestResolveProviderModelByID_CredentialChain(t *testing.T) {
 	t.Run("credential-takes-precedence", func(t *testing.T) {
 		store := newTestStore(t)
 		ctx := testCtx()
 		cred := mustCreateCredential(t, store, "cred", "sk-from-credential")
-		key, _ := mustModelWithCredential(t, store, "m-cred", cred.ID)
+		m := mustModelWithCredential(t, store, "m-cred", cred.ID)
 
-		got, err := store.ResolveModelForKey(ctx, key, "")
+		got, err := store.ResolveProviderModelByID(ctx, m.ID)
 		if err != nil {
-			t.Fatalf("ResolveModelForKey: %v", err)
+			t.Fatalf("ResolveProviderModelByID: %v", err)
 		}
 		if got.APIKey != "sk-from-credential" {
 			t.Fatalf("APIKey = %q, want credential secret", got.APIKey)
@@ -347,7 +345,7 @@ func TestResolveModelForKey_CredentialChain(t *testing.T) {
 		store := newTestStore(t)
 		ctx := testCtx()
 		cred := mustCreateCredential(t, store, "cred", "sk-old")
-		key, _ := mustModelWithCredential(t, store, "m-live", cred.ID)
+		m := mustModelWithCredential(t, store, "m-live", cred.ID)
 
 		sealed, err := model.SealSecrets(
 			[]model.SecretItem{{Key: "Authorization", Value: "sk-new", Location: "header"}},
@@ -358,9 +356,9 @@ func TestResolveModelForKey_CredentialChain(t *testing.T) {
 		if _, err := store.UpdateCredential(ctx, cred.ID, map[string]any{"secrets_json": sealed}); err != nil {
 			t.Fatalf("UpdateCredential: %v", err)
 		}
-		got, err := store.ResolveModelForKey(ctx, key, "")
+		got, err := store.ResolveProviderModelByID(ctx, m.ID)
 		if err != nil {
-			t.Fatalf("ResolveModelForKey: %v", err)
+			t.Fatalf("ResolveProviderModelByID: %v", err)
 		}
 		if got.APIKey != "sk-new" {
 			t.Fatalf("APIKey = %q, want live read of the new secret", got.APIKey)
@@ -370,11 +368,11 @@ func TestResolveModelForKey_CredentialChain(t *testing.T) {
 	t.Run("no-credential-reference-resolves-with-empty-key", func(t *testing.T) {
 		store := newTestStore(t)
 		ctx := testCtx()
-		key, _ := mustModelWithCredential(t, store, "m-plain", 0)
+		m := mustModelWithCredential(t, store, "m-plain", 0)
 
-		got, err := store.ResolveModelForKey(ctx, key, "")
+		got, err := store.ResolveProviderModelByID(ctx, m.ID)
 		if err != nil {
-			t.Fatalf("ResolveModelForKey: %v", err)
+			t.Fatalf("ResolveProviderModelByID: %v", err)
 		}
 		if got.APIKey != "" {
 			t.Fatalf("APIKey = %q, want empty (model api_key must not be read)", got.APIKey)
@@ -385,12 +383,12 @@ func TestResolveModelForKey_CredentialChain(t *testing.T) {
 		store := newTestStore(t)
 		ctx := testCtx()
 		cred := mustCreateCredential(t, store, "cred", "sk-disabled")
-		key, _ := mustModelWithCredential(t, store, "m-disabled", cred.ID)
+		m := mustModelWithCredential(t, store, "m-disabled", cred.ID)
 		if _, err := store.UpdateCredential(ctx, cred.ID, map[string]any{"enabled": false}); err != nil {
 			t.Fatalf("disable credential: %v", err)
 		}
 
-		if got, err := store.ResolveModelForKey(ctx, key, ""); err == nil {
+		if got, err := store.ResolveProviderModelByID(ctx, m.ID); err == nil {
 			t.Fatalf("disabled credential: want error and no model key fallback, got %+v", got)
 		}
 	})
@@ -398,12 +396,12 @@ func TestResolveModelForKey_CredentialChain(t *testing.T) {
 	t.Run("missing-credential-errors", func(t *testing.T) {
 		store := newTestStore(t)
 		ctx := testCtx()
-		key, m := mustModelWithCredential(t, store, "m-missing", 0)
+		m := mustModelWithCredential(t, store, "m-missing", 0)
 		if _, err := store.UpdateProviderModel(ctx, m.ID, map[string]any{"credential_id": 999999}); err != nil {
 			t.Fatalf("set credential_id: %v", err)
 		}
 
-		if got, err := store.ResolveModelForKey(ctx, key, ""); err == nil {
+		if got, err := store.ResolveProviderModelByID(ctx, m.ID); err == nil {
 			t.Fatalf("missing credential: want error and no model key fallback, got %+v", got)
 		}
 	})
@@ -418,9 +416,9 @@ func TestResolveModelForKey_CredentialChain(t *testing.T) {
 		if err := store.CreateCredential(ctx, cred); err != nil {
 			t.Fatalf("CreateCredential: %v", err)
 		}
-		key, _ := mustModelWithCredential(t, store, "m-noheader", cred.ID)
+		m := mustModelWithCredential(t, store, "m-noheader", cred.ID)
 
-		if got, err := store.ResolveModelForKey(ctx, key, ""); err == nil {
+		if got, err := store.ResolveProviderModelByID(ctx, m.ID); err == nil {
 			t.Fatalf("no header secret: want error and no model key fallback, got %+v", got)
 		}
 	})
@@ -430,15 +428,15 @@ func TestResolveModelForKey_CredentialChain(t *testing.T) {
 		ctx := testCtx()
 		withMasterKey(t, testMasterKey)
 		cred := mustCreateCredential(t, store, "cred", "sk-encrypted")
-		key, _ := mustModelWithCredential(t, store, "m-badkey", cred.ID)
+		m := mustModelWithCredential(t, store, "m-badkey", cred.ID)
 
 		// 更换主密钥：凭据密文不可解，必须显式失败而不是回退。
 		if err := crypto.Configure(otherMasterKey); err != nil {
 			t.Fatalf("configure other key: %v", err)
 		}
-		got, err := store.ResolveModelForKey(ctx, key, "")
+		got, err := store.ResolveProviderModelByID(ctx, m.ID)
 		if err == nil {
-			t.Fatalf("ResolveModelForKey after key change: want error, got success: %+v", got)
+			t.Fatalf("ResolveProviderModelByID after key change: want error, got success: %+v", got)
 		}
 		if got != nil {
 			t.Fatalf("must not return target model on failure: %+v", got)
@@ -449,14 +447,14 @@ func TestResolveModelForKey_CredentialChain(t *testing.T) {
 		store := newTestStore(t)
 		ctx := testCtx()
 		withMasterKey(t, testMasterKey)
-		key, _ := mustModelWithCredential(t, store, "m-badkey2", 0)
+		m := mustModelWithCredential(t, store, "m-badkey2", 0)
 
 		if err := crypto.Configure(otherMasterKey); err != nil {
 			t.Fatalf("configure other key: %v", err)
 		}
-		got, err := store.ResolveModelForKey(ctx, key, "")
+		got, err := store.ResolveProviderModelByID(ctx, m.ID)
 		if err != nil {
-			t.Fatalf("ResolveModelForKey: %v", err)
+			t.Fatalf("ResolveProviderModelByID: %v", err)
 		}
 		if got.APIKey != "" {
 			t.Fatalf("APIKey = %q, want empty (model api_key must not be read)", got.APIKey)
@@ -473,7 +471,7 @@ func TestCountModelCredentialRefs(t *testing.T) {
 	if n, err := store.CountModelCredentialRefs(ctx, cred.ID); err != nil || n != 0 {
 		t.Fatalf("CountModelCredentialRefs(no refs) = (%d, %v)", n, err)
 	}
-	_, m1 := mustModelWithCredential(t, store, "ref-1", cred.ID)
+	m1 := mustModelWithCredential(t, store, "ref-1", cred.ID)
 	mustModelWithCredential(t, store, "ref-2", cred.ID)
 	// 未引用凭据的模型不计入。
 	mustModelWithCredential(t, store, "ref-0", 0)
@@ -502,7 +500,7 @@ func TestResolveAPIKeyForModelNoFallback(t *testing.T) {
 		store := newTestStore(t)
 		ctx := testCtx()
 		cred := mustCreateCredential(t, store, "cred", "sk-from-credential")
-		_, m := mustModelWithCredential(t, store, "m-enabled", cred.ID)
+		m := mustModelWithCredential(t, store, "m-enabled", cred.ID)
 
 		got, err := model.ResolveAPIKeyForModel(ctx, store, m)
 		if err != nil {
@@ -517,7 +515,7 @@ func TestResolveAPIKeyForModelNoFallback(t *testing.T) {
 		store := newTestStore(t)
 		ctx := testCtx()
 		cred := mustCreateCredential(t, store, "cred", "sk-disabled")
-		_, m := mustModelWithCredential(t, store, "m-disabled", cred.ID)
+		m := mustModelWithCredential(t, store, "m-disabled", cred.ID)
 		if _, err := store.UpdateCredential(ctx, cred.ID, map[string]any{"enabled": false}); err != nil {
 			t.Fatalf("disable credential: %v", err)
 		}
@@ -530,7 +528,7 @@ func TestResolveAPIKeyForModelNoFallback(t *testing.T) {
 	t.Run("missing-credential-errors", func(t *testing.T) {
 		store := newTestStore(t)
 		ctx := testCtx()
-		_, m := mustModelWithCredential(t, store, "m-missing", 0)
+		m := mustModelWithCredential(t, store, "m-missing", 0)
 		m.CredentialID = 999999
 		if _, err := store.UpdateProviderModel(ctx, m.ID, map[string]any{"credential_id": m.CredentialID}); err != nil {
 			t.Fatalf("set credential_id: %v", err)
@@ -551,7 +549,7 @@ func TestResolveAPIKeyForModelNoFallback(t *testing.T) {
 		if err := store.CreateCredential(ctx, cred); err != nil {
 			t.Fatalf("CreateCredential: %v", err)
 		}
-		_, m := mustModelWithCredential(t, store, "m-noheader", cred.ID)
+		m := mustModelWithCredential(t, store, "m-noheader", cred.ID)
 
 		if got, err := model.ResolveAPIKeyForModel(ctx, store, m); err == nil || got == "upstream-secret" {
 			t.Fatalf("no header secret: got (%q, %v), want error and no model key fallback", got, err)
@@ -563,7 +561,7 @@ func TestResolveAPIKeyForModelNoFallback(t *testing.T) {
 		ctx := testCtx()
 		withMasterKey(t, testMasterKey)
 		cred := mustCreateCredential(t, store, "cred-enc", "sk-encrypted")
-		_, m := mustModelWithCredential(t, store, "m-enc", cred.ID)
+		m := mustModelWithCredential(t, store, "m-enc", cred.ID)
 		if err := crypto.Configure(otherMasterKey); err != nil {
 			t.Fatalf("configure other master key: %v", err)
 		}
@@ -576,7 +574,7 @@ func TestResolveAPIKeyForModelNoFallback(t *testing.T) {
 	t.Run("no-credential-reference-never-reads-model-key", func(t *testing.T) {
 		store := newTestStore(t)
 		ctx := testCtx()
-		_, m := mustModelWithCredential(t, store, "m-plain", 0)
+		m := mustModelWithCredential(t, store, "m-plain", 0)
 
 		got, err := model.ResolveAPIKeyForModel(ctx, store, m)
 		if err != nil {

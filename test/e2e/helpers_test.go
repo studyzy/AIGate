@@ -647,13 +647,13 @@ func createPrice(t *testing.T, baseURL string, modelID int64, payload map[string
 	t.Helper()
 
 	var out struct {
-		ID        int64 `json:"id"`
-		AIModelID int64 `json:"provider_model_id"`
+		ID              int64 `json:"id"`
+		ProviderModelID int64 `json:"provider_model_id"`
 	}
 	adminCLI(t, requireEnv(t, envCLIBinKey), baseURL, &out,
 		"prices", "create", "--id", fmt.Sprintf("%d", modelID),
 		"--data", "@"+cliDataFile(t, "price.json", payload))
-	if out.ID == 0 || out.AIModelID != modelID {
+	if out.ID == 0 || out.ProviderModelID != modelID {
 		t.Fatalf("prices create response is missing id or names another model: %+v", out)
 	}
 	// 单价是否原样落库由调用方用 prices list 断言（这里不重复解析响应体）。

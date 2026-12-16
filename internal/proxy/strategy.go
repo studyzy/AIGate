@@ -231,7 +231,7 @@ func selectCandidate(
 	first := candidates[0]
 	return first, RouteResult{
 		ProviderModelID: first.ProviderModelID,
-		Cause:           string(causeFallbackPrimary),
+		Cause:           string(causeFirstCandidate),
 	}
 }
 

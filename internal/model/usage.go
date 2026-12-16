@@ -46,9 +46,6 @@ type LLMUsageLog struct {
 	CostVendorMicros int64 `gorm:"not null;default:0"`
 	// CostPlatformMicros 平台结算币种金额（微元）；记账时刻按汇率定死，之后改汇率不影响历史行。
 	CostPlatformMicros int64 `gorm:"not null;default:0"`
-	// Deprecated: RouterID 是 model_routers 时代的旧列，已无任何生产写入点
-	//（决策调用的归属改记 service_model_id）。列与其唯一读取方随 Task 12 一并删除。
-	RouterID uint `gorm:"not null;default:0;index"`
 	// CountTowardQuota 标记本次用量是否计入用户/密钥/全局配额。
 	//   - true：普通请求（默认，与升级前一致）；
 	//   - false：网关自身的内部开销（如 auto 路由的决策调用），成本照记、配额不算。
@@ -65,9 +62,6 @@ type LLMUsageLog struct {
 	// Currency 是本次请求计价所用币种，非持久化（明细表不冗余币种）：
 	// 仅用于把模型币种带给日聚合的 Currency 列，日聚合按聚合键币种唯一。
 	Currency string `gorm:"-"`
-	// Deprecated: AIModelID 是模型维度改名前的旧名，列已改名 provider_model_id，本字段不再落库。
-	// 生产与测试的写入点已全部改用 ProviderModelID；按 Task 12 的删除清单统一清理。
-	AIModelID uint `gorm:"-"`
 }
 
 // CountsTowardQuota 报告该用量是否计入配额；未显式设置时按 true（与列默认值一致）。

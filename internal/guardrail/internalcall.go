@@ -40,7 +40,7 @@ import (
 // 两道校验缺一不可：Store.ResolveProviderModelByID 不校验 enabled，
 // provider.GetProvider 对未知 model_type 兜底到 OpenAI。
 //
-// BYOK 退役后不再校验 user_key_required：凭据只经 credential_id 取首条 header 密钥
+// BYOK 退役后不再校验「按上游自备密钥」开关：凭据只经 credential_id 取首条 header 密钥
 // （设计裁决 38），该标记既不是拒绝条件、也不影响凭据解析。
 func ResolveChatModel(ctx context.Context, store *model.Store, modelID uint) (*model.Resolved, error) {
 	m, err := checkedProviderModel(ctx, store, modelID)

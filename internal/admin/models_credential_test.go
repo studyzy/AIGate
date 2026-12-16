@@ -294,7 +294,7 @@ func TestCreateModel_StoresNoAPIKey(t *testing.T) {
 	// 列级断言：即使有人把密钥写进别的字段，这条也不会通过。
 	var cols int
 	if err := db.Raw(
-		"SELECT COUNT(*) FROM pragma_table_info('provider_models') WHERE name IN ('api_key','user_key_required')",
+		"SELECT COUNT(*) FROM pragma_table_info('provider_models') WHERE name IN ('api_key','user_key_required')", // renamed:asserts-absence
 	).Scan(&cols).Error; err != nil {
 		t.Fatalf("inspect provider_models columns: %v", err)
 	}

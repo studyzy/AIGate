@@ -62,8 +62,8 @@ type modelResponse struct {
 
 // modelCreateRequest 是创建请求；quota_day / enabled 缺省时分别取 -1 / true。
 //
-// 已删除的字段（user_key_required、api_key）不再出现在契约里：上游密钥只经 credential_id
-// 实时解析，模型行不再保存任何密钥。
+// 已退役的 BYOK 字段（按上游自备密钥开关与模型自带密钥）不再出现在契约里：
+// 上游密钥只经 credential_id 实时解析，模型行不再保存任何密钥。
 // use_upstream_cost 缺省为 true（与列默认值一致），enable_peak_pricing 缺省为 false。
 type modelCreateRequest struct {
 	Provider          string           `json:"provider"`

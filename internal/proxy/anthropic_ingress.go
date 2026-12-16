@@ -573,7 +573,7 @@ func (h *Handler) forwardAnthropicWithFallback(
 	inboundHeaders map[string]string,
 ) {
 	ctx := r.Context()
-	chain := h.fallbackChainFor(ctx, key, primary, openAIBody)
+	chain := h.fallbackChainFor(ctx, primary, openAIBody)
 	tried := map[uint]bool{}
 
 	for attempt := 0; ; attempt++ {

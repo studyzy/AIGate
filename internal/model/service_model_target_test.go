@@ -36,7 +36,7 @@ func newMatchTargetsFixture(t *testing.T) matchTargetsFixture {
 	}
 	key, _ := newAPIKey(t, 11)
 	key.GroupID = 22
-	if err := store.CreateAPIKey(testCtx(), key, nil); err != nil {
+	if err := store.CreateAPIKeyWithServiceModels(testCtx(), key, nil); err != nil {
 		t.Fatalf("create api key: %v", err)
 	}
 	return matchTargetsFixture{store: store, svc: svc, key: key}

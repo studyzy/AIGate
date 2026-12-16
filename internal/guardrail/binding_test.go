@@ -137,7 +137,7 @@ func TestGuardrailBindingSurvivesCandidateDrift(t *testing.T) {
 	key := &model.APIKey{
 		Name: "drift-key", ProxyTokenHash: "hash-drift", ProxyTokenPrefix: "sk-drift", Enabled: true,
 	}
-	if err := store.CreateAPIKey(ctx, key, nil); err != nil {
+	if err := store.CreateAPIKeyWithServiceModels(ctx, key, nil); err != nil {
 		t.Fatalf("create api key: %v", err)
 	}
 	for _, up := range []*model.ProviderModel{upA, upB} {

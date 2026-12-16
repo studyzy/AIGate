@@ -34,8 +34,8 @@ import (
 
 // legacyIdentifiers 是本次改名后不得再出现在源码字面量里的旧标识。
 //
-// 刻意不含 api_key_models 与 model_routers：两张表本任务保留（Task 12 才删除），
-// 对它们的断言由 Task 12 的 TestNoLegacyIdentifiers 承担。
+// 刻意不含两张已删除的旧表名：它们由 TestNoLegacyIdentifiers（legacy_structure_internal_test.go）
+// 与 TestInitSQLDropsLegacyStructures 承担。
 var legacyIdentifiers = []string{"ai_models", "ai_model_id"}
 
 // legacyScanFileName 是本测试自身的文件名：扫描时跳过它，否则断言清单里的旧标识字面量会自报。

@@ -125,7 +125,7 @@ func TestGroupGlobalQuotaRules_API(t *testing.T) {
 
 // ---------- BYOK 退役 ----------
 
-// BYOK（user_key_required / 绑定级 api_key / 模型自带 api_key）已在模型侧整体删除：
+// BYOK（按上游自备密钥开关 / 绑定级 api_key / 模型自带 api_key）已在模型侧整体删除：
 // 契约不再暴露这两个字段，传入也被忽略；上游密钥只经 credential_id 解析。
 func TestUserKeyModel_API(t *testing.T) {
 	srv, store, admin := newAdminServer(t)
@@ -137,10 +137,10 @@ func TestUserKeyModel_API(t *testing.T) {
 		"model_name":        "BYOK",
 		"url":               "https://upstream.example/v1",
 		"model_type":        "openai-completions",
-		"user_key_required": true,
+		"user_key_required": true, // renamed:asserts-absence
 	})
 	assertStatus(t, status, http.StatusCreated, body)
-	if strings.Contains(string(body), "user_key_required") {
+	if strings.Contains(string(body), "user_key_required") { // renamed:asserts-absence
 		t.Fatalf("retired BYOK flag must not appear in the response: %s", body)
 	}
 	m := mustDecode[modelResp](t, body)
@@ -157,11 +157,11 @@ func TestUserKeyModel_API(t *testing.T) {
 
 	// 更新路径同样不再接受/回显这两个字段。
 	status, body = doRequest(t, srv, http.MethodPut, "/admin/provider-models/"+itoa(m.ID), admin, map[string]any{
-		"user_key_required": false,
+		"user_key_required": false, // renamed:asserts-absence
 		"api_key":           "[REDACTED]",
 	})
 	assertStatus(t, status, http.StatusOK, body)
-	if strings.Contains(string(body), "user_key_required") || strings.Contains(string(body), "[REDACTED]") {
+	if strings.Contains(string(body), "user_key_required") || strings.Contains(string(body), "[REDACTED]") { // renamed:asserts-absence
 		t.Fatalf("retired BYOK fields still visible after update: %s", body)
 	}
 
@@ -170,7 +170,7 @@ func TestUserKeyModel_API(t *testing.T) {
 	status, body = doRequest(t, srv, http.MethodPost,
 		"/admin/provider-models/"+itoa(m.ID)+"/connectivity", admin, nil)
 	assertStatus(t, status, http.StatusOK, body)
-	if strings.Contains(strings.ToLower(string(body)), "user_key_required") {
+	if strings.Contains(strings.ToLower(string(body)), "user_key_required") { // renamed:asserts-absence
 		t.Fatalf("connectivity response should not mention the retired BYOK mode, got %s", body)
 	}
 	if got := mustDecode[connectivityResp](t, body); got.OK {

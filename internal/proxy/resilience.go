@@ -27,7 +27,7 @@ package proxy
 //     换模型会产生第二个 created，客户端的 SSE 状态机随即坏掉。因此本层的判据一律是
 //     「尚未向 ResponseWriter 写出任何字节」，而不是「上游是否返回了 200」。
 //  2. fallback 目标必须放得下同一份历史。切到 context_window 更小的模型时，同样的历史会立刻
-//     触发上下文超限——所以候选要按窗口过滤，而不是盲目按 sort_order 取下一个。
+//     触发上下文超限——所以候选要按窗口过滤，而不是盲目按候选集顺序取下一个。
 //  3. 4xx 一律不 fallback。400001 / context_length_exceeded / invalid_request_error 说明请求本身
 //     有问题，换模型救不了，只会把真正的缺陷掩盖成「偶尔换了个模型」。
 //

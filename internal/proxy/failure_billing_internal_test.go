@@ -102,8 +102,7 @@ func TestProxy_UpstreamErrorWithUsageIsBilled(t *testing.T) {
 		ProxyTokenPrefix: prefix,
 		Enabled:          true,
 	}
-	bindings := []model.APIKeyModel{{AIModelID: aiModel.ID, Role: model.ModelRolePrimary, SortOrder: 0}}
-	if err := store.CreateAPIKey(ctx, key, bindings); err != nil {
+	if err := store.CreateAPIKeyWithServiceModels(ctx, key, nil); err != nil {
 		t.Fatalf("create api key: %v", err)
 	}
 	// 新解析链按下游名取候选：补齐服务模型、关联边与密钥绑定。

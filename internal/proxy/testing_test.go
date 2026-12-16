@@ -174,13 +174,16 @@ func mustCreateProviderModelNoCredential(t *testing.T, store *model.Store, m *mo
 	return m
 }
 
-// mustCreateKey 入库一个数据面密钥（含绑定），返回实体与 token 明文。
+// mustCreateKey 入库一个数据面密钥（含下游模型绑定），返回实体与 token 明文。
+//
+// 入参是上游模型 ID：新解析链的下游名由上游 model_id 归一化生成，夹具据此补齐
+// 下游名、一条 global 关联边与密钥绑定（见 seedServiceRoute）。
 func mustCreateKey(
 	t *testing.T,
 	store *model.Store,
 	ownerID uint,
 	maxTokens int,
-	bindings ...model.APIKeyModel,
+	providerModelIDs ...uint,
 ) (*model.APIKey, string) {
 	t.Helper()
 	plain, hash, prefix, err := model.GenerateToken(model.TokenPrefixKey)
@@ -195,25 +198,23 @@ func mustCreateKey(
 		MaxTokens:        maxTokens,
 		Enabled:          true,
 	}
-	if err := store.CreateAPIKey(ctx(), k, bindings); err != nil {
+	if err := store.CreateAPIKeyWithServiceModels(ctx(), k, nil); err != nil {
 		t.Fatalf("create api key: %v", err)
 	}
-	seedServiceRoute(t, store, k.ID, bindings)
+	seedServiceRoute(t, store, k.ID, providerModelIDs)
 	return k, plain
 }
 
-// seedServiceRoute 把旧 api_key_models 绑定同步成新解析链所需的三件实体：
+// seedServiceRoute 为给定上游模型补齐新解析链所需的三件实体：
 // 下游名（name_key 由上游 model_id 归一化）、一条 global 关联边、一条密钥绑定。
-// 旧绑定行保持不变（候选集内 fallback 与删除旧结构由后续任务处理）。
-// 这是夹具专用代码，不构成生产侧双写/兼容层。
-func seedServiceRoute(t *testing.T, store *model.Store, keyID uint, bindings []model.APIKeyModel) {
+func seedServiceRoute(t *testing.T, store *model.Store, keyID uint, providerModelIDs []uint) {
 	t.Helper()
-	seen := make(map[uint]struct{}, len(bindings))
-	ids := make([]uint, 0, len(bindings))
-	for _, b := range bindings {
-		m, err := store.GetProviderModel(ctx(), b.AIModelID)
+	seen := make(map[uint]struct{}, len(providerModelIDs))
+	ids := make([]uint, 0, len(providerModelIDs))
+	for _, providerModelID := range providerModelIDs {
+		m, err := store.GetProviderModel(ctx(), providerModelID)
 		if err != nil {
-			t.Fatalf("get provider model %d for service route: %v", b.AIModelID, err)
+			t.Fatalf("get provider model %d for service route: %v", providerModelID, err)
 		}
 		svc, err := store.GetServiceModelByNameKey(ctx(), model.NormalizeServiceModelName(m.ModelID))
 		if err != nil {
@@ -269,15 +270,11 @@ func seedServiceRoute(t *testing.T, store *model.Store, keyID uint, bindings []m
 	}
 }
 
-// primary 构造一条 primary 绑定。
-func primary(aiModelID uint, order int) model.APIKeyModel {
-	return model.APIKeyModel{AIModelID: aiModelID, Role: model.ModelRolePrimary, SortOrder: order}
-}
-
-// fallback 构造一条 fallback 绑定。
-func fallback(aiModelID uint, order int) model.APIKeyModel {
-	return model.APIKeyModel{AIModelID: aiModelID, Role: model.ModelRoleFallback, SortOrder: order}
-}
+// primary 返回一个上游模型 ID，作为 mustCreateKey 的绑定入参。
+//
+// 第二个参数已无语义（候选顺序由 service_model_targets 的 (priority, provider_model_id)
+// 决定，不再来自密钥绑定的 sort_order）；保留签名只为让既有调用点保持逐字可读。
+func primary(providerModelID uint, _ int) uint { return providerModelID }
 
 // mustAddCandidateService 入库一个下游名，并把给定上游按顺序加成 global 关联边
 // （priority = 下标，越小越先）。不绑定密钥：绑定由调用方经 mustBindServiceModels 完成，
@@ -292,7 +289,7 @@ func mustAddCandidateService(t *testing.T, store *model.Store, name string, mode
 }
 
 // seedCandidateChain 为下游名 name 建一条「按给定顺序」的候选链并绑定到密钥，
-// 是候选集内 fallback 用例的夹具：候选集只来自关联边，不再依赖旧 api_key_models 绑定顺序。
+// 是候选集内 fallback 用例的夹具：候选集只来自关联边。
 func seedCandidateChain(t *testing.T, store *model.Store, key *model.APIKey, name string, models ...*model.ProviderModel) {
 	t.Helper()
 	svc := mustAddCandidateService(t, store, name, models...)

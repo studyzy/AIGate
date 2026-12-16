@@ -289,8 +289,8 @@ func TestV1ModelsNoAuto(t *testing.T) {
 	resp = e.postChat(t, token, reqWithModel("Public-A"), nil)
 	assertStatus(t, resp, http.StatusOK)
 	_ = readBody(t, resp)
-	if got := resp.Header.Get("X-AIGate-Router-Id"); got != "" {
-		t.Fatalf("X-AIGate-Router-Id must be gone, got %q", got)
+	if got := resp.Header.Get("X-AIGate-Router-Id"); got != "" { // renamed:asserts-absence
+		t.Fatalf("the retired router-id header must be gone, got %q", got) // renamed:asserts-absence
 	}
 	if got := resp.Header.Get("X-AIGate-Routed-Model"); got != "up-a" {
 		t.Fatalf("X-AIGate-Routed-Model = %q, want selected upstream model_id up-a", got)

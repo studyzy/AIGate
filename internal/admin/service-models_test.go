@@ -170,12 +170,12 @@ func TestProviderModelsEndpointsRenamed(t *testing.T) {
 	status, body = doRequest(t, srv, http.MethodGet, "/admin/provider-models/"+itoa(modelID), adminToken, nil)
 	assertStatus(t, status, http.StatusOK, body)
 
-	// 契约里不再有 user_key_required 与 api_key。
+	// 契约里不再有已退役的 BYOK 字段与 api_key。
 	var raw map[string]any
 	if err := json.Unmarshal(body, &raw); err != nil {
 		t.Fatalf("decode provider model: %v", err)
 	}
-	for _, gone := range []string{"user_key_required", "api_key", "has_key"} {
+	for _, gone := range []string{"user_key_required", "api_key", "has_key"} { // renamed:asserts-absence
 		if _, ok := raw[gone]; ok {
 			t.Errorf("provider model response still exposes %q: %s", gone, body)
 		}

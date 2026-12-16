@@ -22,11 +22,11 @@ import (
 	"aigate/internal/model"
 )
 
-// bindingWithKey 构造一条绑定；key 参数已无语义——绑定行不再有密钥列（BYOK 已删除）。
+// bindingWithKey 返回一个上游模型 ID，作为 mustCreateKey 的绑定入参。
+//
+// 后三个参数已无语义——BYOK 退役后绑定行不再有密钥列，候选顺序也不来自绑定顺序；
 // 保留签名只为让既有用例的调用点保持逐字可读。
-func bindingWithKey(aiModelID uint, role string, order int, _ string) model.APIKeyModel {
-	return model.APIKeyModel{AIModelID: aiModelID, Role: role, SortOrder: order}
-}
+func bindingWithKey(providerModelID uint, _ string, _ int, _ string) uint { return providerModelID }
 
 // TestUserKey_ForwardingIgnoresBindingKey：BYOK 退役后绑定级密钥不再参与转发，
 // 未引用凭据的模型不带鉴权头，也不回退模型自身 api_key。
@@ -38,7 +38,7 @@ func TestUserKey_ForwardingIgnoresBindingKey(t *testing.T) {
 		e.store,
 		e.user.ID,
 		0,
-		bindingWithKey(m.ID, model.ModelRolePrimary, 0, "sk-user-owned"),
+		bindingWithKey(m.ID, "", 0, "sk-user-owned"),
 	)
 
 	resp := e.postChat(t, token, reqWithModel("byok-a"), nil)
@@ -80,8 +80,8 @@ func TestUserKey_ModelsListSkipsUnresolvable(t *testing.T) {
 
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0,
 		primary(okModel.ID, 0),
-		bindingWithKey(byokWithKey.ID, model.ModelRoleFallback, 1, "sk-present"),
-		bindingWithKey(byokMissing.ID, model.ModelRoleFallback, 2, ""), // 缺密钥也不影响可见性
+		bindingWithKey(byokWithKey.ID, "", 1, "sk-present"),
+		bindingWithKey(byokMissing.ID, "", 2, ""), // 缺密钥也不影响可见性
 	)
 
 	resp := e.getModels(t, token)

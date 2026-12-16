@@ -92,7 +92,7 @@ func mustCreateKeyWithGroup(
 	store *model.Store,
 	ownerID, groupID uint,
 	maxTokens int,
-	bindings ...model.APIKeyModel,
+	providerModelIDs ...uint,
 ) (*model.APIKey, string) {
 	t.Helper()
 	plain, hash, prefix, err := model.GenerateToken(model.TokenPrefixKey)
@@ -108,10 +108,10 @@ func mustCreateKeyWithGroup(
 		MaxTokens:        maxTokens,
 		Enabled:          true,
 	}
-	if err := store.CreateAPIKey(ctx(), k, bindings); err != nil {
+	if err := store.CreateAPIKeyWithServiceModels(ctx(), k, nil); err != nil {
 		t.Fatalf("create api key: %v", err)
 	}
-	seedServiceRoute(t, store, k.ID, bindings)
+	seedServiceRoute(t, store, k.ID, providerModelIDs)
 	return k, plain
 }
 

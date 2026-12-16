@@ -252,9 +252,9 @@ func TestE2E_Admin_QuotaAndUsage(t *testing.T) {
 		var resp struct {
 			GroupBy string `json:"group_by"`
 			Rows    []struct {
-				AIModelID    int64 `json:"provider_model_id"`
-				TotalTokens  int64 `json:"total_tokens"`
-				RequestCount int64 `json:"request_count"`
+				ProviderModelID int64 `json:"provider_model_id"`
+				TotalTokens     int64 `json:"total_tokens"`
+				RequestCount    int64 `json:"request_count"`
 			} `json:"rows"`
 		}
 		if err := json.Unmarshal(b, &resp); err != nil {
@@ -599,7 +599,7 @@ func TestE2E_Admin_CredentialAndImport(t *testing.T) {
 
 			// provider_models 上根本没有密钥列（双通道删除后密钥只在凭据里）。
 			// 直接问 schema 要列清单，比「读到空串」更强：列要是回来了就会红。
-			for _, gone := range []string{"api_key", "user_key_required"} {
+			for _, gone := range []string{"api_key", "user_key_required"} { // renamed:asserts-absence
 				if tableHasColumn(t, db, "provider_models", gone) {
 					t.Errorf("provider_models still carries the removed secret column %q", gone)
 				}

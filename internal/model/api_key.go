@@ -17,17 +17,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
 	"gorm.io/gorm"
-)
-
-// 绑定角色。
-const (
-	ModelRolePrimary  = "primary"
-	ModelRoleFallback = "fallback"
 )
 
 // APIKey 数据面密钥（sk-）。token 只存哈希，明文仅创建/rotate 时返回一次。
@@ -47,43 +40,12 @@ type APIKey struct {
 	UpdatedAt        time.Time  `gorm:"not null"`
 }
 
-// APIKeyModel 密钥与上游模型的绑定（一个密钥可绑定多个模型，其中一个为 primary）。
-//
-// 表名仍为 api_key_models、字段仍叫 AIModelID（过渡结构，随旧解析链在 Task 12 一并删除）；
-// 列名显式钉在 provider_model_id，与 service_model_targets 的维度列同口径。
-type APIKeyModel struct {
-	ID        uint      `gorm:"primaryKey"`
-	APIKeyID  uint      `gorm:"not null;uniqueIndex:uk_api_key_model"`
-	AIModelID uint      `gorm:"column:provider_model_id;not null;uniqueIndex:uk_api_key_model;index:idx_api_key_models_provider_model_id"`
-	Role      string    `gorm:"size:16;not null;default:'fallback'"`
-	SortOrder int       `gorm:"not null;default:0"`
-	CreatedAt time.Time `gorm:"not null"`
-}
-
 // APIKeyServiceModel 密钥与下游模型的绑定：只表达可见性，与上游无关。
 type APIKeyServiceModel struct {
 	ID             uint      `gorm:"primaryKey"`
 	APIKeyID       uint      `gorm:"not null;uniqueIndex:uk_api_key_service_model"`
 	ServiceModelID uint      `gorm:"not null;uniqueIndex:uk_api_key_service_model;index:idx_api_key_service_models_service_model_id"`
 	CreatedAt      time.Time `gorm:"not null"`
-}
-
-// BindingInfo 是上游模型绑定关系的展示视图（旧口径，仅保留给尚未迁移的调用方；
-// 管理面与用户面的密钥绑定视图已改走 ServiceModelBindingInfo / service_models）。
-type BindingInfo struct {
-	// AIModelID 是过渡字段名（Task 12 删除）；列已改名 provider_model_id，故显式钉 column 标签。
-	AIModelID uint   `gorm:"column:provider_model_id" json:"provider_model_id"`
-	ModelID   string `json:"model_id"`
-	ModelName string `json:"model_name"`
-	Provider  string `json:"provider"`
-	Role      string `json:"role"`
-	SortOrder int    `json:"sort_order"`
-	HasKey    bool   `json:"has_key"`
-
-	ContextWindow   int    `json:"context_window"`
-	MaxOutputTokens int    `json:"max_output_tokens"`
-	SupportsImage   bool   `json:"supports_image"`
-	EffortLevels    string `json:"effort_levels"`
 }
 
 // ServiceModelBindingInfo 是密钥绑定的下游模型展示视图：只表达可见性。
@@ -103,12 +65,10 @@ type ServiceModelBindingInfo struct {
 	EffortLevels    string `json:"effort_levels"`
 }
 
-// Candidate 是路由候选：auto 路由沿用密钥绑定池，新解析链由关联边 JOIN 上游构造。
-// 与 BindingInfo 分开定义，是因为候选池需要 ModelType（排除决策协议）与 Currency（比价），
-// 而 BindingInfo 是对外展示视图，不应因路由需求而膨胀。
-// AIModelID 与 SortOrder 是过渡字段，旧解析链删除时一并清理。
+// Candidate 是路由候选：由 service_model_targets 关联边 JOIN 上游构造。
+// 需要 ModelType（排除决策协议）与 Currency（比价），故不并入 ServiceModelBindingInfo
+// ——后者是对外展示视图，不应因路由需求而膨胀。
 type Candidate struct {
-	AIModelID       uint
 	ProviderModelID uint
 	ModelID         string
 	ModelName       string
@@ -118,12 +78,10 @@ type Candidate struct {
 	Priority        int
 	Scope           string
 	ContextWindow   int
-	SortOrder       int
 }
 
 // Resolved 是一次数据面请求解析出的目标模型。
 type Resolved struct {
-	AIModelID       uint
 	ProviderModelID uint
 	ServiceModelID  uint
 	// ServiceModelName 是下游对外模型名（service_models.name）：响应体与 /v1/models 回显它，
@@ -151,13 +109,6 @@ type Resolved struct {
 }
 
 var (
-	// ErrNoResolvableModel 表示密钥没有任何可用的主模型。
-	ErrNoResolvableModel = errors.New("no resolvable model for this key")
-	// ErrModelNotBound 表示请求显式指定了模型，但该模型未绑定到此密钥。
-	ErrModelNotBound = errors.New("requested model is not bound to this key")
-	// ErrBindingKeyMissing 表示命中的绑定属于 user_key_required 模型，但绑定行未配置上游密钥
-	//（对齐上游平台 语义：不回退模型共享密钥，视为不可解析）。
-	ErrBindingKeyMissing = errors.New("binding has no user-provided key")
 	// ErrModelRequired 表示请求未指定下游模型名（不再有 primary 兜底）。
 	ErrModelRequired = errors.New("model is required")
 	// ErrUnknownModel 表示归一化后的下游名未命中，或该下游名已停用。
@@ -165,30 +116,6 @@ var (
 	// ErrModelNotAllowed 表示下游名存在，但未绑定到该密钥。
 	ErrModelNotAllowed = errors.New("model not allowed for this key")
 )
-
-// CreateAPIKey 创建密钥（调用方负责生成 token 哈希与前缀）。
-// bindings 非空时必须恰好包含一个 primary，且引用的模型必须存在。
-func (s *Store) CreateAPIKey(ctx context.Context, key *APIKey, bindings []APIKeyModel) error {
-	if err := validateBindings(bindings); err != nil {
-		return err
-	}
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(key).Error; err != nil {
-			return fmt.Errorf("create api key: %w", err)
-		}
-		for i := range bindings {
-			if err := ensureProviderModelExists(tx, bindings[i].AIModelID); err != nil {
-				return err
-			}
-			bindings[i].ID = 0
-			bindings[i].APIKeyID = key.ID
-			if err := tx.Create(&bindings[i]).Error; err != nil {
-				return fmt.Errorf("create key binding: %w", err)
-			}
-		}
-		return nil
-	})
-}
 
 // CreateAPIKeyWithServiceModels 创建密钥并在同一事务内写入其下游模型可见性绑定。
 //
@@ -288,11 +215,11 @@ func (s *Store) UpdateAPIKey(ctx context.Context, id uint, fields map[string]any
 	return s.GetAPIKeyByID(ctx, id)
 }
 
-// DeleteAPIKey 删除密钥并清理模型绑定与护栏绑定。
+// DeleteAPIKey 删除密钥并清理其下游模型绑定与护栏绑定。
 func (s *Store) DeleteAPIKey(ctx context.Context, id uint) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("api_key_id = ?", id).Delete(&APIKeyModel{}).Error; err != nil {
-			return fmt.Errorf("delete key bindings: %w", err)
+		if err := tx.Where("api_key_id = ?", id).Delete(&APIKeyServiceModel{}).Error; err != nil {
+			return fmt.Errorf("delete key service model bindings: %w", err)
 		}
 		if err := tx.Where("scope = ? AND target_id = ?", GuardrailScopeKey, id).
 			Delete(&GuardrailBinding{}).Error; err != nil {
@@ -316,29 +243,6 @@ func (s *Store) RotateAPIKey(ctx context.Context, id uint) (plain, displayPrefix
 		return "", "", fmt.Errorf("rotate api key: %w", err)
 	}
 	return plain, display, nil
-}
-
-// ReplaceBindings 整体替换密钥的模型绑定。
-func (s *Store) ReplaceBindings(ctx context.Context, keyID uint, bindings []APIKeyModel) error {
-	if err := validateBindings(bindings); err != nil {
-		return err
-	}
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("api_key_id = ?", keyID).Delete(&APIKeyModel{}).Error; err != nil {
-			return fmt.Errorf("clear key bindings: %w", err)
-		}
-		for i := range bindings {
-			if err := ensureProviderModelExists(tx, bindings[i].AIModelID); err != nil {
-				return err
-			}
-			bindings[i].ID = 0
-			bindings[i].APIKeyID = keyID
-			if err := tx.Create(&bindings[i]).Error; err != nil {
-				return fmt.Errorf("create key binding: %w", err)
-			}
-		}
-		return nil
-	})
 }
 
 // validateKeyServiceModelIDs 校验下游模型绑定集合：ID 必须 > 0 且不重复。
@@ -378,29 +282,6 @@ func (s *Store) ReplaceKeyServiceModels(ctx context.Context, keyID uint, service
 	})
 }
 
-// ListKeyModels 返回密钥的上游模型绑定视图；onlyEnabled=true 时只返回已启用模型的绑定。
-// 旧结构的一部分，随 Task 12 一并删除。
-func (s *Store) ListKeyModels(ctx context.Context, keyID uint, onlyEnabled bool) ([]BindingInfo, error) {
-	q := s.db.WithContext(ctx).Model(&ProviderModel{}).
-		Joins("JOIN api_key_models ON api_key_models.provider_model_id = provider_models.id").
-		Where("api_key_models.api_key_id = ?", keyID)
-	if onlyEnabled {
-		q = q.Where("provider_models.enabled = ?", true)
-	}
-	var infos []BindingInfo
-	err := q.Select("provider_models.id AS provider_model_id, provider_models.model_id AS model_id, provider_models.model_name AS model_name," +
-		" provider_models.provider AS provider, api_key_models.role AS role, api_key_models.sort_order AS sort_order," +
-		" provider_models.context_window AS context_window, provider_models.max_output_tokens AS max_output_tokens," +
-		" provider_models.supports_image AS supports_image, provider_models.effort_levels AS effort_levels").
-		Order("api_key_models.sort_order ASC").
-		Scan(&infos).
-		Error
-	if err != nil {
-		return nil, fmt.Errorf("list key models: %w", err)
-	}
-	return infos, nil
-}
-
 // ListKeyServiceModelBindings 返回密钥绑定的下游模型展示视图（按下游模型 ID 升序）。
 // onlyEnabled=true 时只返回已启用的下游名（数据面 /v1/models 与用户面范围校验共用）。
 func (s *Store) ListKeyServiceModelBindings(
@@ -428,38 +309,6 @@ func (s *Store) ListKeyServiceModelBindings(
 		return nil, fmt.Errorf("list key service model bindings: %w", err)
 	}
 	return infos, nil
-}
-
-// ListKeyCandidates 返回 auto 路由的候选池：该密钥绑定的已启用模型，按 sort_order 升序。
-//
-// 口径刻意对齐 /v1/models 的可见集（ListKeyModels 的 onlyEnabled 分支）：两者都只按
-// provider_models.enabled 过滤。BYOK 退役后不再有「绑定缺密钥」这类不可解析候选，
-// 因此候选池与可见集天然一致。
-//
-// 决策协议模型由调用方（proxy）按 ModelType 排除，不在本层过滤：model 包不 import provider。
-func (s *Store) ListKeyCandidates(ctx context.Context, keyID uint) ([]Candidate, error) {
-	var out []Candidate
-	err := s.db.WithContext(ctx).Model(&ProviderModel{}).
-		Joins("JOIN api_key_models ON api_key_models.provider_model_id = provider_models.id").
-		Where("api_key_models.api_key_id = ?", keyID).
-		Where("provider_models.enabled = ?", true).
-		Select("provider_models.id AS provider_model_id, provider_models.model_id AS model_id, provider_models.model_name AS model_name," +
-			" provider_models.provider AS provider, provider_models.model_type AS model_type, provider_models.currency AS currency," +
-			" api_key_models.sort_order AS sort_order").
-		Order("api_key_models.sort_order ASC").
-		Scan(&out).Error
-	if err != nil {
-		return nil, fmt.Errorf("list key candidates: %w", err)
-	}
-	return out, nil
-}
-
-// ResolvePrimaryForKey 解析密钥的主模型（primary 角色），用于 auto 路由失败时兜底。
-//
-// 不能复用 ResolveModelForKey(ctx, key, <请求的模型名>)：显式名未命中时它会返回
-// ErrModelNotBound（"auto" 正是未命中），兜底必须显式表达"给我 primary"。
-func (s *Store) ResolvePrimaryForKey(ctx context.Context, key *APIKey) (*Resolved, error) {
-	return s.ResolveModelForKey(ctx, key, "")
 }
 
 // ResolveProviderModelByID 按上游模型 ID 实时装配转发目标，不检查密钥绑定。
@@ -527,138 +376,6 @@ func (s *Store) ListKeyServiceModels(ctx context.Context, keyID uint, onlyEnable
 	return rows, nil
 }
 
-// ResolveModelForKey 解析请求命中的目标模型：
-//   - 请求显式指定模型：按 model_id 大小写不敏感匹配（含 '/'、':' → '-' 的 slug 兼容），
-//     未命中返回 ErrModelNotBound（不回退 primary，避免静默路由到非请求模型）；
-//   - 未指定模型：回退到绑定的 primary；无 primary 返回 ErrNoResolvableModel。
-func (s *Store) ResolveModelForKey(ctx context.Context, key *APIKey, requested string) (*Resolved, error) {
-	type bindingRow struct {
-		ProviderModel
-		Role      string
-		SortOrder int
-	}
-	var rows []bindingRow
-	err := s.db.WithContext(ctx).Model(&ProviderModel{}).
-		Joins("JOIN api_key_models ON api_key_models.provider_model_id = provider_models.id").
-		Where("api_key_models.api_key_id = ? AND provider_models.enabled = ?", key.ID, true).
-		Select("provider_models.*, api_key_models.role AS role, api_key_models.sort_order AS sort_order").
-		Order("api_key_models.sort_order ASC").
-		Scan(&rows).Error
-	if err != nil {
-		return nil, fmt.Errorf("resolve key bindings: %w", err)
-	}
-
-	req := strings.TrimSpace(requested)
-	if req != "" {
-		// 第一轮：模型名完整匹配（大小写不敏感 + slug 归一化；兼容含 "/" 的原始模型名）。
-		reqLower := strings.ToLower(req)
-		reqSlug := normalizeModelKey(req)
-		for _, r := range rows {
-			if strings.ToLower(r.ModelID) == reqLower || normalizeModelKey(r.ModelID) == reqSlug {
-				return s.resolvedFromProviderModel(ctx, r.ProviderModel)
-			}
-		}
-		// 第二轮：provider/model_id 前缀匹配（OpenRouter 风格），用于区分"不同来源的同名模型"。
-		// 前缀接受模型的 provider 名（如 qcloudlkeap/deepseek-v3.2），或保存绑定时生成的拼接形态
-		// {provider}-{model_id}（如 example-glm-4-plus/glm-4-plus，与上游平台 ref 格式一致）。
-		// 显式指定了来源而前缀未命中时不做回退：避免路由到与调用方指定不符的来源。
-		if prefix, rest, ok := splitModelRef(req); ok {
-			restLower := strings.ToLower(rest)
-			restSlug := normalizeModelKey(rest)
-			for _, r := range rows {
-				if modelRefMatchesProvider(r.ProviderModel, prefix) &&
-					(strings.ToLower(r.ModelID) == restLower || normalizeModelKey(r.ModelID) == restSlug) {
-					return s.resolvedFromProviderModel(ctx, r.ProviderModel)
-				}
-			}
-		}
-		return nil, ErrModelNotBound
-	}
-	for _, r := range rows {
-		if r.Role == ModelRolePrimary {
-			return s.resolvedFromProviderModel(ctx, r.ProviderModel)
-		}
-	}
-	return nil, ErrNoResolvableModel
-}
-
-// ResolveFallbacksForKey 返回该密钥的 fallback 候选（role=fallback，按 sort_order 升序）。
-//
-// 口径与 ListKeyCandidates 一致：只取已启用的模型；引用凭据不可用的模型在解析时跳过
-// （不可解析，放进候选链只会让请求在网关内部报错）。单个候选解析失败不影响其余候选。
-//
-// 刻意**不含 primary**：调用方已解析出 primary，fallback 链只负责「primary 之外的顺序」。
-func (s *Store) ResolveFallbacksForKey(ctx context.Context, key *APIKey) ([]*Resolved, error) {
-	type bindingRow struct {
-		ProviderModel
-	}
-	var rows []bindingRow
-	err := s.db.WithContext(ctx).Model(&ProviderModel{}).
-		Joins("JOIN api_key_models ON api_key_models.provider_model_id = provider_models.id").
-		Where("api_key_models.api_key_id = ? AND provider_models.enabled = ?", key.ID, true).
-		Where("api_key_models.role = ?", ModelRoleFallback).
-		Select("provider_models.*").
-		Order("api_key_models.sort_order ASC, provider_models.id ASC").
-		Scan(&rows).Error
-	if err != nil {
-		return nil, fmt.Errorf("resolve fallback bindings: %w", err)
-	}
-	out := make([]*Resolved, 0, len(rows))
-	for _, r := range rows {
-		resolved, rerr := s.resolvedFromProviderModel(ctx, r.ProviderModel)
-		if rerr != nil {
-			// 凭据不可用等不可解析情形：跳过该候选，而不是让整条 fallback 链失败。
-			continue
-		}
-		out = append(out, resolved)
-	}
-	return out, nil
-}
-
-// splitModelRef 拆分「provider/model_id」形式的模型引用（按第一个 "/" 切分）；
-// 任一侧为空（或没有 "/"）时返回 ok=false。
-func splitModelRef(ref string) (prefix, rest string, ok bool) {
-	i := strings.Index(ref, "/")
-	if i <= 0 || i >= len(ref)-1 {
-		return "", "", false
-	}
-	return ref[:i], ref[i+1:], true
-}
-
-// slugifyModelRef 按上游（上游平台 providerKey）的 slug 规则归一化：
-// 小写、保留 [a-z0-9._-]、其余字符替换为 "-"、合并连续 "-"、去除首尾 "-"。
-// 与 上游平台 SlugifyModelID 规则保持一致，用于 providerKey 形态的前缀匹配。
-func slugifyModelRef(s string) string {
-	s = strings.ToLower(strings.TrimSpace(s))
-	var buf strings.Builder
-	buf.Grow(len(s))
-	for _, r := range s {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '.' || r == '_' {
-			buf.WriteRune(r)
-		} else {
-			buf.WriteByte('-')
-		}
-	}
-	return strings.Trim(dashesRE.ReplaceAllString(buf.String(), "-"), "-")
-}
-
-// dashesRE 合并连续 "-"（slug 归一化用）。
-var dashesRE = regexp.MustCompile(`-+`)
-
-// modelRefMatchesProvider 判断请求前缀是否指向该模型的来源：
-// 接受模型的 provider 名（如 qcloudlkeap），或保存绑定时生成的拼接形态
-// （provider 与 model_id 的 slug 拼接，如 example-glm-4-plus）。
-func modelRefMatchesProvider(m ProviderModel, prefix string) bool {
-	p := slugifyModelRef(prefix)
-	if p == "" {
-		return false
-	}
-	if p == slugifyModelRef(m.Provider) {
-		return true
-	}
-	return p == slugifyModelRef(m.Provider)+"-"+slugifyModelRef(m.ModelID)
-}
-
 // resolvedFromProviderModel 把命中的模型装配为转发目标，并实时解析上游鉴权密钥。
 // 密钥只经 CredentialID 取凭据首条 header 密钥；绑定行密钥与模型自身 api_key 均不参与。
 func (s *Store) resolvedFromProviderModel(ctx context.Context, m ProviderModel) (*Resolved, error) {
@@ -667,7 +384,6 @@ func (s *Store) resolvedFromProviderModel(ctx context.Context, m ProviderModel) 
 		return nil, err
 	}
 	return &Resolved{
-		AIModelID:         m.ID,
 		ProviderModelID:   m.ID,
 		ModelID:           m.ModelID,
 		ModelName:         m.ModelName,
@@ -690,80 +406,6 @@ func normalizeModelKey(s string) string {
 	s = strings.ReplaceAll(s, "/", "-")
 	s = strings.ReplaceAll(s, ":", "-")
 	return s
-}
-
-func validateBindings(bindings []APIKeyModel) error {
-	if len(bindings) == 0 {
-		return nil
-	}
-	primaries := 0
-	seen := make(map[uint]struct{}, len(bindings))
-	for _, b := range bindings {
-		switch b.Role {
-		case ModelRolePrimary:
-			primaries++
-		case ModelRoleFallback:
-		default:
-			return invalidInput("invalid binding role %q", b.Role)
-		}
-		if b.AIModelID == 0 {
-			return invalidInput("binding provider_model_id must be > 0")
-		}
-		if _, dup := seen[b.AIModelID]; dup {
-			return invalidInput("duplicate model binding: provider_model_id %d", b.AIModelID)
-		}
-		seen[b.AIModelID] = struct{}{}
-	}
-	if primaries != 1 {
-		return invalidInput("bindings must contain exactly one primary model")
-	}
-	return nil
-}
-
-func ensureProviderModelExists(tx *gorm.DB, id uint) error {
-	var n int64
-	if err := tx.Model(&ProviderModel{}).Where("id = ?", id).Count(&n).Error; err != nil {
-		return fmt.Errorf("check provider model: %w", err)
-	}
-	if n == 0 {
-		return invalidInput("provider model %d not found", id)
-	}
-	return nil
-}
-
-// ListKeyModelsByKeyIDs 批量返回多个密钥的上游绑定视图（旧结构，随 Task 12 删除）。
-func (s *Store) ListKeyModelsByKeyIDs(
-	ctx context.Context,
-	keyIDs []uint,
-	onlyEnabled bool,
-) (map[uint][]BindingInfo, error) {
-	out := make(map[uint][]BindingInfo, len(keyIDs))
-	if len(keyIDs) == 0 {
-		return out, nil
-	}
-	q := s.db.WithContext(ctx).Model(&ProviderModel{}).
-		Joins("JOIN api_key_models ON api_key_models.provider_model_id = provider_models.id").
-		Where("api_key_models.api_key_id IN ?", keyIDs)
-	if onlyEnabled {
-		q = q.Where("provider_models.enabled = ?", true)
-	}
-	var rows []struct {
-		BindingInfo
-		APIKeyID uint `gorm:"column:api_key_id"`
-	}
-	err := q.Select("api_key_models.api_key_id AS api_key_id, provider_models.id AS provider_model_id," +
-		" provider_models.model_id AS model_id, provider_models.model_name AS model_name, provider_models.provider AS provider," +
-		" api_key_models.role AS role, api_key_models.sort_order AS sort_order").
-		Order("api_key_models.api_key_id ASC, api_key_models.sort_order ASC").
-		Scan(&rows).
-		Error
-	if err != nil {
-		return nil, fmt.Errorf("list key models by key ids: %w", err)
-	}
-	for _, r := range rows {
-		out[r.APIKeyID] = append(out[r.APIKeyID], r.BindingInfo)
-	}
-	return out, nil
 }
 
 // ListKeyServiceModelBindingsByKeyIDs 批量返回多个密钥的下游绑定视图
@@ -804,20 +446,6 @@ func (s *Store) ListKeyServiceModelBindingsByKeyIDs(
 		out[r.APIKeyID] = append(out[r.APIKeyID], r.ServiceModelBindingInfo)
 	}
 	return out, nil
-}
-
-// ListModelIDsByOwner 返回某用户名下所有密钥绑定过的上游模型 ID（去重）。随 Task 12 删除。
-func (s *Store) ListModelIDsByOwner(ctx context.Context, ownerID uint) ([]uint, error) {
-	var ids []uint
-	err := s.db.WithContext(ctx).Model(&APIKeyModel{}).
-		Joins("JOIN api_keys ON api_keys.id = api_key_models.api_key_id").
-		Where("api_keys.user_id = ?", ownerID).
-		Distinct().
-		Pluck("api_key_models.provider_model_id", &ids).Error
-	if err != nil {
-		return nil, fmt.Errorf("list model ids by owner %d: %w", ownerID, err)
-	}
-	return ids, nil
 }
 
 // ListServiceModelIDsByOwner 返回某用户名下所有密钥绑定过的下游模型 ID（去重）。

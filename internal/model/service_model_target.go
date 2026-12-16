@@ -132,8 +132,7 @@ func (s *Store) ListServiceModelTargets(ctx context.Context, serviceModelID uint
 // 全部可用候选（targets.enabled 与上游 enabled 都为真），按 (priority, provider_model_id) 排序。
 //
 // 「档命中」= 该 scope 存在命中此密钥的边（不论 enabled）；命中即定档，
-// 档内无可用候选返回 ErrNoUsableTarget，不再降档。刻意不复用 MatchModelRouter：
-// 后者会在某档无启用命中时降档且只返回一条规则。
+// 档内无可用候选返回 ErrNoUsableTarget，不再降档。
 func (s *Store) MatchTargets(ctx context.Context, serviceModelID uint, key *APIKey) ([]Candidate, error) {
 	edges, err := s.ListServiceModelTargets(ctx, serviceModelID)
 	if err != nil {
@@ -154,8 +153,7 @@ func (s *Store) MatchTargets(ctx context.Context, serviceModelID uint, key *APIK
 			Joins("JOIN provider_models ON provider_models.id = service_model_targets.provider_model_id").
 			Where("service_model_targets.id IN ?", ids).
 			Where("service_model_targets.enabled = ? AND provider_models.enabled = ?", true, true).
-			Select("service_model_targets.provider_model_id AS provider_model_id," +
-				" service_model_targets.priority AS priority, service_model_targets.scope AS scope," +
+			Select("service_model_targets.priority AS priority, service_model_targets.scope AS scope," +
 				" provider_models.id AS provider_model_id, provider_models.model_id AS model_id," +
 				" provider_models.model_name AS model_name, provider_models.provider AS provider," +
 				" provider_models.model_type AS model_type, provider_models.currency AS currency," +

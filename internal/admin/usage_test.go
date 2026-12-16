@@ -251,7 +251,7 @@ func TestUsageLogs_PaginationAndOrder(t *testing.T) {
 }
 
 // seedCostUsage 写入一条带金额的用量并同步日聚合：日聚合按聚合键去重累计，
-// 故不同模型（AIModelID）才能形成跨币种的两行。
+// 故不同上游模型（provider_model_id）才能形成跨币种的两行。
 func seedCostUsage(t *testing.T, store *model.Store, modelID uint, currency string, vendor, platform int64) {
 	t.Helper()
 	entry := &model.LLMUsageLog{

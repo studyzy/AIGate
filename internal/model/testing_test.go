@@ -137,9 +137,19 @@ func mustCreateProviderModel(t *testing.T, store *model.Store, modelID string) *
 	return m
 }
 
-// binding 构造一条密钥-模型绑定。
-func binding(aiModelID uint, role string, sortOrder int) model.APIKeyModel {
-	return model.APIKeyModel{AIModelID: aiModelID, Role: role, SortOrder: sortOrder}
+// mustCreateServiceModel 入库一个下游名并从 name 生成 name_key。
+func mustCreateServiceModel(t *testing.T, store *model.Store, name string) *model.ServiceModel {
+	t.Helper()
+	svc := &model.ServiceModel{
+		Name:                name,
+		Enabled:             true,
+		RoutingStrategy:     "decision",
+		RoutingStrategyArgs: "{}",
+	}
+	if err := store.CreateServiceModel(testCtx(), svc); err != nil {
+		t.Fatalf("create service model %q: %v", name, err)
+	}
+	return svc
 }
 
 // newAPIKey 构造一个带随机 token 的密钥（未入库），同时返回 token 明文。
@@ -152,16 +162,16 @@ func newAPIKey(t *testing.T, ownerID uint) (*model.APIKey, string) {
 	return &model.APIKey{Name: "test-key", UserID: ownerID, ProxyTokenHash: hash, ProxyTokenPrefix: prefix}, plain
 }
 
-// mustCreateAPIKey 入库密钥（含绑定），返回密钥实体与 token 明文。
+// mustCreateAPIKey 入库密钥（可带下游模型绑定），返回密钥实体与 token 明文。
 func mustCreateAPIKey(
 	t *testing.T,
 	store *model.Store,
 	ownerID uint,
-	bindings ...model.APIKeyModel,
+	serviceModelIDs ...uint,
 ) (*model.APIKey, string) {
 	t.Helper()
 	k, plain := newAPIKey(t, ownerID)
-	if err := store.CreateAPIKey(testCtx(), k, bindings); err != nil {
+	if err := store.CreateAPIKeyWithServiceModels(testCtx(), k, serviceModelIDs); err != nil {
 		t.Fatalf("create api key: %v", err)
 	}
 	return k, plain

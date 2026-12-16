@@ -48,7 +48,7 @@ func TestCreateModel_DefaultsAndNoKeyEcho(t *testing.T) {
 	if got.CustomHTTPHeaders != nil {
 		t.Errorf("custom_http_headers default want null, got %v", got.CustomHTTPHeaders)
 	}
-	if bytes.Contains(body, []byte("api_key")) || bytes.Contains(body, []byte("user_key_required")) {
+	if bytes.Contains(body, []byte("api_key")) || bytes.Contains(body, []byte("user_key_required")) { // renamed:asserts-absence
 		t.Errorf("create response must not carry retired key fields, body: %s", body)
 	}
 	if len(got.CreatedAt) == 0 || len(got.UpdatedAt) == 0 {

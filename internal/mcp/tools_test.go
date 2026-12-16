@@ -162,7 +162,7 @@ func newToolsFixture(t *testing.T, specs ...toolsServerSpec) *toolsFixture {
 			Name: "tools-key-" + token, UserID: uint(7 + i), GroupID: 3,
 			ProxyTokenHash: model.HashToken(token), ProxyTokenPrefix: token[:6], Enabled: true,
 		}
-		if err := store.CreateAPIKey(context.Background(), key, nil); err != nil {
+		if err := store.CreateAPIKeyWithServiceModels(context.Background(), key, nil); err != nil {
 			t.Fatalf("CreateAPIKey(%q): %v", token, err)
 		}
 		f.keyID[token] = key.ID

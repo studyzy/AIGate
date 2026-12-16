@@ -78,10 +78,10 @@ func TestE2E_MySQLFreshInit(t *testing.T) {
 
 	t.Run("1. init.sql creates every table of the GORM model set", func(t *testing.T) {
 		want := map[string]bool{
-			"users": true, "provider_models": true, "api_keys": true, "api_key_models": true,
+			"users": true, "provider_models": true, "api_keys": true,
 			"llm_usage_logs": true, "daily_usage_summaries": true, "user_groups": true,
 			"settings": true, "credentials": true, "webhooks": true, "webhook_deliveries": true,
-			"response_states": true, "model_routers": true,
+			"response_states": true,
 			"ai_model_prices": true, "billing_calendar": true, "currency_rates": true,
 			"mcp_servers": true, "api_key_mcp_servers": true, "mcp_tool_calls": true,
 			"guardrails": true, "guardrail_bindings": true, "guardrail_runs": true,
@@ -170,9 +170,9 @@ func TestE2E_MySQLFreshInit(t *testing.T) {
 		// 逐表做一次「全列 SELECT + LIMIT 0」，缺列/列名不一致会在这里立刻报错；
 		// 这一步不依赖具体用例，覆盖那些本次没被写到的表（如 webhook_deliveries）。
 		for _, table := range []string{
-			"users", "provider_models", "api_keys", "api_key_models", "llm_usage_logs",
+			"users", "provider_models", "api_keys", "llm_usage_logs",
 			"daily_usage_summaries", "user_groups", "settings", "credentials",
-			"webhooks", "webhook_deliveries", "response_states", "model_routers",
+			"webhooks", "webhook_deliveries", "response_states",
 			"ai_model_prices", "billing_calendar", "currency_rates",
 			"mcp_servers", "api_key_mcp_servers", "mcp_tool_calls",
 			"guardrails", "guardrail_bindings", "guardrail_runs",

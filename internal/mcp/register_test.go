@@ -65,7 +65,7 @@ func newRegisterFixture(t *testing.T) *registerFixture {
 			Name: tc.name, UserID: tc.userID, GroupID: tc.groupID,
 			ProxyTokenHash: model.HashToken(tc.token), ProxyTokenPrefix: tc.token[:6], Enabled: true,
 		}
-		if err := store.CreateAPIKey(context.Background(), key, nil); err != nil {
+		if err := store.CreateAPIKeyWithServiceModels(context.Background(), key, nil); err != nil {
 			t.Fatalf("CreateAPIKey(%q): %v", tc.name, err)
 		}
 		if err := store.ReplaceKeyMCPServers(context.Background(), key.ID,

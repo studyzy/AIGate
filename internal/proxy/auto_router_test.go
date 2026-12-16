@@ -123,7 +123,7 @@ func (a *autoEnv) addTarget(t *testing.T, svc *model.ServiceModel, providerModel
 	mustAddTarget(t, a.store, svc.ID, providerModelID, priority)
 }
 
-// bindKey 建一个只绑定给定下游名的密钥（不经旧 api_key_models 绑定）。
+// bindKey 建一个只绑定给定下游名的密钥。
 func (a *autoEnv) bindKey(t *testing.T, ids ...uint) (*model.APIKey, string) {
 	t.Helper()
 	key, token := mustCreateKey(t, a.store, a.user.ID, 0)

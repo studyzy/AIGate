@@ -136,14 +136,11 @@ func TestUser_DeleteCascadesKeysAndBindings(t *testing.T) {
 
 	owner := mustCreateUser(t, store, "owner")
 	keeper := mustCreateUser(t, store, "keeper")
-	m1 := mustCreateProviderModel(t, store, "m1")
-	m2 := mustCreateProviderModel(t, store, "m2")
+	first := mustCreateServiceModel(t, store, "User-Delete-First")
+	second := mustCreateServiceModel(t, store, "User-Delete-Second")
 
-	ownerKey, _ := mustCreateAPIKey(t, store, owner.ID,
-		binding(m1.ID, model.ModelRolePrimary, 0),
-		binding(m2.ID, model.ModelRoleFallback, 1),
-	)
-	keeperKey, _ := mustCreateAPIKey(t, store, keeper.ID, binding(m1.ID, model.ModelRolePrimary, 0))
+	ownerKey, _ := mustCreateAPIKey(t, store, owner.ID, first.ID, second.ID)
+	keeperKey, _ := mustCreateAPIKey(t, store, keeper.ID, first.ID)
 
 	if err := store.DeleteUser(ctx, owner.ID); err != nil {
 		t.Fatalf("DeleteUser: %v", err)
@@ -155,9 +152,9 @@ func TestUser_DeleteCascadesKeysAndBindings(t *testing.T) {
 	if _, err := store.GetAPIKeyByID(ctx, ownerKey.ID); !model.IsNotFound(err) {
 		t.Fatalf("owner key should be deleted: err = %v", err)
 	}
-	ownerBindings, err := store.ListKeyModels(ctx, ownerKey.ID, false)
+	ownerBindings, err := store.ListKeyServiceModelBindings(ctx, ownerKey.ID, false)
 	if err != nil {
-		t.Fatalf("ListKeyModels(owner): %v", err)
+		t.Fatalf("ListKeyServiceModelBindings(owner): %v", err)
 	}
 	if len(ownerBindings) != 0 {
 		t.Fatalf("owner bindings = %+v, want none", ownerBindings)
@@ -171,12 +168,12 @@ func TestUser_DeleteCascadesKeysAndBindings(t *testing.T) {
 	if len(keys) != 1 || keys[0].ID != keeperKey.ID {
 		t.Fatalf("ListAPIKeys = %+v, want only keeper key %d", keys, keeperKey.ID)
 	}
-	keeperBindings, err := store.ListKeyModels(ctx, keeperKey.ID, false)
+	keeperBindings, err := store.ListKeyServiceModelBindings(ctx, keeperKey.ID, false)
 	if err != nil {
-		t.Fatalf("ListKeyModels(keeper): %v", err)
+		t.Fatalf("ListKeyServiceModelBindings(keeper): %v", err)
 	}
-	if len(keeperBindings) != 1 {
-		t.Fatalf("keeper bindings = %+v, want 1", keeperBindings)
+	if len(keeperBindings) != 1 || keeperBindings[0].ServiceModelID != first.ID {
+		t.Fatalf("keeper bindings = %+v, want only service model %d", keeperBindings, first.ID)
 	}
 }
 
