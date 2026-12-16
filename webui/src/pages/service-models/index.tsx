@@ -849,15 +849,16 @@ function TargetsDrawer({ model, onClose }: { model: ServiceModel; onClose: () =>
     {
       key: "provider",
       header: t("serviceModels.target"),
-      render: (row) => (
-        <span className="text-sm">
-          {providerNames.get(row.provider_model_id) ?? "—"}
-          {providerCredentialName.get(row.provider_model_id)
-            ? " · " + providerCredentialName.get(row.provider_model_id)
-            : ""}
-          <span className="ml-1 font-mono text-xs text-slate-500">#{row.provider_model_id}</span>
-        </span>
-      ),
+      render: (row) => {
+        const credential = providerCredentialName.get(row.provider_model_id);
+        return (
+          <span className="text-sm" data-testid={"target-provider-" + row.provider_model_id}>
+            {providerNames.get(row.provider_model_id) ?? "—"}
+            {credential ? " · " + credential : ""}
+            <span className="ml-1 font-mono text-xs text-slate-500">#{row.provider_model_id}</span>
+          </span>
+        );
+      },
     },
     {
       key: "scope",
