@@ -15,6 +15,7 @@ package model_test
 
 import (
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -115,7 +116,9 @@ func TestProviderModelGroup_UpdateRejectsIdentityFields(t *testing.T) {
 	rep := mustCreatePM(t, store, "p", "m", 1, -1, true)
 	for _, fields := range []map[string]any{
 		{"provider": "x"},
+		{"Provider": "x"},
 		{"model_id": "y"},
+		{"ModelID": "y"},
 		{"provider": "x", "model_name": "Renamed"},
 	} {
 		if _, err := store.UpdateProviderModelGroup(ctx, rep.ID, fields); !errors.Is(err, model.ErrProviderModelGroupImmutableField) {
@@ -157,6 +160,48 @@ func TestProviderModelGroup_AddVariantCopiesConfigAndPrice(t *testing.T) {
 	}
 	if _, err := store.AddProviderModelVariant(ctx, rep.ID, 2, "", true); !errors.Is(err, model.ErrProviderModelVariantExists) {
 		t.Fatalf("duplicate variant err = %v, want ErrProviderModelVariantExists", err)
+	}
+}
+
+func TestProviderModelGroup_AddVariantConcurrentDifferentRows(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+	rep := mustCreatePM(t, store, "p", "m", 1, -1, true)
+	second, err := store.AddProviderModelVariant(ctx, rep.ID, 2, "", true)
+	if err != nil {
+		t.Fatalf("seed variant: %v", err)
+	}
+	rowIDs := []uint{rep.ID, second.ID}
+	start := make(chan struct{})
+	errs := make([]error, len(rowIDs))
+	var wg sync.WaitGroup
+	for i, rowID := range rowIDs {
+		wg.Add(1)
+		go func(i int, rowID uint) {
+			defer wg.Done()
+			<-start
+			_, errs[i] = store.AddProviderModelVariant(ctx, rowID, 3, "", true)
+		}(i, rowID)
+	}
+	close(start)
+	wg.Wait()
+	success, duplicate := 0, 0
+	for _, err := range errs {
+		switch {
+		case err == nil:
+			success++
+		case errors.Is(err, model.ErrProviderModelVariantExists):
+			duplicate++
+		default:
+			t.Fatalf("unexpected concurrent variant error: %v", err)
+		}
+	}
+	if success != 1 || duplicate != 1 {
+		t.Fatalf("concurrent add variant: success=%d duplicate=%d errs=%v, want 1/1", success, duplicate, errs)
+	}
+	group, err := store.ListProviderModelGroup(ctx, rep.ID)
+	if err != nil || len(group) != 3 {
+		t.Fatalf("ListProviderModelGroup = %v len=%d, want 3", err, len(group))
 	}
 }
 

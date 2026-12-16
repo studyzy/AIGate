@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // ErrProviderModelVariantExists 表示同组已存在相同凭据的变体行。
@@ -95,7 +96,7 @@ func (s *Store) CreateProviderModelGroup(ctx context.Context, rows []ProviderMod
 
 // UpdateProviderModelGroup 同一事务内把 fields 应用到组内全部行，返回更新后的组内行。
 func (s *Store) UpdateProviderModelGroup(ctx context.Context, id uint, fields map[string]any) ([]ProviderModel, error) {
-	for _, field := range []string{"provider", "model_id"} {
+	for _, field := range []string{"provider", "Provider", "model_id", "ModelID"} {
 		if _, ok := fields[field]; ok {
 			return nil, ErrProviderModelGroupImmutableField
 		}
@@ -223,73 +224,111 @@ func (s *Store) DeleteProviderModelPriceGroup(ctx context.Context, id, priceID u
 // enabled=false / quota_day=0 / use_upstream_cost=false 会在事务内补写（绕过 GORM default 跳过零值）。
 func (s *Store) AddProviderModelVariant(ctx context.Context, representativeID, credentialID uint, url string, enabled bool) (*ProviderModel, error) {
 	var created ProviderModel
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// 对代表行做无副作用 UPDATE 以获取写锁（MySQL 行锁 / SQLite 库写锁），
-		// 串行化同组变体创建，避免“先查重再插入”在并发下绕过重复凭据检查。
-		if err := tx.Exec("UPDATE provider_models SET id = id WHERE id = ?", representativeID).Error; err != nil {
-			return fmt.Errorf("lock provider model group: %w", err)
-		}
-		rep, rows, err := findProviderModelGroupTx(tx, representativeID)
-		if err != nil {
-			return err
-		}
-		for _, r := range rows {
-			if r.CredentialID == credentialID {
-				return ErrProviderModelVariantExists
+	var err error
+	// SQLite WAL 下先读后写的并发事务可能立即返回 SQLITE_BUSY（快照冲突），重试整个事务；
+	// 重新开始后能看到获胜事务已提交的变体，从而命中重复凭据检查。
+	for attempt := 0; attempt < 10; attempt++ {
+		err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			// 先读取传入行定位所属组 (provider, model_id)，行不存在时返回 gorm.ErrRecordNotFound。
+			var rep ProviderModel
+			if err := tx.First(&rep, representativeID).Error; err != nil {
+				return err
 			}
-		}
-		if strings.TrimSpace(url) == "" {
-			url = rep.URL
-		}
-		created = rep
-		created.ID = 0
-		created.CredentialID = credentialID
-		created.URL = url
-		created.Enabled = enabled
-		created.CreatedAt = time.Time{}
-		created.UpdatedAt = time.Time{}
-		if err := tx.Create(&created).Error; err != nil {
-			return fmt.Errorf("create provider model variant: %w", err)
-		}
-		patch := map[string]any{}
-		if !enabled {
-			patch["enabled"] = false
-		}
-		if rep.QuotaDay == 0 {
-			patch["quota_day"] = 0
-		}
-		if !rep.UseUpstreamCost {
-			patch["use_upstream_cost"] = false
-		}
-		if len(patch) > 0 {
-			if err := tx.Model(&ProviderModel{}).Where("id = ?", created.ID).Updates(patch).Error; err != nil {
-				return fmt.Errorf("patch provider model variant: %w", err)
+			// 对组内全部行做无副作用 UPDATE 获取组级写锁（MySQL 锁全部匹配行 / SQLite 库写锁），
+			// 串行化同组变体创建，避免不同行 ID 并发请求绕过重复凭据检查。
+			if err := tx.Exec("UPDATE provider_models SET id = id WHERE provider = ? AND model_id = ?", rep.Provider, rep.ModelID).Error; err != nil {
+				return fmt.Errorf("lock provider model group: %w", err)
 			}
-		}
-		var current AIModelPrice
-		priceErr := tx.Where("provider_model_id = ? AND effective_at <= ?", rep.ID, time.Now().UTC()).
-			Order("effective_at DESC").First(&current).Error
-		switch {
-		case priceErr == nil:
-			copied := current
-			copied.ID = 0
-			copied.ProviderModelID = created.ID
-			copied.CreatedAt = time.Time{}
-			if err := tx.Create(&copied).Error; err != nil {
-				return fmt.Errorf("copy price to variant: %w", err)
+			// 加锁后重新读取组内行（MySQL 用锁定读确保 current read，看到并发已提交的变体）。
+			groupQuery := tx.Where("provider = ? AND model_id = ?", rep.Provider, rep.ModelID).Order("id ASC")
+			if tx.Dialector.Name() != "sqlite" {
+				groupQuery = groupQuery.Clauses(clause.Locking{Strength: "UPDATE"})
 			}
-		case !errors.Is(priceErr, gorm.ErrRecordNotFound):
-			return fmt.Errorf("load representative price: %w", priceErr)
+			var rows []ProviderModel
+			if err := groupQuery.Find(&rows).Error; err != nil {
+				return fmt.Errorf("list provider model group: %w", err)
+			}
+			foundRep := false
+			for _, r := range rows {
+				if r.ID == representativeID {
+					rep = r
+					foundRep = true
+				}
+			}
+			if !foundRep {
+				return gorm.ErrRecordNotFound
+			}
+			for _, r := range rows {
+				if r.CredentialID == credentialID {
+					return ErrProviderModelVariantExists
+				}
+			}
+			if strings.TrimSpace(url) == "" {
+				url = rep.URL
+			}
+			created = rep
+			created.ID = 0
+			created.CredentialID = credentialID
+			created.URL = url
+			created.Enabled = enabled
+			created.CreatedAt = time.Time{}
+			created.UpdatedAt = time.Time{}
+			if err := tx.Create(&created).Error; err != nil {
+				return fmt.Errorf("create provider model variant: %w", err)
+			}
+			patch := map[string]any{}
+			if !enabled {
+				patch["enabled"] = false
+			}
+			if rep.QuotaDay == 0 {
+				patch["quota_day"] = 0
+			}
+			if !rep.UseUpstreamCost {
+				patch["use_upstream_cost"] = false
+			}
+			if len(patch) > 0 {
+				if err := tx.Model(&ProviderModel{}).Where("id = ?", created.ID).Updates(patch).Error; err != nil {
+					return fmt.Errorf("patch provider model variant: %w", err)
+				}
+			}
+			var current AIModelPrice
+			priceErr := tx.Where("provider_model_id = ? AND effective_at <= ?", rep.ID, time.Now().UTC()).
+				Order("effective_at DESC").First(&current).Error
+			switch {
+			case priceErr == nil:
+				copied := current
+				copied.ID = 0
+				copied.ProviderModelID = created.ID
+				copied.CreatedAt = time.Time{}
+				if err := tx.Create(&copied).Error; err != nil {
+					return fmt.Errorf("copy price to variant: %w", err)
+				}
+			case !errors.Is(priceErr, gorm.ErrRecordNotFound):
+				return fmt.Errorf("load representative price: %w", priceErr)
+			}
+			if err := tx.First(&created, created.ID).Error; err != nil {
+				return fmt.Errorf("reload provider model variant: %w", err)
+			}
+			return nil
+		})
+		if err == nil || !isSQLiteBusyError(err) || ctx.Err() != nil {
+			break
 		}
-		if err := tx.First(&created, created.ID).Error; err != nil {
-			return fmt.Errorf("reload provider model variant: %w", err)
-		}
-		return nil
-	})
+		time.Sleep(20 * time.Millisecond)
+	}
 	if err != nil {
 		return nil, err
 	}
 	return &created, nil
+}
+
+// isSQLiteBusyError 判断是否为 SQLite 写锁/快照冲突导致的可重试暂时性错误。
+func isSQLiteBusyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "SQLITE_BUSY") || strings.Contains(msg, "database is locked")
 }
 
 // ListProviderModelCurrentPrices 返回 ids 中每个模型在 now 时刻生效的价目（无生效价目的 ID 不在 map 中）。

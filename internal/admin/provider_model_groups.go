@@ -233,6 +233,10 @@ func handleUpdateModelGroup(store *model.Store, src *billing.StoreSource) http.H
 		}
 		rows, err := store.UpdateProviderModelGroup(r.Context(), id, fields)
 		if err != nil {
+			if errors.Is(err, model.ErrProviderModelGroupImmutableField) {
+				httpx.WriteError(w, http.StatusBadRequest, err.Error())
+				return
+			}
 			writeLookupError(w, err, "model")
 			return
 		}
