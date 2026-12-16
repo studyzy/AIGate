@@ -375,7 +375,24 @@ paths:
         '413':
           $ref: '#/components/responses/BodyTooLarge'
         '429':
-          $ref: '#/components/responses/QuotaExceeded'
+          description: |
+            Quota exceeded (status from `-quota-exceeded-status`, default 429) or rate limited
+            (always 429, independent of `-quota-exceeded-status`). Rate limiting uses a fixed
+            60-second window; messages are `Key rate limit exceeded (rpm|tpm)`,
+            `Key model rate limit exceeded (rpm|tpm)` and `Upstream model rate limit exceeded`.
+            Both cases set `Retry-After` (seconds, minimum 1); no `X-RateLimit-*` headers.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (minimum 1)
+              schema:
+                type: integer
+                minimum: 1
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/QuotaExceededErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/InternalError'
         '502':
@@ -531,7 +548,23 @@ paths:
         '413':
           $ref: '#/components/responses/AnthropicBodyTooLarge'
         '429':
-          $ref: '#/components/responses/AnthropicQuotaExceeded'
+          description: |
+            Quota exceeded (status from `-quota-exceeded-status`, default 429) or rate limited
+            (always 429, independent of `-quota-exceeded-status`). Both use the Anthropic
+            `rate_limit_error` envelope; rate-limit messages are
+            `Key rate limit exceeded (rpm|tpm)`, `Key model rate limit exceeded (rpm|tpm)` and
+            `Upstream model rate limit exceeded`. `Retry-After` (seconds, minimum 1) is set;
+            no `X-RateLimit-*` headers.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (minimum 1)
+              schema:
+                type: integer
+                minimum: 1
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnthropicErrorResponse'
         '500':
           $ref: '#/components/responses/AnthropicInternalError'
         '502':
@@ -604,7 +637,25 @@ paths:
         '413':
           $ref: '#/components/responses/BodyTooLarge'
         '429':
-          $ref: '#/components/responses/QuotaExceeded'
+          description: |
+            Quota exceeded (status from `-quota-exceeded-status`, default 429) or rate limited
+            (always 429, independent of `-quota-exceeded-status`). Rate limiting uses a fixed
+            60-second window; messages are `Key rate limit exceeded (rpm|tpm)`,
+            `Key model rate limit exceeded (rpm|tpm)` and `Upstream model rate limit exceeded`.
+            `background: true` reserves the primary upstream before the queued row is created.
+            Both cases set `Retry-After` (seconds, minimum 1); no `X-RateLimit-*` headers.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (minimum 1)
+              schema:
+                type: integer
+                minimum: 1
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/QuotaExceededErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/InternalError'
         '502':
@@ -4417,6 +4468,21 @@ components:
         quota_day:
           type: integer
           description: 模型日配额上限；`-1` 表示不限
+        rpm_limit:
+          type: integer
+          minimum: 0
+          default: 0
+          description: |
+            Requests per minute allowed for this upstream provider model, counted in its own
+            independent 60-second bucket group; `0` means unlimited.
+        tpm_limit:
+          type: integer
+          minimum: 0
+          default: 0
+          description: |
+            Tokens per minute allowed for this upstream provider model in its own 60-second bucket
+            group; `0` means unlimited. Tokens are reserved at admission and settled against real
+            usage when the request ends (multi-return / less-make-up).
         enabled:
           type: boolean
         credential_id:
@@ -4471,7 +4537,7 @@ components:
         updated_at:
           type: string
           format: date-time
-      required: [id, provider, model_id, model_name, url, model_type, quota_day, enabled, credential_id, currency, enable_peak_pricing, use_upstream_cost, context_window, max_output_tokens, supports_image, effort_levels, created_at, updated_at]
+      required: [id, provider, model_id, model_name, url, model_type, quota_day, rpm_limit, tpm_limit, enabled, credential_id, currency, enable_peak_pricing, use_upstream_cost, context_window, max_output_tokens, supports_image, effort_levels, created_at, updated_at]
 
     ModelCompatOptions:
       type: object
@@ -4571,6 +4637,20 @@ components:
         quota_day:
           type: integer
           default: -1
+        rpm_limit:
+          type: integer
+          minimum: 0
+          default: 0
+          description: |
+            Requests per minute for this upstream provider model; `0` means unlimited. A negative
+            value is rejected with 400 `rpm_limit must not be negative`.
+        tpm_limit:
+          type: integer
+          minimum: 0
+          default: 0
+          description: |
+            Tokens per minute for this upstream provider model; `0` means unlimited. A negative
+            value is rejected with 400 `tpm_limit must not be negative`.
         enabled:
           type: boolean
           default: true
@@ -4628,6 +4708,18 @@ components:
           $ref: '#/components/schemas/ModelCompatOptions'
         quota_day:
           type: integer
+        rpm_limit:
+          type: integer
+          minimum: 0
+          description: |
+            Requests per minute for this upstream provider model; `0` means unlimited and clears the
+            limit. A negative value is rejected with 400 `rpm_limit must not be negative`.
+        tpm_limit:
+          type: integer
+          minimum: 0
+          description: |
+            Tokens per minute for this upstream provider model; `0` means unlimited and clears the
+            limit. A negative value is rejected with 400 `tpm_limit must not be negative`.
         enabled:
           type: boolean
         credential_id:
@@ -4956,6 +5048,36 @@ components:
         max_tokens:
           type: integer
           description: 请求侧 `max_tokens` 上限；`<= 0` 表示不限
+        rpm_limit:
+          type: integer
+          minimum: 0
+          default: 0
+          description: |
+            Requests per minute allowed for this key as a whole; `0` means unlimited. Counted in its
+            own 60-second bucket group, once per request and never refunded.
+        tpm_limit:
+          type: integer
+          minimum: 0
+          default: 0
+          description: |
+            Tokens per minute allowed for this key as a whole; `0` means unlimited. Tokens are
+            reserved at admission and settled against real usage when the request ends.
+        model_rpm_limit:
+          type: object
+          additionalProperties:
+            type: integer
+            minimum: 0
+          description: |
+            Per-downstream-model requests per minute, keyed by downstream service model name
+            (`service_models.name`). Only non-zero entries are returned; `{}` when unconfigured.
+        model_tpm_limit:
+          type: object
+          additionalProperties:
+            type: integer
+            minimum: 0
+          description: |
+            Per-downstream-model tokens per minute, keyed by downstream service model name
+            (`service_models.name`). Only non-zero entries are returned; `{}` when unconfigured.
         token_quota_rules:
           type: string
           description: 密钥级周期配额（规范化规则 JSON）；空串 = 无密钥级限制。用户面只读
@@ -4989,7 +5111,7 @@ components:
         token:
           type: string
           description: 一次性明文，仅在创建与 rotate 响应中出现
-      required: [id, name, user_id, group_id, proxy_token_prefix, max_tokens, token_quota_rules, enabled, created_at, updated_at, bindings, mcp_servers]
+      required: [id, name, user_id, group_id, proxy_token_prefix, max_tokens, rpm_limit, tpm_limit, model_rpm_limit, model_tpm_limit, token_quota_rules, enabled, created_at, updated_at, bindings, mcp_servers]
 
     KeyMCPServerGrant:
       type: object
@@ -5064,6 +5186,42 @@ components:
         max_tokens:
           type: integer
           default: 0
+        rpm_limit:
+          type: integer
+          minimum: 0
+          default: 0
+          description: |
+            Key-wide requests per minute; `0` means unlimited. A negative value is rejected with
+            400 `rpm_limit must not be negative`.
+        tpm_limit:
+          type: integer
+          minimum: 0
+          default: 0
+          description: |
+            Key-wide tokens per minute; `0` means unlimited. A negative value is rejected with
+            400 `tpm_limit must not be negative`.
+        model_rpm_limit:
+          type: object
+          additionalProperties:
+            type: integer
+            minimum: 0
+          description: |
+            Map of downstream service model name (`service_models.name`) to requests per minute;
+            `0` means unlimited for that model. Negative values are rejected with 400
+            `model_rpm_limit must not be negative`, empty keys with
+            `model_rpm_limit key must not be empty`, unknown names with
+            `unknown service model "..."`.
+        model_tpm_limit:
+          type: object
+          additionalProperties:
+            type: integer
+            minimum: 0
+          description: |
+            Map of downstream service model name (`service_models.name`) to tokens per minute;
+            `0` means unlimited for that model. Negative values are rejected with 400
+            `model_tpm_limit must not be negative`, empty keys with
+            `model_tpm_limit key must not be empty`, unknown names with
+            `unknown service model "..."`.
         token_quota_rules:
           type: string
           description: |
@@ -5091,6 +5249,40 @@ components:
           type: string
         max_tokens:
           type: integer
+        rpm_limit:
+          type: integer
+          minimum: 0
+          description: |
+            Key-wide requests per minute; `0` means unlimited. A negative value is rejected with
+            400 `rpm_limit must not be negative`. Omitted = unchanged.
+        tpm_limit:
+          type: integer
+          minimum: 0
+          description: |
+            Key-wide tokens per minute; `0` means unlimited. A negative value is rejected with
+            400 `tpm_limit must not be negative`. Omitted = unchanged.
+        model_rpm_limit:
+          type: object
+          additionalProperties:
+            type: integer
+            minimum: 0
+          description: |
+            Per-metric whole replacement: when present, replaces every per-model RPM limit (models
+            absent from the map have their RPM limit cleared); `{}` clears the metric, omitted
+            leaves it unchanged. Map keys are downstream service model names
+            (`service_models.name`); values `>= 0` with `0` = unlimited for that model.
+            Negative values, empty keys and unknown names are rejected with 400.
+        model_tpm_limit:
+          type: object
+          additionalProperties:
+            type: integer
+            minimum: 0
+          description: |
+            Per-metric whole replacement: when present, replaces every per-model TPM limit (models
+            absent from the map have their TPM limit cleared); `{}` clears the metric, omitted
+            leaves it unchanged. Map keys are downstream service model names
+            (`service_models.name`); values `>= 0` with `0` = unlimited for that model.
+            Negative values, empty keys and unknown names are rejected with 400.
         token_quota_rules:
           type: string
           description: 空串清除密钥级配额；否则必须是合法规则数组（校验 + 规范化）

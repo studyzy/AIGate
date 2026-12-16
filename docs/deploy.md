@@ -45,17 +45,19 @@ mysql -h 127.0.0.1 -P 3306 -u root \
 mysql -h 127.0.0.1 -P 3306 -u root aigate < sql/init.sql
 ```
 
-`sql/init.sql` creates every table (23 tables: `users`, `provider_models`,
+`sql/init.sql` creates every table (24 tables: `users`, `provider_models`,
 `api_keys`, `llm_usage_logs`, `daily_usage_summaries`, `user_groups`,
 `settings`, `credentials`, `webhooks`, `webhook_deliveries`, `response_states`,
 `ai_model_prices`, `billing_calendar`, `currency_rates`,
 `service_models`, `service_model_targets`, `api_key_service_models`,
+`api_key_model_rate_limits`,
 `mcp_servers`, `api_key_mcp_servers`, `mcp_tool_calls`, `guardrails`,
 `guardrail_bindings`, `guardrail_runs`) and seeds the
 singleton `settings` row used for global defaults.
 `provider_models` holds upstream deployments, `service_models` the public
 downstream names, `service_model_targets` the routing edges and
-`api_key_service_models` key visibility. The three `mcp_*` tables are the MCP
+`api_key_service_models` key visibility; `api_key_model_rate_limits` holds the
+per-key, per-downstream-model rate limits. The three `mcp_*` tables are the MCP
 gateway's server registry, per-key grants and tool-call audit (see
 [docs/mcp.md](mcp.md)); the three `guardrail*` tables are the guardrail engine's
 configuration, bindings and run audit (see [docs/guardrail.zh-CN.md](guardrail.zh-CN.md)).
@@ -88,7 +90,7 @@ Configuration is validated at startup; an invalid value (unknown `db-type`,
 bad `timezone`, `usage-buffer < 1`, `webhook-buffer < 1`, a negative
 `webhook-delivery-retention-days`, a negative `response-retention-days` or one
 above 36500, a non-positive `response-background-timeout`, a
-`quota-exceeded-status` other than 429 or 403, a negative
+`quota-exceeded-status` other than 429 or 403, an invalid `redis-url`, a negative
 `mcp-call-retention-days` or one above 36500, empty `addr`/`db-dsn`, or a
 malformed master key) makes the process exit rather than fall back silently.
 
@@ -106,6 +108,7 @@ malformed master key) makes the process exit rather than fall back silently.
 | `-response-background-timeout` | `AIGATE_RESPONSE_BACKGROUND_TIMEOUT` | `30m` | Maximum run time of a `background:true` Responses job; rows that time out or are left behind by a restart are marked `failed`. Must be positive. |
 | `-max-request-body-mb` | `AIGATE_MAX_REQUEST_BODY_MB` | `200` | Data-plane (`/v1/*`) request body limit in MiB (1–1024). The 200 MiB default covers agent clients such as Codex, which resend the full history plus screenshots on every turn. Admin and user planes stay at 1 MiB. |
 | `-quota-exceeded-status` | `AIGATE_QUOTA_EXCEEDED_STATUS` | `429` | `429` or `403` only. Status code used when a quota check rejects a request. |
+| `-redis-url` | `AIGATE_REDIS_URL` | (empty) | Redis URL for shared rate limiting: `redis://` or `rediss://` (e.g. `redis://user:pass@host:6379/0`). Empty = in-process limiter, **per instance only** (correct for a single replica); a production multi-replica deployment **must** set Redis or each replica counts independently. An invalid URL rejects startup (`invalid redis-url: ...`); a failed startup Ping only warns. See "Rate limiting". |
 | `-init-admin-token` | `AIGATE_INIT_ADMIN_TOKEN` | (empty) | Bootstrap admin token. Empty means "generate and print once". |
 | `-allow-private-upstreams` | `AIGATE_ALLOW_PRIVATE_UPSTREAMS` | `true` | Allow private/loopback upstreams; set `false` to enable SSRF strict mode. |
 | `-master-key` | `AIGATE_MASTER_KEY` | (empty) | AES-256-GCM master key: 64 hex characters or base64 decoding to 32 bytes. Empty disables encryption (plaintext storage plus a startup warning). See "Secret encryption". |
@@ -157,6 +160,54 @@ How the fields are filled:
 - `commit` / `build_time` come from the Go toolchain's VCS stamp unless injected.
 - `dirty` is only meaningful for builds made directly from a working tree. Docker
   and CI builds copy a clean tree, so it is always `false` there.
+
+## Rate limiting
+
+Rate limiting covers the three inference ingresses `POST /v1/chat/completions`,
+`POST /v1/messages` and `POST /v1/responses` only. `/v1/decisions`, `/v1/systemone`,
+internal routing decision calls, the MCP plane and `GET /v1/models` are **not** rate
+limited.
+
+**Window and buckets.** Every bucket is a fixed **60-second** window driven by its TTL;
+with Redis, bucket keys are prefixed `aigate:rl:` and the window is derived from Redis
+`TIME` so replicas agree on it. A fixed window permits a short burst across a window
+boundary (up to twice a limit in two adjacent windows) — this is inherent to fixed
+windows and is expected. Three independent bucket groups are checked with no mixing:
+
+1. Key overall — `api_keys.rpm_limit` / `tpm_limit`.
+2. Key × downstream service model — `api_key_model_rate_limits`, exposed on the admin
+   key API as `model_rpm_limit` / `model_tpm_limit` maps keyed by the downstream
+   `service_models.name`.
+3. Upstream provider model — `provider_models.rpm_limit` / `tpm_limit`, counted against
+   the `provider_model_id` actually selected.
+
+`0` means unlimited (the default for every field). RPM is counted once per request and
+is never refunded; TPM reserves an input estimate plus an output reserve (default
+`1024` tokens, capped by the smallest effective TPM limit) and is settled against real
+usage when the request ends (multi-return / less-make-up). An early return after
+reservation refunds the reserve in full.
+
+**Redis and fail-open.** With `-redis-url` empty the gateway uses an in-process limiter
+and logs `redis is not configured; rate limits are enforced per instance only`; a
+multi-replica deployment must configure `redis://` / `rediss://` to share counters.
+An invalid URL refuses to start (`invalid redis-url: ...`); a failed startup Ping only
+produces a warning. Redis command errors during a request fail open: the gateway logs
+`slog.Warn` and lets that request through, **without** falling back to in-process
+counting (which would make multi-replica accounting drift). Buckets carry no
+configuration, and limits are read from the database in real time, so changing a limit
+takes effect immediately. Deleting or disabling a key or model needs no bucket
+cleanup — the buckets expire naturally with the 60-second TTL.
+
+**Rejections and routing.** Rate limiting is **always** `429` with `Retry-After` in
+seconds (≥ 1), unrelated to `-quota-exceeded-status` (which only governs usage quotas).
+Chat/Responses use the OpenAI-style error body, `/v1/messages` the Anthropic
+`rate_limit_error` envelope; messages are `Key rate limit exceeded (rpm|tpm)`,
+`Key model rate limit exceeded (rpm|tpm)` and `Upstream model rate limit exceeded`.
+No `X-RateLimit-*` headers and no new webhook event types. An upstream whose bucket is
+full is skipped for the next candidate in the chain; when all candidates are full and
+no attempt was made the response is `429` (breaker-only skips keep `502`, and once an
+attempt occurred the existing failure semantics remain). `background: true` Responses
+reserves the primary upstream before creating the queued row (full → `429`, no row).
 
 ## Secret encryption
 
@@ -417,3 +468,18 @@ scripts before starting the new binary; the switch only controls MCP routes.
 
 The data-plane body limit is a flag rather than a schema change: `-max-request-body-mb`
 defaults to 200 and applies to `/v1/*` only.
+
+### Rate-limiting schema upgrade (0.3.0)
+
+A MySQL instance already on the 0.3.0 schema needs `sql/20261216-rate-limit.sql` before
+starting the rate-limiting-enabled binary:
+
+```bash
+mysql -u... -p dbname < sql/20261216-rate-limit.sql     # api_keys / provider_models rpm_limit + tpm_limit, api_key_model_rate_limits
+```
+
+It is an **upgrade-only, non-idempotent** script (`ALTER TABLE ... ADD COLUMN` plus
+`CREATE TABLE`); a second run fails with `Duplicate column name`, which is deliberate.
+Fresh installs use `sql/init.sql` (now 24 tables); SQLite picks up the columns and the
+new table from AutoMigrate. The script only adds columns/tables and rewrites no existing
+rows, so with no limits configured (all `0` = unlimited) data-plane behaviour is unchanged.

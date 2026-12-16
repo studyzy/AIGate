@@ -23,7 +23,7 @@ automatic migration and no dual-write compatibility layer.
   `llm_usage_logs` / `daily_usage_summaries` gain `service_model_id` and rename
   `ai_model_id` → `provider_model_id`; `ai_model_prices` renames its `ai_model_id` →
   `provider_model_id`; `api_key_models`/BYOK columns (`user_key_required`, binding `api_key`,
-  `role`, `sort_order`) are gone. `sql/init.sql` now creates **23 tables** (was 22 — the
+  `role`, `sort_order`) are gone. `sql/init.sql` then created **23 tables** (was 22 — the
   three guardrail/MCP tables stay; `model_routers`/`api_key_models` are removed).
 - **Upgrading**: existing MySQL instances are **not** supported for in-place upgrade — back
   up, re-install with the new `sql/init.sql`, and re-create downstream names and routing
@@ -92,6 +92,42 @@ automatic migration and no dual-write compatibility layer.
 - Import payload with `credentials` and `service_models`/`targets` sections; preview result
   is now `{service_model_id, strategy, provider_model_id, model_id, model_name, cause, detail}`
   with no `fallback` field (`cause` uses `first_candidate`).
+- **Rate limiting on the three inference ingresses.** `POST /v1/chat/completions`,
+  `POST /v1/messages` and `POST /v1/responses` now enforce three independent 60-second
+  fixed-window bucket groups (RPM and TPM each): key overall (`api_keys.rpm_limit` /
+  `tpm_limit`), key × downstream service model (new `api_key_model_rate_limits` table,
+  exposed as `model_rpm_limit` / `model_tpm_limit` maps keyed by downstream
+  `service_models.name`), and upstream provider model (`provider_models.rpm_limit` /
+  `tpm_limit`, counted against the `provider_model_id` actually selected). `0` = unlimited.
+  RPM is counted once per request and never refunded; TPM reserves the input estimate plus
+  an output reserve (default 1024) and settles against real usage at request end
+  (multi-return / less-make-up). An upstream whose bucket is full is skipped for the next
+  candidate; all full with no attempt → `429` (breaker-only skips keep `502`), and
+  `background:true` Responses reserves the primary upstream before creating the queued row.
+  `/v1/decisions`, `/v1/systemone`, internal routing decision calls, the MCP plane and
+  `GET /v1/models` are not rate limited.
+- **Shared Redis counters and 429 semantics.** New `-redis-url` / `AIGATE_REDIS_URL`
+  (default empty): without Redis the limiter is in-process and enforced per instance only
+  (startup warning `redis is not configured; rate limits are enforced per instance only`);
+  `redis://` / `rediss://` share counters across replicas through `aigate:rl:`-prefixed
+  keys with a 60 s TTL, and an invalid URL rejects startup (`invalid redis-url: ...`).
+  A failed startup Ping only warns; Redis command errors fail open with `slog.Warn` and no
+  failover to in-process counting. Rate limiting is **always** `429` with `Retry-After`
+  (seconds, ≥ 1), unrelated to `-quota-exceeded-status`; OpenAI-style error body on
+  chat/responses, Anthropic `rate_limit_error` envelope on `/v1/messages`, with messages
+  `Key rate limit exceeded (rpm|tpm)`, `Key model rate limit exceeded (rpm|tpm)` and
+  `Upstream model rate limit exceeded`. No `X-RateLimit-*` headers or new webhook events.
+- **Schema, admin fields and console.** `sql/init.sql` now creates **24 tables** (was 23),
+  adding `api_key_model_rate_limits`; `sql/20261216-rate-limit.sql` is the upgrade-only,
+  non-idempotent MySQL script. Admin key CRUD accepts/returns `rpm_limit`, `tpm_limit`,
+  `model_rpm_limit`, `model_tpm_limit` (negatives → 400 with English messages, unknown
+  downstream names → 400; PUT maps are per-metric whole replacements), provider-model CRUD
+  accepts `rpm_limit` / `tpm_limit`, the keys page gains RPM/TPM inputs plus a per-model
+  limit editor and the provider models page gains RPM/TPM inputs. Import is deliberately
+  not extended this release. Limits are read in real time so changes take effect
+  immediately; deleting/disabling keys or models needs no bucket cleanup (60 s TTL).
+  All fields are optional with default `0` = unlimited, so this remains backwards
+  compatible in both API and configuration.
 
 ### Removed
 
