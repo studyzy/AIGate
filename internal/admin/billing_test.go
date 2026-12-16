@@ -65,6 +65,7 @@ type priceCorrectionResp struct {
 	Price                priceResp `json:"price"`
 	AffectedUsageCount   int64     `json:"affected_usage_count"`
 	SkippedUpstreamCount int64     `json:"skipped_upstream_count"`
+	ResyncedUsageCount   int64     `json:"resynced_usage_count"`
 }
 
 type priceListResp struct {
@@ -342,6 +343,11 @@ func TestAdminBilling_PriceValidation(t *testing.T) {
 	numericBase := map[string]any{
 		"input_nanos": 0, "output_nanos": 4000000, "cache_read_nanos": 0, "cache_write_nanos": 0,
 	}
+	missingBaseField := map[string]any{
+		"input_nanos": "0", "output_nanos": "4000000", "cache_read_nanos": "0",
+	}
+	missingBaseBody := newPriceBody(nil)
+	delete(missingBaseBody, "base")
 
 	cases := []struct {
 		name string
@@ -350,6 +356,15 @@ func TestAdminBilling_PriceValidation(t *testing.T) {
 		{"negative base string", newPriceBody(map[string]any{"base": negativeBase})},
 		{"non-numeric base string", newPriceBody(map[string]any{"base": nonNumericBase})},
 		{"numeric JSON base rejected", newPriceBody(map[string]any{"base": numericBase})},
+		{"empty base object", newPriceBody(map[string]any{"base": map[string]any{}})},
+		{"null base", newPriceBody(map[string]any{"base": nil})},
+		{"missing base", missingBaseBody},
+		{"missing base field", newPriceBody(map[string]any{"base": missingBaseField})},
+		{"rate row missing amount_nanos", newPriceBody(map[string]any{
+			"rates": []map[string]any{
+				{"component": "output", "period": "", "context_min_tokens": 0},
+			},
+		})},
 		{"numeric JSON rate amount rejected", newPriceBody(map[string]any{
 			"rates": []map[string]any{
 				{"component": "output", "period": "", "context_min_tokens": 0, "amount_nanos": 4000000},
@@ -444,8 +459,8 @@ func TestAdminBilling_PriceCorrection(t *testing.T) {
 	status, raw = doRequest(t, srv, http.MethodPost, correctPath, adminToken, correctBody)
 	assertStatus(t, status, http.StatusOK, raw)
 	got := mustDecode[priceCorrectionResp](t, raw)
-	if got.AffectedUsageCount != 1 || got.SkippedUpstreamCount != 0 {
-		t.Fatalf("correction counts = %+v, want affected=1 skipped=0", got)
+	if got.AffectedUsageCount != 1 || got.SkippedUpstreamCount != 0 || got.ResyncedUsageCount != 0 {
+		t.Fatalf("correction counts = %+v, want affected=1 skipped=0 resynced=0", got)
 	}
 	if got.Price.Base.OutputNanos != 2_000_000 {
 		t.Fatalf("corrected price = %+v", got.Price)
@@ -502,6 +517,64 @@ func TestAdminBilling_PriceCorrection(t *testing.T) {
 					t.Fatal("400 response must carry an English error message")
 				}
 			})
+		}
+	})
+
+	t.Run("partial base is 400", func(t *testing.T) {
+		status, raw := doRequest(t, srv, http.MethodPost, correctPath, adminToken, map[string]any{
+			"peak_hours": "{}",
+			"base": map[string]any{
+				"input_nanos": "0", "output_nanos": "2000000", "cache_read_nanos": "0",
+			},
+			"rates": []map[string]any{},
+		})
+		assertStatus(t, status, http.StatusBadRequest, raw)
+		if msg := decodeError(t, raw).Error.Message; msg == "" {
+			t.Fatal("400 response must carry an English error message")
+		}
+	})
+
+	t.Run("empty base object is 400", func(t *testing.T) {
+		status, raw := doRequest(t, srv, http.MethodPost, correctPath, adminToken, map[string]any{
+			"peak_hours": "{}",
+			"base":       map[string]any{},
+			"rates":      []map[string]any{},
+		})
+		assertStatus(t, status, http.StatusBadRequest, raw)
+		if msg := decodeError(t, raw).Error.Message; msg == "" {
+			t.Fatal("400 response must carry an English error message")
+		}
+	})
+
+	t.Run("rate row missing amount_nanos is 400", func(t *testing.T) {
+		status, raw := doRequest(t, srv, http.MethodPost, correctPath, adminToken, map[string]any{
+			"peak_hours": "{}",
+			"base": map[string]any{
+				"input_nanos": "0", "output_nanos": "2000000", "cache_read_nanos": "0", "cache_write_nanos": "0",
+			},
+			"rates": []map[string]any{
+				{"component": "output", "period": "", "context_min_tokens": 0},
+			},
+		})
+		assertStatus(t, status, http.StatusBadRequest, raw)
+		if msg := decodeError(t, raw).Error.Message; msg == "" {
+			t.Fatal("400 response must carry an English error message")
+		}
+	})
+
+	t.Run("valid full base works", func(t *testing.T) {
+		status, raw := doRequest(t, srv, http.MethodPost, correctPath, adminToken, map[string]any{
+			"peak_hours": "{}",
+			"base": map[string]any{
+				"input_nanos": "1000", "output_nanos": "2000000", "cache_read_nanos": "300", "cache_write_nanos": "400",
+			},
+			"rates": []map[string]any{},
+		})
+		assertStatus(t, status, http.StatusOK, raw)
+		got := mustDecode[priceCorrectionResp](t, raw)
+		if got.Price.Base.InputNanos != 1000 || got.Price.Base.OutputNanos != 2_000_000 ||
+			got.Price.Base.CacheReadNanos != 300 || got.Price.Base.CacheWriteNanos != 400 {
+			t.Fatalf("corrected base = %+v", got.Price.Base)
 		}
 	})
 

@@ -1001,16 +1001,19 @@ paths:
         `POST` 是**追加新快照（调价）**：只影响 `effective_at` 之后的新请求，不回溯历史；
         要修正已有快照并重算历史请用 `POST /admin/model-prices/{id}/correct`。
         校验规则（400）：`currency` 为三位 ISO 4217（缺省取模型币种）；`effective_at` 为
-        RFC 3339（同模型同生效时刻重复返回 409）；`peak_hours` 校验同下；`base` 的
-        `input_nanos` / `output_nanos` / `cache_read_nanos` / `cache_write_nanos` 与
-        `rates[].amount_nanos` 为合法非负十进制整数字符串；`rates` 可省略或为空数组；
+        RFC 3339（同模型同生效时刻重复返回 409）；`peak_hours` 校验同下；`base` 必填且
+        `input_nanos` / `output_nanos` / `cache_read_nanos` / `cache_write_nanos` 四项必须
+        全部存在且非 null（省略、`null`、`{}` 或任一字段缺失/null 均返回 400），且为合法
+        非负十进制整数字符串，不再有隐式 `"0"` 默认值；`rates` 可省略或为空数组，但每行
+        必须给出非 null 且合法的 `amount_nanos`（缺失/null 返回 400）；
         `component` ∈ `input|output|cache_read|cache_write`；`period` ∈ `""|peak|offpeak`；
         `context_min_tokens >= 0`；同快照内组合重复拒绝。旧六列峰谷价目请求字段不再读取
-        （未知字段忽略，沿用旧请求体会得到全 0 的 `base` 与空 `rates`）。
+        （未知字段忽略；沿用旧请求体因缺少 `base` 返回 400，需改用 `base + rates`）。
 
         `peak_hours` 为 JSON **文本**（不是对象），由服务端校验后规范化落库：
 
-        - 空串、`null`、`{}` 表示无时段配置，落 `{}`；
+        - 空串、字面量字符串 `"null"`、`{}` 表示无时段配置，落 `{}`（JSON `null` 在
+          创建请求中等价于空串，同样表示无时段；在纠错请求中作为缺失必填字段返回 400）；
         - 否则必须形如
           `{"timezone":"Asia/Shanghai","windows":[{"days":[1,2,3,4,5],"start":"09:00","end":"12:00"}]}`；
           `timezone` 为 IANA 名称，`windows` 非空；`days` 取 Go `time.Weekday`
@@ -1106,9 +1109,10 @@ paths:
         `provider_model_id` / `currency` / `effective_at` 不可变更。它与「调价」不同：
         调价应 `POST /admin/provider-models/{id}/prices` 追加新快照（不回溯历史）。
 
-        请求体必须显式给出 `peak_hours`、`base`、`rates`（省略或 `null` 均返回 400，
-        纠错整份替换价目）；若请求中出现 `provider_model_id`、`currency` 或
-        `effective_at` 任一字段即返回 400。字段校验与创建接口完全相同。
+        请求体必须显式给出 `peak_hours`、`base`、`rates`（省略或 JSON `null` 均返回
+        400，纠错整份替换价目）；`base` 四个字段必须全部存在且非 null（`{}` 或部分字段
+        返回 400）；若请求中出现 `provider_model_id`、`currency` 或 `effective_at` 任一
+        字段即返回 400。字段校验与创建接口完全相同。
 
         在单个数据库事务内完成：覆盖更新快照头并替换全部费率行；重算
         `llm_usage_logs WHERE price_id = {id} AND pricing_source = 'computed'` 的行
@@ -1119,8 +1123,12 @@ paths:
         增量更新已存在的 `daily_usage_summaries` 行（仅 `count_toward_quota=true` 且
         `total_tokens > 0` 的行，不新增聚合行）；写入
         `ai_model_price_corrections` 审计行（规范化前后快照 JSON、重算条数、跳过条数、
-        `corrected_at`）。任一步失败整体回滚；提交后立即失效该模型的计价缓存。没有任何
-        用量引用该快照时仍可修正价目本身，计数为 0。响应 `200`。
+        `corrected_at`）。任一步失败整体回滚；提交后立即失效该模型的计价缓存。提交后还会
+        在独立事务中执行一次重同步：重读快照并补扫纠错期间并发落库的自算行，仅更新金额或
+        时段实际变化的行并增量修正日聚合（不写审计行），`resynced_usage_count` 报告该轮
+        更新行数；重同步失败只记警告，因纠错已提交仍返回 `200`；提交后的快照/条数回读
+        失败也记警告并以请求值兜底构造响应，不返回 `500`。没有任何用量引用该快照时仍可
+        修正价目本身，计数为 0。响应 `200`。
       security:
         - bearerAuth: []
       parameters:
@@ -5842,6 +5850,7 @@ components:
       type: object
       description: |
         一条扩展费率行：按 `(component, period, context_min_tokens)` 覆盖基础价。
+        四个字段均必填；`amount_nanos` 缺失、为 null 或非法字符串均返回 400。
         同快照内三键组合不可重复（400）。
       properties:
         component:
@@ -5866,8 +5875,9 @@ components:
       type: object
       description: |
         四个基础单价，单位为「每百万 token 的纳元数」。全部为十进制字符串（`^[0-9]+$`），
-        非负且不超过 int64 上界；数字 JSON 返回 400。缺省字段按 `"0"` 处理；`0` 是合法
-        价格（例如免费模型，或默认免费的 `cache_write`）。
+        非负且不超过 int64 上界；四个字段必须全部给出且非 null，缺失、null、空对象 `{}`
+        或数字 JSON 均返回 400，没有隐式 `"0"` 默认值；`"0"` 仍是合法价格（例如免费模型，
+        或默认免费的 `cache_write`）。
       properties:
         input_nanos:
           type: string
@@ -5966,8 +5976,10 @@ components:
     ModelPriceCreateRequest:
       type: object
       description: |
-        追加一份价目快照（调价：只影响未来请求，不回溯历史）。`base` 缺省字段按 `"0"`
-        处理，`rates` 可省略或为空数组。同一模型同一 `effective_at` 重复追加返回 409。
+        追加一份价目快照（调价：只影响未来请求，不回溯历史）。`base` 必填且四个字段
+        必须全部存在且非 null（省略、`null`、`{}` 或任一字段缺失/null 返回 400），没有
+        隐式 `"0"` 默认值；`rates` 可省略或为空数组，但每行 `amount_nanos` 必填且非 null。
+        同一模型同一 `effective_at` 重复追加返回 409。
       properties:
         currency:
           type: string
@@ -5979,29 +5991,32 @@ components:
           description: RFC 3339 时间戳（必填）
         peak_hours:
           type: string
-          description: 峰谷时段 JSON 文本；空串 / `null` / `{}` = 无时段，结构见 `PeakHours`
+          description: 峰谷时段 JSON 文本；空串、字面量字符串 `"null"`、`{}` = 无时段（JSON `null` 解码为空串），结构见 `PeakHours`
         base:
           $ref: '#/components/schemas/ModelPriceBase'
         rates:
           type: array
+          description: 可省略或为空数组；每行 `amount_nanos` 必填且非 null
           items:
             $ref: '#/components/schemas/ModelPriceRateInput'
-      required: [effective_at]
+      required: [effective_at, base]
 
     ModelPriceCorrectionRequest:
       type: object
       description: |
         价目纠错请求：整份替换快照的可变部分。`peak_hours`、`base`、`rates` 三项必须
-        显式提供（省略或 `null` 返回 400）。`provider_model_id`、`currency`、
-        `effective_at` 不可修改；请求中若出现其中任一字段（无论取值）返回 400。
+        显式提供（省略或 JSON `null` 返回 400）；`base` 四个字段必须全部存在且非 null
+        （`{}` 或部分字段返回 400）。`provider_model_id`、`currency`、`effective_at`
+        不可修改；请求中若出现其中任一字段（无论取值）返回 400。
       properties:
         peak_hours:
           type: string
-          description: 峰谷时段 JSON 文本；空串 / `null` / `{}` = 无时段，结构见 `PeakHours`
+          description: 峰谷时段 JSON 文本；空串、字面量字符串 `"null"`、`{}` = 无时段（JSON `null` 视为缺失必填字段并返回 400），结构见 `PeakHours`
         base:
           $ref: '#/components/schemas/ModelPriceBase'
         rates:
           type: array
+          description: 必填（可为空数组）；每行 `amount_nanos` 必填且非 null
           items:
             $ref: '#/components/schemas/ModelPriceRateInput'
       required: [peak_hours, base, rates]
@@ -6020,7 +6035,11 @@ components:
           type: integer
           format: int64
           description: 因 `pricing_source='upstream'` 跳过、保持金额不变的用量条数
-      required: [price, affected_usage_count, skipped_upstream_count]
+        resynced_usage_count:
+          type: integer
+          format: int64
+          description: 提交后重同步中金额或时段实际变化并更新的自算用量条数（重同步失败时为 0 并记警告，不影响 200）
+      required: [price, affected_usage_count, skipped_upstream_count, resynced_usage_count]
 
     PeakHours:
       type: object

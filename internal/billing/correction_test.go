@@ -168,8 +168,8 @@ func TestCorrectPrice_RecalculatesUsageDailySummaryAndAudit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CorrectPrice: %v", err)
 	}
-	if res.AffectedUsageCount != 1 || res.SkippedUpstreamCount != 1 {
-		t.Fatalf("result = %+v, want affected=1 skipped=1", res)
+	if res.AffectedUsageCount != 1 || res.SkippedUpstreamCount != 1 || res.PeakHoursChanged {
+		t.Fatalf("result = %+v, want affected=1 skipped=1 peak_hours_changed=false", res)
 	}
 
 	computedRows, err := store.ListUsageLogsByPriceSource(ctx, p.ID, model.PricingSourceComputed, 0, 10)
@@ -565,8 +565,8 @@ func TestCorrectPrice_PeakHoursChangeRecomputesPeriod(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CorrectPrice: %v", err)
 	}
-	if res.AffectedUsageCount != 2 {
-		t.Fatalf("affected = %d, want 2", res.AffectedUsageCount)
+	if res.AffectedUsageCount != 2 || !res.PeakHoursChanged {
+		t.Fatalf("result = %+v, want affected=2 peak_hours_changed=true", res)
 	}
 
 	rows, err := store.ListUsageLogsByPriceSource(ctx, p.ID, model.PricingSourceComputed, 0, 10)
@@ -1013,6 +1013,197 @@ func TestCorrectPrice_RollbackOnUnexpectedPricingSource(t *testing.T) {
 	}
 	if n := countRawRows(t, raw, "ai_model_price_corrections"); n != 0 {
 		t.Fatalf("ai_model_price_corrections = %d, want 0", n)
+	}
+}
+
+// 纠错提交后并发落入的自算行由 ResyncPriceUsage 补扫：仅更新发生变化的行并修正日聚合，
+// 不写审计行；再次调用无变化返回 0。
+func TestResyncPriceUsage_UpdatesStragglerAndDailySummary(t *testing.T) {
+	store, raw := newCorrectionTestStore(t)
+	ctx := context.Background()
+	m := createCorrectionModel(t, store, false)
+	p := &model.AIModelPrice{
+		ProviderModelID: m.ID,
+		Currency:        "CNY",
+		EffectiveAt:     time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC),
+		PeakHours:       "{}",
+		BaseOutputNanos: 1_000_000,
+	}
+	if err := store.CreateProviderModelPrice(ctx, p, nil); err != nil {
+		t.Fatalf("create price: %v", err)
+	}
+	created := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
+	initial := &model.LLMUsageLog{
+		APIKeyID:          1,
+		UserID:            1,
+		ProviderModelID:   m.ID,
+		ServiceModelID:    2,
+		GroupID:           3,
+		PromptTokens:      10,
+		CompletionTokens:  100,
+		TotalTokens:       110,
+		CostVendorNanos:   100,
+		CostPlatformNanos: 100,
+		PriceID:           p.ID,
+		PricingPeriod:     model.PricingPeriodOffpeak,
+		PricingSource:     model.PricingSourceComputed,
+		FXRateMicros:      1_000_000,
+		CreatedAt:         created,
+	}
+	initial.SetCountTowardQuota(true)
+	if err := store.InsertUsageLog(ctx, initial); err != nil {
+		t.Fatalf("insert initial usage: %v", err)
+	}
+	if err := store.UpsertDailyUsage(ctx, initial); err != nil {
+		t.Fatalf("upsert initial daily: %v", err)
+	}
+
+	res, err := billing.CorrectPrice(ctx, store, p.ID, billing.PriceCorrection{
+		PeakHours: "{}",
+		Base:      billing.BasePrice{Output: 2_000_000},
+	})
+	if err != nil {
+		t.Fatalf("CorrectPrice: %v", err)
+	}
+	if res.AffectedUsageCount != 1 || res.PeakHoursChanged {
+		t.Fatalf("correct result = %+v, want affected=1 peak_hours_changed=false", res)
+	}
+
+	// 模拟纠错事务提交后才落库的自算行（仍按旧价记账与聚合）。
+	straggler := &model.LLMUsageLog{
+		APIKeyID:          1,
+		UserID:            1,
+		ProviderModelID:   m.ID,
+		ServiceModelID:    2,
+		GroupID:           3,
+		PromptTokens:      10,
+		CompletionTokens:  100,
+		TotalTokens:       110,
+		CostVendorNanos:   100,
+		CostPlatformNanos: 100,
+		PriceID:           p.ID,
+		PricingPeriod:     model.PricingPeriodOffpeak,
+		PricingSource:     model.PricingSourceComputed,
+		FXRateMicros:      1_000_000,
+		CreatedAt:         created,
+	}
+	straggler.SetCountTowardQuota(true)
+	if err := store.InsertUsageLog(ctx, straggler); err != nil {
+		t.Fatalf("insert straggler usage: %v", err)
+	}
+	if err := store.UpsertDailyUsage(ctx, straggler); err != nil {
+		t.Fatalf("upsert straggler daily: %v", err)
+	}
+	if summary := findUsageSummary(t, store, m.ID, 2); summary.CostVendorNanos != 300 || summary.CostPlatformNanos != 300 {
+		t.Fatalf("daily summary before resync = %d/%d, want 300/300", summary.CostVendorNanos, summary.CostPlatformNanos)
+	}
+
+	resynced, err := billing.ResyncPriceUsage(ctx, store, p.ID, false)
+	if err != nil {
+		t.Fatalf("ResyncPriceUsage: %v", err)
+	}
+	if resynced != 1 {
+		t.Fatalf("resynced = %d, want 1", resynced)
+	}
+	rows, err := store.ListUsageLogsByPriceSource(ctx, p.ID, model.PricingSourceComputed, 0, 10)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("rows = %+v err=%v, want 2", rows, err)
+	}
+	for i := range rows {
+		if rows[i].CostVendorNanos != 200 || rows[i].CostPlatformNanos != 200 || rows[i].PricingPeriod != model.PricingPeriodOffpeak {
+			t.Fatalf("row %d after resync = %+v, want 200/200 offpeak", i, rows[i])
+		}
+	}
+	if summary := findUsageSummary(t, store, m.ID, 2); summary.CostVendorNanos != 400 || summary.CostPlatformNanos != 400 {
+		t.Fatalf("daily summary after resync = %d/%d, want 400/400", summary.CostVendorNanos, summary.CostPlatformNanos)
+	}
+	if n := countRawRows(t, raw, "ai_model_price_corrections"); n != 1 {
+		t.Fatalf("ai_model_price_corrections = %d, want 1 (resync must not write audit)", n)
+	}
+
+	resynced, err = billing.ResyncPriceUsage(ctx, store, p.ID, false)
+	if err != nil {
+		t.Fatalf("second ResyncPriceUsage: %v", err)
+	}
+	if resynced != 0 {
+		t.Fatalf("second resynced = %d, want 0", resynced)
+	}
+	if summary := findUsageSummary(t, store, m.ID, 2); summary.CostVendorNanos != 400 || summary.CostPlatformNanos != 400 {
+		t.Fatalf("daily summary after second resync = %d/%d, want 400/400", summary.CostVendorNanos, summary.CostPlatformNanos)
+	}
+}
+
+// recheckPeak=true 时按当前快照的 peak_hours 与当前日历重判时段并重算金额。
+func TestResyncPriceUsage_RecheckPeak(t *testing.T) {
+	store, _ := newCorrectionTestStore(t)
+	ctx := context.Background()
+	m := createCorrectionModel(t, store, true)
+	schedule := `{"timezone":"UTC","windows":[{"days":[1],"start":"09:00","end":"12:00"}]}`
+	p := &model.AIModelPrice{
+		ProviderModelID: m.ID,
+		Currency:        "CNY",
+		EffectiveAt:     time.Date(2026, 10, 31, 0, 0, 0, 0, time.UTC),
+		PeakHours:       schedule,
+		BaseOutputNanos: 1_000_000,
+	}
+	rates := []model.AIModelPriceRate{
+		{Component: "output", Period: "peak", ContextMinTokens: 0, AmountNanos: 3_000_000},
+		{Component: "output", Period: "offpeak", ContextMinTokens: 0, AmountNanos: 1_000_000},
+	}
+	if err := store.CreateProviderModelPrice(ctx, p, rates); err != nil {
+		t.Fatalf("create price: %v", err)
+	}
+	// 2026-11-02 是周一，UTC 10:00 命中 peak 窗口。
+	created := time.Date(2026, 11, 2, 10, 0, 0, 0, time.UTC)
+	row := &model.LLMUsageLog{
+		APIKeyID:          1,
+		UserID:            1,
+		ProviderModelID:   m.ID,
+		ServiceModelID:    2,
+		PromptTokens:      10,
+		CompletionTokens:  100,
+		TotalTokens:       110,
+		CostVendorNanos:   100,
+		CostPlatformNanos: 100,
+		PriceID:           p.ID,
+		PricingPeriod:     model.PricingPeriodOffpeak,
+		PricingSource:     model.PricingSourceComputed,
+		FXRateMicros:      1_000_000,
+		CreatedAt:         created,
+	}
+	row.SetCountTowardQuota(true)
+	if err := store.InsertUsageLog(ctx, row); err != nil {
+		t.Fatalf("insert usage: %v", err)
+	}
+	if err := store.UpsertDailyUsage(ctx, row); err != nil {
+		t.Fatalf("upsert daily: %v", err)
+	}
+
+	resynced, err := billing.ResyncPriceUsage(ctx, store, p.ID, false)
+	if err != nil {
+		t.Fatalf("ResyncPriceUsage without recheck: %v", err)
+	}
+	if resynced != 0 {
+		t.Fatalf("resynced without recheck = %d, want 0", resynced)
+	}
+	resynced, err = billing.ResyncPriceUsage(ctx, store, p.ID, true)
+	if err != nil {
+		t.Fatalf("ResyncPriceUsage with recheck: %v", err)
+	}
+	if resynced != 1 {
+		t.Fatalf("resynced with recheck = %d, want 1", resynced)
+	}
+	rows, err := store.ListUsageLogsByPriceSource(ctx, p.ID, model.PricingSourceComputed, 0, 10)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("rows = %+v err=%v", rows, err)
+	}
+	if rows[0].PricingPeriod != model.PricingPeriodPeak ||
+		rows[0].CostVendorNanos != 300 || rows[0].CostPlatformNanos != 300 {
+		t.Fatalf("row after recheck = period %q costs %d/%d, want peak 300/300",
+			rows[0].PricingPeriod, rows[0].CostVendorNanos, rows[0].CostPlatformNanos)
+	}
+	if summary := findUsageSummary(t, store, m.ID, 2); summary.CostVendorNanos != 300 || summary.CostPlatformNanos != 300 {
+		t.Fatalf("daily summary after recheck = %d/%d, want 300/300", summary.CostVendorNanos, summary.CostPlatformNanos)
 	}
 }
 

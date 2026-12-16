@@ -32,10 +32,12 @@ type PriceCorrection struct {
 	Rates     []Rate
 }
 
-// PriceCorrectionResult 是一次纠错的结果计数：实际重算的自算明细条数与跳过的上游自报条数。
+// PriceCorrectionResult 是一次纠错的结果计数：实际重算的自算明细条数、跳过的上游自报条数，
+// 以及 peak_hours 是否变化（变化时调用方需在提交后重同步并发补扫并重判时段）。
 type PriceCorrectionResult struct {
 	AffectedUsageCount   int64
 	SkippedUpstreamCount int64
+	PeakHoursChanged     bool
 }
 
 // correctionBatchSize 是回溯扫描/更新历史用量明细的分批大小（按 id 升序游标）。
@@ -191,88 +193,27 @@ func CorrectPrice(ctx context.Context, store *model.Store, priceID uint, in Pric
 		}
 
 		peakChanged := oldHeader.PeakHours != in.PeakHours
+		res.PeakHoursChanged = peakChanged
 		var cal Calendar
 		if peakChanged {
-			minAt, maxAt, ok, err := tx.UsageLogCreatedRangeByPriceID(ctx, priceID, model.PricingSourceComputed)
+			cal, err = loadCorrectionCalendar(ctx, tx, priceID)
 			if err != nil {
 				return err
 			}
-			overrides := map[string]bool{}
-			if ok {
-				days, err := tx.ListBillingCalendarDays(ctx, minAt.Add(-48*time.Hour), maxAt)
-				if err != nil {
-					return err
-				}
-				for i := range days {
-					overrides[days[i].Date.Format(calendarDateLayout)] = days[i].IsWorkday
-				}
-			}
-			cal = NewCalendar(overrides)
 		}
-
-		deltas := make(map[dailyDeltaKey]model.DailyUsageCostDelta)
-		var affected int64
-		afterID := uint(0)
-		for {
-			rows, err := tx.ListUsageLogsByPriceSource(ctx, priceID, model.PricingSourceComputed, afterID, correctionBatchSize)
-			if err != nil {
-				return err
-			}
-			if len(rows) == 0 {
-				break
-			}
-			for i := range rows {
-				row := rows[i]
-				tok := ToTokens(row.PromptCacheReadTokens, row.PromptCacheWriteTokens, row.PromptTokens, row.CompletionTokens)
-				period := row.PricingPeriod
-				if peakChanged && period != "" {
-					// 不可评估时保持 peak：与数据面一致 fail-closed 取高峰价。
-					period = model.PricingPeriodPeak
-					if peak, evaluable := IsPeak(row.CreatedAt, newSchedule, cal); evaluable && !peak {
-						period = model.PricingPeriodOffpeak
-					}
-				}
-				vendor := CostNanos(tok, in.Base, in.Rates, period)
-				platform := int64(0)
-				if row.FXRateMicros > 0 {
-					platform = ConvertNanos(vendor, row.FXRateMicros)
-				}
-				if err := tx.UpdateUsageLogCosts(ctx, row.ID, priceID, vendor, platform, period); err != nil {
-					return err
-				}
-				if row.CountsTowardQuota() && row.TotalTokens > 0 {
-					key := dailyDeltaKey{
-						Date:            model.LocalDate(row.CreatedAt),
-						UserID:          row.UserID,
-						APIKeyID:        row.APIKeyID,
-						ProviderModelID: row.ProviderModelID,
-						ServiceModelID:  row.ServiceModelID,
-					}
-					d := deltas[key]
-					d.Date = key.Date
-					d.UserID = key.UserID
-					d.APIKeyID = key.APIKeyID
-					d.ProviderModelID = key.ProviderModelID
-					d.ServiceModelID = key.ServiceModelID
-					d.VendorNanos += vendor - row.CostVendorNanos
-					d.PlatformNanos += platform - row.CostPlatformNanos
-					deltas[key] = d
-				}
-				affected++
-				afterID = row.ID
-			}
+		affected, err := recomputeComputedUsage(ctx, tx, priceID, usageRecalcConfig{
+			base:            in.Base,
+			rates:           in.Rates,
+			recheckPeak:     peakChanged,
+			schedule:        newSchedule,
+			calendar:        cal,
+			updateUnchanged: true,
+		})
+		if err != nil {
+			return err
 		}
 		res.AffectedUsageCount = affected
 		res.SkippedUpstreamCount = skippedUpstream
-
-		orderedDeltas := make([]model.DailyUsageCostDelta, 0, len(deltas))
-		for _, d := range deltas {
-			orderedDeltas = append(orderedDeltas, d)
-		}
-		// 排序统一由 ApplyDailyUsageCostDeltas 按聚合键完成。
-		if err := tx.ApplyDailyUsageCostDeltas(ctx, orderedDeltas); err != nil {
-			return err
-		}
 
 		afterHeader := oldHeader
 		afterHeader.PeakHours = in.PeakHours
@@ -295,4 +236,155 @@ func CorrectPrice(ctx context.Context, store *model.Store, priceID uint, in Pric
 		return PriceCorrectionResult{}, err
 	}
 	return res, nil
+}
+
+// usageRecalcConfig 描述一次按当前价目快照重算自算用量的参数。
+type usageRecalcConfig struct {
+	base            BasePrice
+	rates           []Rate
+	recheckPeak     bool
+	schedule        PeakSchedule
+	calendar        Calendar
+	updateUnchanged bool
+}
+
+// loadCorrectionCalendar 读取与某价目快照历史自算用量时间范围匹配的计费日历。
+func loadCorrectionCalendar(ctx context.Context, tx *model.Store, priceID uint) (Calendar, error) {
+	minAt, maxAt, ok, err := tx.UsageLogCreatedRangeByPriceID(ctx, priceID, model.PricingSourceComputed)
+	if err != nil {
+		return nil, err
+	}
+	overrides := map[string]bool{}
+	if ok {
+		days, err := tx.ListBillingCalendarDays(ctx, minAt.Add(-48*time.Hour), maxAt)
+		if err != nil {
+			return nil, err
+		}
+		for i := range days {
+			overrides[days[i].Date.Format(calendarDateLayout)] = days[i].IsWorkday
+		}
+	}
+	return NewCalendar(overrides), nil
+}
+
+// recomputeComputedUsage 分批重算某价目快照下 pricing_source='computed' 的用量明细并增量更新日聚合。
+// updateUnchanged=true 时更新所有自算行并全部计数（纠错语义）；false 时只更新金额或时段
+// 实际发生变化的行并只计数这些行（提交后补扫语义）。
+func recomputeComputedUsage(ctx context.Context, tx *model.Store, priceID uint, cfg usageRecalcConfig) (int64, error) {
+	deltas := make(map[dailyDeltaKey]model.DailyUsageCostDelta)
+	var affected int64
+	afterID := uint(0)
+	for {
+		rows, err := tx.ListUsageLogsByPriceSource(ctx, priceID, model.PricingSourceComputed, afterID, correctionBatchSize)
+		if err != nil {
+			return 0, err
+		}
+		if len(rows) == 0 {
+			break
+		}
+		for i := range rows {
+			row := rows[i]
+			tok := ToTokens(row.PromptCacheReadTokens, row.PromptCacheWriteTokens, row.PromptTokens, row.CompletionTokens)
+			period := row.PricingPeriod
+			if cfg.recheckPeak && period != "" {
+				// 不可评估时保持 peak：与数据面一致 fail-closed 取高峰价。
+				period = model.PricingPeriodPeak
+				if peak, evaluable := IsPeak(row.CreatedAt, cfg.schedule, cfg.calendar); evaluable && !peak {
+					period = model.PricingPeriodOffpeak
+				}
+			}
+			vendor := CostNanos(tok, cfg.base, cfg.rates, period)
+			platform := int64(0)
+			if row.FXRateMicros > 0 {
+				platform = ConvertNanos(vendor, row.FXRateMicros)
+			}
+			changed := vendor != row.CostVendorNanos || platform != row.CostPlatformNanos || period != row.PricingPeriod
+			if cfg.updateUnchanged || changed {
+				if err := tx.UpdateUsageLogCosts(ctx, row.ID, priceID, vendor, platform, period); err != nil {
+					return 0, err
+				}
+				if row.CountsTowardQuota() && row.TotalTokens > 0 {
+					key := dailyDeltaKey{
+						Date:            model.LocalDate(row.CreatedAt),
+						UserID:          row.UserID,
+						APIKeyID:        row.APIKeyID,
+						ProviderModelID: row.ProviderModelID,
+						ServiceModelID:  row.ServiceModelID,
+					}
+					d := deltas[key]
+					d.Date = key.Date
+					d.UserID = key.UserID
+					d.APIKeyID = key.APIKeyID
+					d.ProviderModelID = key.ProviderModelID
+					d.ServiceModelID = key.ServiceModelID
+					d.VendorNanos += vendor - row.CostVendorNanos
+					d.PlatformNanos += platform - row.CostPlatformNanos
+					deltas[key] = d
+				}
+				affected++
+			}
+			afterID = row.ID
+		}
+	}
+	orderedDeltas := make([]model.DailyUsageCostDelta, 0, len(deltas))
+	for _, d := range deltas {
+		orderedDeltas = append(orderedDeltas, d)
+	}
+	// 排序统一由 ApplyDailyUsageCostDeltas 按聚合键完成。
+	if err := tx.ApplyDailyUsageCostDeltas(ctx, orderedDeltas); err != nil {
+		return 0, err
+	}
+	return affected, nil
+}
+
+// ResyncPriceUsage 在独立事务里按当前价目快照重算该价目下 pricing_source='computed' 的历史
+// 用量明细，仅更新金额或时段实际发生变化的行并增量修正日聚合；不写纠错审计行。
+// 用于纠错提交后的并发补扫：纠错事务期间新落库的自算行也能按新价目修正。
+// recheckPeak 为 true 时，对记录时段非空的行按当前 peak_hours 与当前计费日历重新判定峰谷。
+func ResyncPriceUsage(ctx context.Context, store *model.Store, priceID uint, recheckPeak bool) (int64, error) {
+	var resynced int64
+	err := store.WithTx(ctx, func(tx *model.Store) error {
+		header, err := tx.GetProviderModelPriceForUpdate(ctx, priceID)
+		if err != nil {
+			return err
+		}
+		rateRows, err := tx.ListAIModelPriceRates(ctx, priceID)
+		if err != nil {
+			return err
+		}
+		var schedule PeakSchedule
+		var cal Calendar
+		if recheckPeak {
+			normalized, err := NormalizePeakHours(header.PeakHours)
+			if err != nil {
+				return fmt.Errorf("invalid stored peak_hours for price %d: %w", priceID, err)
+			}
+			schedule, err = ParsePeakSchedule(normalized)
+			if err != nil {
+				return fmt.Errorf("parse stored peak_hours for price %d: %w", priceID, err)
+			}
+			cal, err = loadCorrectionCalendar(ctx, tx, priceID)
+			if err != nil {
+				return err
+			}
+		}
+		resynced, err = recomputeComputedUsage(ctx, tx, priceID, usageRecalcConfig{
+			base: BasePrice{
+				Input:      header.BaseInputNanos,
+				Output:     header.BaseOutputNanos,
+				CacheRead:  header.BaseCacheReadNanos,
+				CacheWrite: header.BaseCacheWriteNanos,
+			},
+			rates:           convertRates(rateRows),
+			recheckPeak:     recheckPeak,
+			schedule:        schedule,
+			calendar:        cal,
+			updateUnchanged: false,
+		})
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	return resynced, nil
 }

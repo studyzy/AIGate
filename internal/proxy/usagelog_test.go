@@ -287,7 +287,7 @@ func TestUsageWriter_MissingRateKeepsVendorCost(t *testing.T) {
 	}
 }
 
-// TestUsageWriter_ReportedCostPreferred 覆盖上游自报优先：自报 0.5 单位 = 500000 微元，
+// TestUsageWriter_ReportedCostPreferred 覆盖上游自报优先：自报 0.5 单位 = 500000000 纳元，
 // 不得被空闲价目自算的 4000 覆盖。
 func TestUsageWriter_ReportedCostPreferred(t *testing.T) {
 	store, _ := newTestStore(t)

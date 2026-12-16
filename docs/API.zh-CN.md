@@ -1914,7 +1914,7 @@ API 里所有金额都是**整数纳元**（字段后缀 `_nanos`），1 纳元 
 - `days` 用 Go `time.Weekday` 编号（`0` = 周日 … `6` = 周六），指窗口**开始**的那一天。
 - `start`/`end` 为 `HH:MM`（`24:00` 合法）。区间半开 `[start, end)`；`end <= start`
   表示跨午夜，此时次日 `[00:00, end)` 也算。
-- `{}`（或空串 / `null`）表示无时段配置。
+- `{}`、空串与字面量字符串 `"null"` 均表示无时段配置；JSON `null` 在纠错请求中作为缺失必填字段返回 `400`（创建时解码为空串，同样表示无时段）。
 - **计费日历**修正星期规则：登记 `is_workday: false` 的日期（节假日）整日判为非高峰，
   登记 `true` 的（调休上班）照常按工作日判定。未登记的日期回落到「周一至周五为工作日」。
 - 管理面写入时会拒绝无法评估的 `peak_hours`（时区非法、时钟串格式错、`days` 不可用），
@@ -1927,7 +1927,7 @@ API 里所有金额都是**整数纳元**（字段后缀 `_nanos`），1 纳元 
 | `GET /admin/provider-models/{id}/prices` | 列价目快照，新版本在前：`{"prices": [...]}`。每份快照含 `base`、`rates` 与 `usage_count`。 |
 | `POST /admin/provider-models/{id}/prices` | **追加**一份快照（调价，不影响历史）；成功返回 `201` 与价目行。`effective_at`（RFC 3339）必填；`currency` 缺省取模型币种；同模型同 `effective_at` 重复追加返回 `409`。 |
 | `DELETE /admin/model-prices/{id}` | 按**价目行** id 删除：`{"ok": true}`。若任何 `llm_usage_logs.price_id = id` 的用量行引用该快照，返回 `409`（`price snapshot has billed usage; correct it instead of deleting`）；未被引用的快照仍可删除，已有纠错审计行不删除。 |
-| `POST /admin/model-prices/{id}/correct` | **纠错**已有快照并回溯重算历史自算用量；请求体必须显式给出 `peak_hours`、`base`、`rates`（见下），成功返回 `200` 与 `{"price", "affected_usage_count", "skipped_upstream_count"}`；价目不存在返回 `404`。 |
+| `POST /admin/model-prices/{id}/correct` | **纠错**已有快照并回溯重算历史自算用量；请求体必须显式给出 `peak_hours`、`base`、`rates`（见下），成功返回 `200` 与 `{"price", "affected_usage_count", "skipped_upstream_count", "resynced_usage_count"}`；价目不存在返回 `404`。 |
 | `GET /admin/billing-calendar?year=2026[&month=10]` | 该年（或该月）已登记的日期：`{"year": 2026, "days": [...]}`。`year` 缺省取业务时区当年。 |
 | `PUT /admin/billing-calendar` | 按日期 upsert：`{"days": [{"date": "2026-10-01", "is_workday": false, "note": "国庆"}]}`。数组不可为空、`date` 不可重复、`is_workday` 每条必填；响应用同一形状。 |
 | `DELETE /admin/billing-calendar/{date}` | 删除某天（`YYYY-MM-DD`）的登记：`{"ok": true}`。 |
@@ -1940,18 +1940,24 @@ API 里所有金额都是**整数纳元**（字段后缀 `_nanos`），1 纳元 
 - `currency`：ISO 4217 三位字母（大小写不敏感，落库大写）；创建时缺省取模型当前币种，
   两处都没有或非法 → `400`；纠错不可修改。
 - `effective_at`：RFC 3339 时间戳必填；同一模型同一 `effective_at` 重复返回 `409`；纠错不可修改。
-- `peak_hours`：JSON 字符串；空串 / `null` / `{}` 表示无时段，其余须可评估（上述规则）。
-- `base`：`input_nanos` / `output_nanos` / `cache_read_nanos` / `cache_write_nanos`
-  必须是合法非负十进制整数字符串（`^[0-9]+$` 且不超过 int64）；JSON 数字、负数、非法
-  字符串均 `400`；创建时省略的字段按 `"0"` 处理。
-- `rates`：创建时可省略或为空数组；每行 `component` ∈ `input|output|cache_read|cache_write`，
-  `period` ∈ `""|peak|offpeak`，`context_min_tokens` 为整数且 `>= 0`，`amount_nanos`
-  为非负十进制整数字符串；同一快照内 `(component, period, context_min_tokens)` 重复 `400`。
+- `peak_hours`：JSON 字符串；空串、字面量字符串 `"null"` 与 `{}` 表示无时段，其余须
+  可评估（上述规则）。JSON `null` 在纠错请求中作为缺失必填字段返回 `400`；创建时解码为
+  空串（同样表示无时段）。
+- `base`：创建与纠错均必填；必须是 JSON 对象且 `input_nanos` / `output_nanos` /
+  `cache_read_nanos` / `cache_write_nanos` 四个字段全部存在且非 null（省略、`null`、
+  `{}` 或任一字段缺失/null 均返回 `400`）。每个值必须是合法非负十进制整数字符串
+  （`^[0-9]+$` 且不超过 int64）；JSON 数字、负数、非法字符串均 `400`。不再有隐式零默认值。
+- `rates`：创建时可省略或为空数组（纠错时必须提供）；每行要求 `component` ∈
+  `input|output|cache_read|cache_write`，`period` ∈ `""|peak|offpeak`，
+  `context_min_tokens` 为整数且 `>= 0`，`amount_nanos` 为非 null 的非负十进制整数字符串
+  （缺失或 null 的 `amount_nanos` 返回 `400`）；同一快照内
+  `(component, period, context_min_tokens)` 重复 `400`。
 - 纠错额外要求：`peak_hours`、`base`、`rates` 三项都必须显式提供（省略或 `null` 返回
-  `400`，整份替换，不会静默按零值落库）；请求中若出现 `provider_model_id`、`currency`
-  或 `effective_at` 任一字段（无论取值）返回 `400`。
-- 旧六列峰谷价目请求字段不再被读取：未知 JSON 字段会被忽略，沿用旧请求体会得到空的
-  `base`（全 `0`）与 `rates: []`，请改用 `base + rates`。
+  `400`，整份替换，不会静默按零值落库）；`base` 四个字段必须全部提供且非 null（部分
+  字段或 `{}` 返回 `400`）；请求中若出现 `provider_model_id`、`currency` 或
+  `effective_at` 任一字段（无论取值）返回 `400`。
+- 旧六列峰谷价目请求字段不再被读取：未知 JSON 字段会被忽略；沿用旧请求体因缺少 `base`
+  会返回 `400`，请改用 `base + rates`。
 
 价目对象字段：`id`、`provider_model_id`、`currency`、`effective_at`、`peak_hours`、
 `base`、`rates`（每行含 `id`）、`usage_count`（引用该快照的用量明细条数；列表与纠错
@@ -1974,6 +1980,12 @@ API 里所有金额都是**整数纳元**（字段后缀 `_nanos`），1 纳元 
   `count_toward_quota=true` 且 `total_tokens > 0` 的行；不新增聚合行）。
 - 写入 `ai_model_price_corrections` 审计行：规范化前后快照 JSON、`affected_usage_count`、
   `skipped_upstream_count`、`corrected_at`；审计只追加，不随价目/模型删除而删除。
+- 纠错事务提交后，handler 先失效该模型缓存，再在独立事务中执行提交后重同步：重新读取
+  修正后的快照并再次扫描自算行（兜住纠错事务期间并发落库的行），按记录的
+  `pricing_period` 重算（`peak_hours` 变化时重判峰谷），仅更新金额或时段实际变化的行，
+  按差额增量修正日聚合，且不写审计行；`resynced_usage_count` 给出该轮更新的行数。
+  重同步失败只记服务端警告，因纠错已提交仍返回 `200`；提交后的快照/用量条数回读失败同样
+  记警告并以请求值兜底构造响应，不返回 `500`。
 - 无任何用量引用该快照时仍可纠错，计数为 `0`。
 
 `rate_micros` 的含义是「1 单位 `from_currency` = `rate_micros/1e6` 单位 `to_currency`」
@@ -2063,7 +2075,8 @@ API 里所有金额都是**整数纳元**（字段后缀 `_nanos`），1 纳元 
     "created_at": "2026-12-16T01:02:03Z"
   },
   "affected_usage_count": 10,
-  "skipped_upstream_count": 2
+  "skipped_upstream_count": 2,
+  "resynced_usage_count": 0
 }
 ```
 

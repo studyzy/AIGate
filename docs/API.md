@@ -1933,7 +1933,7 @@ that references it.
   the window **starts**.
 - `start`/`end` are `HH:MM` (`24:00` is valid). The interval is half-open `[start, end)`;
   `end <= start` wraps past midnight, and the next day's `[00:00, end)` also counts.
-- `{}` (or an empty string / `null`) means "no schedule".
+- `{}`, an empty string, and the literal string `"null"` all mean "no schedule"; a JSON `null` is rejected on correction as a missing required field (on create it decodes as an empty string, also meaning no schedule).
 - The **billing calendar** overrides the weekday rule: a date registered with
   `is_workday: false` is never peak (holidays), a date registered `true` stays a working day
   (make-up working days). Unregistered dates fall back to Monday–Friday = working day.
@@ -1947,7 +1947,7 @@ that references it.
 | `GET /admin/provider-models/{id}/prices` | List price snapshots, newest first: `{"prices": [...]}`. Each snapshot carries `base`, `rates`, and `usage_count`. |
 | `POST /admin/provider-models/{id}/prices` | **Append** a snapshot (price adjustment; never rewrites history); `201` with the price row. `effective_at` (RFC 3339) is required; `currency` defaults to the model's. A duplicate `effective_at` for the same model returns `409`. |
 | `DELETE /admin/model-prices/{id}` | Delete a price row by **price** id: `{"ok": true}`. If any `llm_usage_logs.price_id = id` row references it, returns `409` (`price snapshot has billed usage; correct it instead of deleting`); unreferenced snapshots remain deletable and existing correction audit rows are never deleted. |
-| `POST /admin/model-prices/{id}/correct` | **Correct** an existing snapshot and recompute the historical computed usage that references it; the request must explicitly provide `peak_hours`, `base`, and `rates` (see below), responds `200` with `{"price", "affected_usage_count", "skipped_upstream_count"}`; unknown price returns `404`. |
+| `POST /admin/model-prices/{id}/correct` | **Correct** an existing snapshot and recompute the historical computed usage that references it; the request must explicitly provide `peak_hours`, `base`, and `rates` (see below), responds `200` with `{"price", "affected_usage_count", "skipped_upstream_count", "resynced_usage_count"}`; unknown price returns `404`. |
 | `GET /admin/billing-calendar?year=2026[&month=10]` | Registered dates for the year (or month): `{"year": 2026, "days": [...]}`. `year` defaults to the current business-timezone year. |
 | `PUT /admin/billing-calendar` | Upsert by date: `{"days": [{"date": "2026-10-01", "is_workday": false, "note": "国庆"}]}`. Non-empty array, unique dates, `is_workday` required on every entry; responds with the same shape. |
 | `DELETE /admin/billing-calendar/{date}` | Remove the override for a `YYYY-MM-DD` date: `{"ok": true}`. |
@@ -1961,23 +1961,28 @@ Validation shared by create and correction (English messages, always `400`):
   the model's current currency; missing/invalid in both places is `400`; immutable on correction.
 - `effective_at`: required RFC 3339 timestamp; duplicate `effective_at` for the same model is
   `409`; immutable on correction.
-- `peak_hours`: JSON string; empty string / `null` / `{}` means no schedule, otherwise it
-  must be evaluable (rules above).
-- `base`: `input_nanos` / `output_nanos` / `cache_read_nanos` / `cache_write_nanos`
-  must be valid non-negative decimal integer strings (`^[0-9]+$` and within int64); JSON
-  numbers, negatives and malformed strings are `400`; fields omitted on create default to
-  `"0"`.
-- `rates`: may be omitted or `[]` on create; each row has `component` ∈
-  `input|output|cache_read|cache_write`, `period` ∈ `""|peak|offpeak`,
-  `context_min_tokens` integer `>= 0`, and `amount_nanos` non-negative decimal integer
-  string; duplicate `(component, period, context_min_tokens)` in one snapshot is `400`.
+- `peak_hours`: JSON string; empty string, the literal string `"null"`, and `{}`
+  mean no schedule, otherwise it must be evaluable (rules above). A JSON `null` is rejected
+  on correction as a missing required field; on create it decodes as an empty string (no
+  schedule).
+- `base`: required on create and correction; must be a JSON object with all four fields
+  `input_nanos` / `output_nanos` / `cache_read_nanos` / `cache_write_nanos` present and
+  non-null (omitted, `null`, `{}`, or any missing/null field is `400`). Each value must be
+  a valid non-negative decimal integer string (`^[0-9]+$` and within int64); JSON numbers,
+  negatives and malformed strings are `400`. There are no implicit zero defaults.
+- `rates`: may be omitted or `[]` on create (on correction it must be present); each row
+  requires `component` ∈ `input|output|cache_read|cache_write`, `period` ∈
+  `""|peak|offpeak`, `context_min_tokens` integer `>= 0`, and a non-null
+  `amount_nanos` non-negative decimal integer string (missing or `null` `amount_nanos` is
+  `400`); duplicate `(component, period, context_min_tokens)` in one snapshot is `400`.
 - Correction additionally requires `peak_hours`, `base`, and `rates` explicitly (omitted or
-  `null` is `400`; the whole price is replaced, never silently zeroed), and rejects any
+  `null` is `400`; the whole price is replaced, never silently zeroed), requires all four
+  `base` fields present and non-null (partial or `{}` base is `400`), and rejects any
   request that contains `provider_model_id`, `currency`, or `effective_at` (regardless of
   value) with `400`.
 - The old six peak/off-peak price request fields are no longer read: unknown JSON fields are
-  ignored, so an old request body yields an empty `base` (all zeros) and `rates: []`. Switch
-  clients to `base + rates`.
+  ignored, and a legacy body without `base` now returns `400` because `base` is required.
+  Switch clients to `base + rates`.
 
 Price object fields: `id`, `provider_model_id`, `currency`, `effective_at`,
 `peak_hours`, `base`, `rates` (each row includes `id`), `usage_count` (number of usage
@@ -2006,7 +2011,17 @@ after commit:
 - Appends an `ai_model_price_corrections` audit row with normalized before/after snapshot
   JSON, `affected_usage_count`, `skipped_upstream_count`, and `corrected_at`; the audit is
   append-only and is not deleted with the price or model.
-- Correcting a snapshot with no usage still updates the snapshot; both counts are `0`.
+- After the correction transaction commits, the handler invalidates the model cache and
+  runs a post-commit resync in a fresh transaction: it re-reads the corrected snapshot,
+  scans computed rows again (catching rows accounted concurrently while the correction
+  ran), recomputes them from the stored `pricing_period` (re-evaluating peak/off-peak when
+  `peak_hours` changed), updates only rows whose vendor/platform/period actually changed,
+  applies the daily-summary deltas, and writes no audit row. `resynced_usage_count`
+  reports how many rows this pass updated. A resync failure is logged as a warning and the
+  request still returns `200` because the correction is already committed; likewise
+  post-commit snapshot/count read failures fall back to a response built from the request
+  (logging a warning) instead of returning `500`.
+- Correcting a snapshot with no usage still updates the snapshot; all counts are `0`.
 
 `rate_micros` reads "1 unit of `from_currency` = `rate_micros/1e6` units of `to_currency`"
 (the usual FX quotation, applied as a multiplication). It must be between `1` and
@@ -2097,7 +2112,8 @@ required):
     "created_at": "2026-12-16T01:02:03Z"
   },
   "affected_usage_count": 10,
-  "skipped_upstream_count": 2
+  "skipped_upstream_count": 2,
+  "resynced_usage_count": 0
 }
 ```
 
