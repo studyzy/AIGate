@@ -96,7 +96,7 @@ type RouteResult struct {
 // 加策略时前端无需改动，只要字段类型是已支持的几种之一。
 type StrategyConfigField struct {
 	Key         string   `json:"key"`
-	Type        string   `json:"type"` // string | int | bool | enum | model
+	Type        string   `json:"type"` // string | int | bool | enum | model | json
 	Title       string   `json:"title"`
 	Description string   `json:"description,omitempty"`
 	Default     any      `json:"default,omitempty"`

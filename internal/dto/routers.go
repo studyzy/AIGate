@@ -29,7 +29,7 @@ var ErrUnknownStrategy = errors.New("unknown routing strategy")
 // RouterStrategyField 是策略配置里的一个字段。
 type RouterStrategyField struct {
 	Key         string   `json:"key"`
-	Type        string   `json:"type"` // string | int | bool | enum | model
+	Type        string   `json:"type"` // string | int | bool | enum | model | json
 	Title       string   `json:"title"`
 	Description string   `json:"description,omitempty"`
 	Default     any      `json:"default,omitempty"`
