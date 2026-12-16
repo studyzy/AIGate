@@ -98,6 +98,11 @@ type PriceSnapshot struct {
 var validRateComponents = map[string]bool{"input": true, "output": true, "cache_read": true, "cache_write": true}
 var validRatePeriods = map[string]bool{"": true, "peak": true, "offpeak": true}
 
+// NewValidationError 构造参数校验错误，供其他包（如 billing 纠错服务）复用同一 400 语义。
+func NewValidationError(format string, args ...any) error {
+	return invalidInput(format, args...)
+}
+
 // ValidatePriceRates 校验收费率行：枚举、非负、组合不重复。
 func ValidatePriceRates(rates []AIModelPriceRate) error {
 	seen := make(map[string]bool, len(rates))
@@ -392,6 +397,179 @@ func (s *Store) ListCurrencyRates(ctx context.Context, from, to string) ([]Curre
 func (s *Store) DeleteCurrencyRate(ctx context.Context, id uint) error {
 	if err := s.db.WithContext(ctx).Delete(&CurrencyRate{}, id).Error; err != nil {
 		return fmt.Errorf("delete currency rate: %w", err)
+	}
+	return nil
+}
+
+// ---- 价目纠错事务方法 ----
+
+// GetProviderModelPriceForUpdate 按 ID 读取价目快照规则头并加行锁（MySQL 用 SELECT ... FOR UPDATE；
+// SQLite 依赖单写事务，不加锁子句）。查不到返回包装后的 gorm.ErrRecordNotFound。
+func (s *Store) GetProviderModelPriceForUpdate(ctx context.Context, id uint) (AIModelPrice, error) {
+	q := s.db.WithContext(ctx)
+	if s.db.Dialector.Name() == "mysql" {
+		q = q.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	var price AIModelPrice
+	if err := q.First(&price, id).Error; err != nil {
+		return AIModelPrice{}, fmt.Errorf("get provider model price for update: %w", err)
+	}
+	return price, nil
+}
+
+// ListAIModelPriceRates 列出某价目快照的全部费率行（按组件、时段、档位升序）。
+func (s *Store) ListAIModelPriceRates(ctx context.Context, priceID uint) ([]AIModelPriceRate, error) {
+	var rates []AIModelPriceRate
+	if err := s.db.WithContext(ctx).
+		Where("price_id = ?", priceID).
+		Order("component ASC, period ASC, context_min_tokens ASC").
+		Find(&rates).Error; err != nil {
+		return nil, fmt.Errorf("list ai model price rates: %w", err)
+	}
+	if rates == nil {
+		rates = []AIModelPriceRate{}
+	}
+	return rates, nil
+}
+
+// UpdateAIModelPriceForCorrection 覆盖更新价目快照的 peak_hours 与 4 个基础价列（仅纠错路径使用）。
+func (s *Store) UpdateAIModelPriceForCorrection(ctx context.Context, id uint, peakHours string, baseInput, baseOutput, baseCacheRead, baseCacheWrite int64) error {
+	err := s.db.WithContext(ctx).Model(&AIModelPrice{}).
+		Where("id = ?", id).
+		Updates(map[string]any{
+			"peak_hours":             peakHours,
+			"base_input_nanos":       baseInput,
+			"base_output_nanos":      baseOutput,
+			"base_cache_read_nanos":  baseCacheRead,
+			"base_cache_write_nanos": baseCacheWrite,
+		}).Error
+	if err != nil {
+		return fmt.Errorf("update ai model price for correction: %w", err)
+	}
+	return nil
+}
+
+// ReplaceAIModelPriceRates 删除某价目快照的全部旧费率行并批量插入新行；空 rates 仅删不插。
+func (s *Store) ReplaceAIModelPriceRates(ctx context.Context, priceID uint, rates []AIModelPriceRate) error {
+	db := s.db.WithContext(ctx)
+	if err := db.Where("price_id = ?", priceID).Delete(&AIModelPriceRate{}).Error; err != nil {
+		return fmt.Errorf("delete ai model price rates: %w", err)
+	}
+	if len(rates) == 0 {
+		return nil
+	}
+	rows := make([]AIModelPriceRate, 0, len(rates))
+	for _, r := range rates {
+		rows = append(rows, AIModelPriceRate{
+			PriceID:          priceID,
+			Component:        r.Component,
+			Period:           r.Period,
+			ContextMinTokens: r.ContextMinTokens,
+			AmountNanos:      r.AmountNanos,
+		})
+	}
+	if err := db.Create(&rows).Error; err != nil {
+		return fmt.Errorf("insert ai model price rates: %w", err)
+	}
+	return nil
+}
+
+// ListUsageLogsByPriceSource 按 ID 游标分批读取某价目快照下指定计价来源的用量明细（升序）。
+func (s *Store) ListUsageLogsByPriceSource(ctx context.Context, priceID uint, source string, afterID uint, limit int) ([]LLMUsageLog, error) {
+	q := s.db.WithContext(ctx).
+		Where("price_id = ? AND pricing_source = ? AND id > ?", priceID, source, afterID).
+		Order("id ASC")
+	if limit > 0 {
+		q = q.Limit(limit)
+	}
+	var logs []LLMUsageLog
+	if err := q.Find(&logs).Error; err != nil {
+		return nil, fmt.Errorf("list usage logs by price source: %w", err)
+	}
+	return logs, nil
+}
+
+// CountUsageLogsByPriceSource 统计某价目快照下指定计价来源的用量明细条数。
+func (s *Store) CountUsageLogsByPriceSource(ctx context.Context, priceID uint, source string) (int64, error) {
+	var n int64
+	if err := s.db.WithContext(ctx).Model(&LLMUsageLog{}).
+		Where("price_id = ? AND pricing_source = ?", priceID, source).
+		Count(&n).Error; err != nil {
+		return 0, fmt.Errorf("count usage logs by price source: %w", err)
+	}
+	return n, nil
+}
+
+// CountUnexpectedPricingSource 统计某价目快照下非 computed/upstream 的异常计价来源条数。
+func (s *Store) CountUnexpectedPricingSource(ctx context.Context, priceID uint) (int64, error) {
+	var n int64
+	if err := s.db.WithContext(ctx).Model(&LLMUsageLog{}).
+		Where("price_id = ? AND pricing_source NOT IN ?", priceID, []string{PricingSourceComputed, PricingSourceUpstream}).
+		Count(&n).Error; err != nil {
+		return 0, fmt.Errorf("count unexpected pricing source: %w", err)
+	}
+	return n, nil
+}
+
+// UpdateUsageLogCosts 按 ID 更新一条用量明细的金额与时段；未命中行视为数据不一致返回错误。
+func (s *Store) UpdateUsageLogCosts(ctx context.Context, id uint, vendorNanos, platformNanos int64, pricingPeriod string) error {
+	res := s.db.WithContext(ctx).Model(&LLMUsageLog{}).
+		Where("id = ?", id).
+		Updates(map[string]any{
+			"cost_vendor_nanos":   vendorNanos,
+			"cost_platform_nanos": platformNanos,
+			"pricing_period":      pricingPeriod,
+		})
+	if res.Error != nil {
+		return fmt.Errorf("update usage log costs: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return fmt.Errorf("update usage log costs: usage log %d not found", id)
+	}
+	return nil
+}
+
+// UsageLogCreatedRangeByPriceID 返回某价目快照下指定来源用量明细的最小/最大 created_at。
+func (s *Store) UsageLogCreatedRangeByPriceID(ctx context.Context, priceID uint, source string) (minAt, maxAt time.Time, ok bool, err error) {
+	var first []LLMUsageLog
+	if err := s.db.WithContext(ctx).
+		Select("id", "created_at").
+		Where("price_id = ? AND pricing_source = ?", priceID, source).
+		Order("created_at ASC").
+		Limit(1).
+		Find(&first).Error; err != nil {
+		return time.Time{}, time.Time{}, false, fmt.Errorf("usage log created range min: %w", err)
+	}
+	if len(first) == 0 {
+		return time.Time{}, time.Time{}, false, nil
+	}
+	var last []LLMUsageLog
+	if err := s.db.WithContext(ctx).
+		Select("id", "created_at").
+		Where("price_id = ? AND pricing_source = ?", priceID, source).
+		Order("created_at DESC").
+		Limit(1).
+		Find(&last).Error; err != nil {
+		return time.Time{}, time.Time{}, false, fmt.Errorf("usage log created range max: %w", err)
+	}
+	minAt = first[0].CreatedAt
+	maxAt = last[0].CreatedAt
+	if maxAt.Before(minAt) {
+		maxAt = minAt
+	}
+	return minAt, maxAt, true, nil
+}
+
+// InsertAIModelPriceCorrection 追加一条价目纠错审计行（append-only）。
+func (s *Store) InsertAIModelPriceCorrection(ctx context.Context, rec *AIModelPriceCorrection) error {
+	if rec == nil {
+		return invalidInput("correction record must not be nil")
+	}
+	if rec.CorrectedAt.IsZero() {
+		rec.CorrectedAt = time.Now().UTC()
+	}
+	if err := s.db.WithContext(ctx).Create(rec).Error; err != nil {
+		return fmt.Errorf("insert ai model price correction: %w", err)
 	}
 	return nil
 }

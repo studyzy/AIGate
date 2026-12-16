@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
 	"gorm.io/gorm"
@@ -174,6 +175,62 @@ func (s *Store) UpsertDailyUsage(ctx context.Context, entry *LLMUsageLog) error 
 	}).Create(&row).Error
 	if err != nil {
 		return fmt.Errorf("upsert daily usage: %w", err)
+	}
+	return nil
+}
+
+// DailyUsageCostDelta 是日聚合表的一笔成本增量：按聚合键定位已存在的日聚合行并累加金额，
+// 供价目纠错回溯重算使用；不插入新行（缺行视为数据不一致由上层回滚）。
+type DailyUsageCostDelta struct {
+	Date                       time.Time
+	UserID, APIKeyID           uint
+	ProviderModelID            uint
+	ServiceModelID             uint
+	VendorNanos, PlatformNanos int64
+}
+
+// ApplyDailyUsageCostDeltas 按聚合键排序后逐条增量更新 daily_usage_summaries 的成本列。
+// 两个金额增量均为 0 的项跳过；任一非零增量未命中行返回错误，让调用方回滚整个事务。
+func (s *Store) ApplyDailyUsageCostDeltas(ctx context.Context, deltas []DailyUsageCostDelta) error {
+	if len(deltas) == 0 {
+		return nil
+	}
+	sorted := make([]DailyUsageCostDelta, len(deltas))
+	copy(sorted, deltas)
+	sort.Slice(sorted, func(i, j int) bool {
+		a, b := &sorted[i], &sorted[j]
+		if !a.Date.Equal(b.Date) {
+			return a.Date.Before(b.Date)
+		}
+		if a.UserID != b.UserID {
+			return a.UserID < b.UserID
+		}
+		if a.APIKeyID != b.APIKeyID {
+			return a.APIKeyID < b.APIKeyID
+		}
+		if a.ProviderModelID != b.ProviderModelID {
+			return a.ProviderModelID < b.ProviderModelID
+		}
+		return a.ServiceModelID < b.ServiceModelID
+	})
+	for _, d := range sorted {
+		if d.VendorNanos == 0 && d.PlatformNanos == 0 {
+			continue
+		}
+		res := s.db.WithContext(ctx).Model(&DailyUsageSummary{}).
+			Where("date = ? AND user_id = ? AND api_key_id = ? AND provider_model_id = ? AND service_model_id = ?",
+				d.Date, d.UserID, d.APIKeyID, d.ProviderModelID, d.ServiceModelID).
+			Updates(map[string]any{
+				"cost_vendor_nanos":   gorm.Expr("cost_vendor_nanos + ?", d.VendorNanos),
+				"cost_platform_nanos": gorm.Expr("cost_platform_nanos + ?", d.PlatformNanos),
+			})
+		if res.Error != nil {
+			return fmt.Errorf("apply daily usage cost delta: %w", res.Error)
+		}
+		if res.RowsAffected == 0 {
+			return fmt.Errorf("apply daily usage cost delta: daily summary not found for date=%s user=%d key=%d provider_model=%d service_model=%d",
+				d.Date.Format("2006-01-02"), d.UserID, d.APIKeyID, d.ProviderModelID, d.ServiceModelID)
+		}
 	}
 	return nil
 }
