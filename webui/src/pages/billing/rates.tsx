@@ -9,6 +9,7 @@ import { Button, EmptyState, ErrorText, Field, Input, PageHeader, Spinner } from
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatDateTime, toLocalInput } from "@/lib/format";
+// 汇率用 1e-6 比率（rate_micros，微元刻度）存储与编辑，与金额的纳元刻度（1e-9）不同。
 import { inputToMicros, microsToInput } from "@/lib/micros";
 
 // CURRENCIES 是常见 ISO 4217 币种，下拉只是便利；两边都允许手输（服务端只校验三位大写）。

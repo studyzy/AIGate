@@ -8,7 +8,7 @@ import { EmptyState, PageHeader, Spinner } from "@/components/ui/primitives";
 import { Card, Select } from "@/components/ui/primitives";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
-import { formatMicros, formatNumber, todayISO } from "@/lib/format";
+import { formatNanos, formatNumber, todayISO } from "@/lib/format";
 
 type Range = "today" | "7d" | "30d";
 
@@ -138,7 +138,7 @@ export function DashboardPage() {
             <Card title={t("dashboard.models")} value={formatNumber(serviceModels.data?.service_models.length ?? 0)} />
             <Card title={t("dashboard.keys")} value={formatNumber(keys.data?.keys.length ?? 0)} />
             {/* 本期花费：结算币金额在记账时已统一，按日期维度聚合可直接求和。 */}
-            <Card title={t("dashboard.cost")} value={formatMicros(summary.data?.total_cost_platform_micros ?? 0, summary.data?.platform_currency ?? "")} valueTestId="dashboard-cost" />
+            <Card title={t("dashboard.cost")} value={formatNanos(summary.data?.total_cost_platform_nanos ?? "0", summary.data?.platform_currency ?? "")} valueTestId="dashboard-cost" />
           </div>
 
           <div className="rounded-xl border border-slate-200 bg-white p-4">

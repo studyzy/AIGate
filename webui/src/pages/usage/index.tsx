@@ -19,7 +19,7 @@ import { Badge, Button, EmptyState, Input, PageHeader, Select, Spinner } from "@
 import { useToast } from "@/components/ui/Toast";
 import { useI18n } from "@/i18n";
 import { api, downloadFile } from "@/lib/api";
-import { formatDateTime, formatLatency, formatMicros, formatNumber, todayISO } from "@/lib/format";
+import { formatDateTime, formatLatency, formatNanos, formatNumber, todayISO } from "@/lib/format";
 
 const PAGE_SIZE = 20;
 
@@ -218,7 +218,7 @@ function SummaryTab({
     {
       key: "cost_platform",
       header: t("usage.costSettlement"),
-      render: (r) => formatMicros(r.cost_platform_micros, platformCurrency),
+      render: (r) => formatNanos(r.cost_platform_nanos, platformCurrency),
       className: "tabular-nums",
     },
   ];
@@ -259,7 +259,7 @@ function SummaryTab({
                   {mixedCurrency ? <span className="text-xs font-normal text-amber-700">{t("usage.mixedCurrencyNote")}</span> : null}
                 </td>
                 <td className="px-4 py-2 tabular-nums" data-testid="usage-total-cost">
-                  {formatMicros(query.data?.total_cost_platform_micros ?? 0, platformCurrency)}
+                  {formatNanos(query.data?.total_cost_platform_nanos ?? "0", platformCurrency)}
                 </td>
               </tr>
             }
@@ -320,13 +320,13 @@ function LogsTab({
       header: t("usage.costVendor"),
       // 模型币种金额按模型各自的币种展示，不能被行内 currency（结算币种）误标。
       // 上游模型 ID 决定模型币种；行内 currency 是结算币种，不能误标。
-      render: (r) => formatMicros(r.cost_vendor_micros, modelCurrencies.get(r.provider_model_id) ?? r.currency),
+      render: (r) => formatNanos(r.cost_vendor_nanos, modelCurrencies.get(r.provider_model_id) ?? r.currency),
       className: "tabular-nums",
     },
     {
       key: "cost_platform",
       header: t("usage.costSettlement"),
-      render: (r) => formatMicros(r.cost_platform_micros, r.currency),
+      render: (r) => formatNanos(r.cost_platform_nanos, r.currency),
       className: "tabular-nums",
     },
   ];
@@ -449,11 +449,11 @@ function LogDetail({
         </div>
         <div>
           <div className="text-xs text-slate-500">{t("usage.costVendor")}</div>
-          {formatMicros(row.cost_vendor_micros, modelCurrencies.get(row.provider_model_id) ?? row.currency)}
+          {formatNanos(row.cost_vendor_nanos, modelCurrencies.get(row.provider_model_id) ?? row.currency)}
         </div>
         <div>
           <div className="text-xs text-slate-500">{t("usage.costSettlement")}</div>
-          {formatMicros(row.cost_platform_micros, row.currency)}
+          {formatNanos(row.cost_platform_nanos, row.currency)}
         </div>
       </div>
     </div>
