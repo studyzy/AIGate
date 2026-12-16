@@ -6,7 +6,7 @@ export function LangSwitch() {
     <label className="flex items-center gap-2 text-sm text-slate-600">
       <span className="sr-only">{t("lang.label")}</span>
       <select
-        className="rounded-md border border-slate-300 bg-white px-2 py-1 text-sm"
+        className="rounded-md border border-line-strong bg-surface px-2 py-1 text-sm"
         value={pref}
         onChange={(e) => setLang(e.target.value as Lang)}
       >

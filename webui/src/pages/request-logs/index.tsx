@@ -195,7 +195,7 @@ export function RequestLogsPage() {
     <section>
       <PageHeader title={t("nav.requestLogs")} />
 
-      <div className="mb-4 grid grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-white p-4 md:grid-cols-4">
+      <div className="mb-4 grid grid-cols-2 gap-3 rounded-xl border border-line bg-surface p-4 md:grid-cols-4">
         <Field label={t("requestLogs.start")}>
           <Input type="datetime-local" value={filter.start} onChange={(e) => setFilter("start", e.target.value)} />
         </Field>
@@ -247,9 +247,9 @@ export function RequestLogsPage() {
         <EmptyState title={t("requestLogs.emptyTitle")} />
       ) : (
         <>
-          <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-            <table className="min-w-full divide-y divide-slate-200 text-sm">
-              <thead className="bg-slate-50 text-left text-xs font-medium uppercase tracking-wide text-slate-500">
+          <div className="overflow-x-auto rounded-xl border border-line bg-surface">
+            <table className="min-w-full divide-y divide-line text-sm">
+              <thead className="bg-surface-muted text-left text-xs font-medium uppercase tracking-wide text-slate-500">
                 <tr>
                   {columns.map((c) => (
                     <th key={c.key} className={"px-4 py-2 " + (c.className ?? "")}>
@@ -258,12 +258,12 @@ export function RequestLogsPage() {
                   ))}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-line">
                 {rows.map((row) => (
                   <tr
                     key={row.id}
                     onClick={() => setExpanded(expanded === row.id ? null : row.id)}
-                    className={"cursor-pointer " + (expanded === row.id ? "bg-blue-50" : "hover:bg-slate-50")}
+                    className={"cursor-pointer " + (expanded === row.id ? "bg-blue-50" : "hover:bg-surface-raised")}
                   >
                     {columns.map((c) => (
                       <td key={c.key} className={"px-4 py-2 align-middle " + (c.className ?? "")}>
@@ -292,7 +292,7 @@ export function RequestLogsPage() {
       )}
 
       {expanded !== null ? (
-        <div className="mt-3 rounded-xl border border-slate-200 bg-white p-4">
+        <div className="mt-3 rounded-xl border border-line bg-surface p-4">
           <div className="mb-2 flex items-center gap-2">
             <span className="text-sm font-medium text-slate-700">{t("requestLogs.details")}</span>
             {detail.data?.stream ? (

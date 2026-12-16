@@ -84,7 +84,7 @@ function SidebarNavLinks({ onNavigate }: { onNavigate?: () => void }) {
               onClick={onNavigate}
               className={({ isActive }) =>
                 "block rounded-md px-2 py-1.5 text-sm " +
-                (isActive ? "bg-blue-50 font-medium text-blue-700" : "text-slate-700 hover:bg-slate-50")
+                (isActive ? "bg-blue-50 font-medium text-blue-700" : "text-slate-700 hover:bg-surface-raised")
               }
             >
               {t(item.key)}
@@ -146,8 +146,8 @@ export function AppLayout() {
   return (
     <div className="flex h-full">
       {collapsed ? null : (
-        <aside className="hidden w-60 shrink-0 flex-col border-r border-slate-200 bg-white md:flex">
-          <div className="flex h-14 items-center border-b border-slate-200 px-4">
+        <aside className="hidden w-60 shrink-0 flex-col border-r border-line bg-surface md:flex">
+          <div className="flex h-14 items-center border-b border-line px-4">
             <Brand name={t("app.name")} />
           </div>
           <SidebarNavLinks />
@@ -163,9 +163,9 @@ export function AppLayout() {
             aria-modal="true"
             aria-label={t("nav.menu")}
             tabIndex={-1}
-            className="flex w-60 shrink-0 flex-col border-r border-slate-200 bg-white shadow-xl outline-none"
+            className="flex w-60 shrink-0 flex-col border-r border-line bg-surface shadow-xl outline-none"
           >
-            <div className="flex h-14 items-center border-b border-slate-200 px-4">
+            <div className="flex h-14 items-center border-b border-line px-4">
               <Brand name={t("app.name")} />
             </div>
             <SidebarNavLinks onNavigate={closeMobile} />
@@ -180,13 +180,13 @@ export function AppLayout() {
       ) : null}
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 items-center justify-between gap-4 border-b border-slate-200 bg-white px-4">
+        <header className="flex h-14 items-center justify-between gap-4 border-b border-line bg-surface px-4">
           <div className="flex items-center gap-1">
             <button
               type="button"
               aria-label={t("nav.menu")}
               aria-expanded={mobileOpen}
-              className="rounded-md p-2 text-slate-600 hover:bg-slate-50 md:hidden"
+              className="rounded-md p-2 text-slate-600 hover:bg-surface-raised md:hidden"
               onClick={() => setMobileOpen(true)}
             >
               <HamburgerIcon />
@@ -194,7 +194,7 @@ export function AppLayout() {
             <button
               type="button"
               aria-label={collapsed ? t("nav.expand") : t("nav.collapse")}
-              className="hidden rounded-md p-2 text-slate-600 hover:bg-slate-50 md:inline-flex"
+              className="hidden rounded-md p-2 text-slate-600 hover:bg-surface-raised md:inline-flex"
               onClick={() => setCollapsed((v) => !v)}
             >
               <PanelIcon />
@@ -205,7 +205,7 @@ export function AppLayout() {
             <ThemeSwitch />
             <button
               type="button"
-              className="rounded-md px-2 py-1 text-sm text-slate-600 hover:bg-slate-50"
+              className="rounded-md px-2 py-1 text-sm text-slate-600 hover:bg-surface-raised"
               onClick={() => {
                 clearToken();
                 navigate("/login", { replace: true });

@@ -266,7 +266,7 @@ export function MCPServerDrawer({ server, onClose }: { server: MCPServer | null;
           {!server ? <p className="text-xs text-slate-500">{t("mcp.savedOnlyToolsHint")}</p> : null}
           {catalog && allowedTools.length === 0 ? <p className="text-xs text-slate-500">{t("mcp.noTools")}</p> : null}
           {catalog && allowedTools.length > 0 ? (
-            <div className="rounded-md border border-slate-200 p-2">
+            <div className="rounded-md border border-line p-2">
               <div className="mb-1 text-xs text-slate-500">{t("mcp.toolCatalogHint")}</div>
               {allowedTools.map((tool) => (
                 <div key={tool.name} className="flex items-center justify-between gap-2 py-0.5 text-sm">
@@ -317,7 +317,7 @@ export function MCPServerDrawer({ server, onClose }: { server: MCPServer | null;
           ) : null}
         </div>
         {testResult?.ok ? (
-          <div className="rounded-md border border-slate-200 p-2 text-xs text-slate-600">
+          <div className="rounded-md border border-line p-2 text-xs text-slate-600">
             <div>{t("mcp.testInfo", { name: testResult.server_name, version: testResult.server_version })}</div>
             <div className="mt-1">{t("mcp.toolsPreview")}: {testResult.tools_preview.map((tool) => tool.name).join(", ") || "—"}</div>
           </div>

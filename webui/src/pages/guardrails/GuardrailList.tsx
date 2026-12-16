@@ -32,7 +32,7 @@ export function TemplateResultList({ results }: { results: TemplateResult[] }) {
           <div className="mb-1 text-sm font-medium text-slate-700">
             {t(status === "created" ? "guardrail.template.created" : "guardrail.template.skipped")}
           </div>
-          <ul className="rounded-md border border-slate-200 p-2 text-sm">
+          <ul className="rounded-md border border-line p-2 text-sm">
             {results.filter((item) => item.status === status).map((item) => (
               <li key={item.status + ":" + item.name}>
                 {item.name}

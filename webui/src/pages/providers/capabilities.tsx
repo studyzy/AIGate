@@ -31,7 +31,7 @@ export function CapabilityFields({
 }) {
   const { t } = useI18n();
   return (
-    <div className="space-y-2 rounded-lg border border-slate-200 p-3">
+    <div className="space-y-2 rounded-lg border border-line p-3">
       <div className="text-sm font-medium text-slate-700">{t("model.capabilities")}</div>
       <p className="text-xs text-slate-500">{t("model.capabilitiesHint")}</p>
       <Field label={t("model.contextWindow")} hint={t("model.contextWindowHint")}>

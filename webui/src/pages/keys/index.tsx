@@ -466,7 +466,7 @@ function MCPGrantEditor({ value, onChange }: { value: KeyMCPServerGrant[]; onCha
         const catalog = catalogs[index];
         const tools = (catalog?.data?.tools ?? []).filter((tool) => tool.allowed);
         return (
-          <div key={srv.id} className="rounded-md border border-slate-200 p-2">
+          <div key={srv.id} className="rounded-md border border-line p-2">
             <label className="flex items-center gap-2 text-sm">
               <input type="checkbox" aria-label={srv.name} checked={grant !== undefined} onChange={() => toggleServer(srv.id)} />
               <span>{srv.name}</span>

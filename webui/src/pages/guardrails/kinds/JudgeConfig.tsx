@@ -63,7 +63,7 @@ export function JudgeConfig({
       <div>
         <div className="mb-1 text-sm font-medium text-slate-700">{t("judge.criteria")}</div>
         {criteria.map((criterion, index) => (
-          <div key={index} className="mb-2 rounded-md border border-slate-200 p-2">
+          <div key={index} className="mb-2 rounded-md border border-line p-2">
             <Field label={t("judge.criterionName")}>
               <Input
                 value={criterion.name ?? ""}

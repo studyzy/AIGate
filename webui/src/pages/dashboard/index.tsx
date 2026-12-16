@@ -141,7 +141,7 @@ export function DashboardPage() {
             <Card title={t("dashboard.cost")} value={formatNanos(summary.data?.total_cost_platform_nanos ?? "0", summary.data?.platform_currency ?? "")} valueTestId="dashboard-cost" />
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-white p-4">
+          <div className="rounded-xl border border-line bg-surface p-4">
             <h2 className="mb-3 text-sm font-medium text-slate-700">{t("dashboard.trend")}</h2>
             <div className="h-64" data-testid="dashboard-chart">
               <ResponsiveContainer width="100%" height="100%">
@@ -159,12 +159,12 @@ export function DashboardPage() {
           </div>
 
           <div className="grid gap-4 md:grid-cols-2">
-            <div className="rounded-xl border border-slate-200 bg-white p-4">
+            <div className="rounded-xl border border-line bg-surface p-4">
               <h2 className="mb-3 text-sm font-medium text-slate-700">{t("dashboard.topModels")}</h2>
               {topModels.length === 0 ? (
                 <p className="text-sm text-slate-500">{t("common.empty")}</p>
               ) : (
-                <ul className="divide-y divide-slate-100 text-sm">
+                <ul className="divide-y divide-line text-sm">
                   {topModels.map((row) => (
                     <li
                       key={(row.service_model_id ?? 0) + ":" + (row.provider_model_id ?? 0)}
@@ -178,12 +178,12 @@ export function DashboardPage() {
               )}
             </div>
 
-            <div className="rounded-xl border border-slate-200 bg-white p-4">
+            <div className="rounded-xl border border-line bg-surface p-4">
               <h2 className="mb-3 text-sm font-medium text-slate-700">{t("dashboard.topUsers")}</h2>
               {topUsers.length === 0 ? (
                 <p className="text-sm text-slate-500">{t("common.empty")}</p>
               ) : (
-                <ul className="divide-y divide-slate-100 text-sm">
+                <ul className="divide-y divide-line text-sm">
                   {topUsers.map((row) => (
                     <li key={row.user_id} className="flex items-center justify-between py-2">
                       <span>{userNameByID.get(row.user_id ?? 0) ?? "#" + row.user_id}</span>

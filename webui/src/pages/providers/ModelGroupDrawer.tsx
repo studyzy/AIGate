@@ -106,7 +106,7 @@ export function ModelVariants({ group, credentials }: { group: ModelGroup; crede
         {group.rows.map((row) => (
           <div
             key={row.id}
-            className="rounded-lg border border-slate-200 bg-white p-2 text-sm"
+            className="rounded-lg border border-line bg-surface p-2 text-sm"
             data-testid={"variant-row-" + row.id}
           >
             <div className="flex flex-wrap items-center gap-2">
@@ -270,7 +270,7 @@ export function ModelGroupDrawer({
 
         {error ? <ErrorText>{error}</ErrorText> : null}
 
-        <div className="border-t border-slate-200 pt-3">
+        <div className="border-t border-line pt-3">
           <div className="mb-2 text-sm font-medium text-slate-700">{t("provider.credentialList")}</div>
           <ModelVariants group={group} credentials={credentials} />
         </div>

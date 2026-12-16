@@ -23,9 +23,9 @@ export function Table<T>({
 }) {
   if (rows.length === 0) return <>{empty}</>;
   return (
-    <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-      <table className="min-w-full divide-y divide-slate-200 text-sm">
-        <thead className="bg-slate-50 text-left text-xs font-medium uppercase tracking-wide text-slate-500">
+    <div className="overflow-x-auto rounded-xl border border-line bg-surface">
+      <table className="min-w-full divide-y divide-line text-sm">
+        <thead className="bg-surface-muted text-left text-xs font-medium uppercase tracking-wide text-slate-500">
           <tr>
             {columns.map((c) => (
               <th key={c.key} className={"px-4 py-2 " + (c.className ?? "")}>
@@ -34,9 +34,9 @@ export function Table<T>({
             ))}
           </tr>
         </thead>
-        <tbody className="divide-y divide-slate-100">
+        <tbody className="divide-y divide-line">
           {rows.map((row) => (
-            <tr key={rowKey(row)} className="hover:bg-slate-50">
+            <tr key={rowKey(row)} className="hover:bg-surface-raised">
               {columns.map((c) => (
                 <td key={c.key} className={"px-4 py-2 align-middle " + (c.className ?? "")}>
                   {c.render(row)}

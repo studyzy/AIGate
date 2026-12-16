@@ -438,7 +438,7 @@ export function PriceEditor({ model, onClose }: { model: ProviderModel; onClose:
         <Spinner label={t("common.loading")} />
       ) : (
         <div className="space-y-4">
-          <section className="space-y-3 rounded-lg border border-slate-200 bg-slate-50/60 p-3">
+          <section className="space-y-3 rounded-lg border border-line bg-surface-muted/60 p-3">
             <div className="text-sm font-medium text-slate-700">{t("price.settings")}</div>
             <Field label={t("price.currency")} hint={t("price.currencyHint")}>
               <Select
@@ -517,7 +517,7 @@ export function PriceEditor({ model, onClose }: { model: ProviderModel; onClose:
                   return (
                     <div
                       key={price.id}
-                      className="rounded-lg border border-slate-200 p-3 text-sm"
+                      className="rounded-lg border border-line p-3 text-sm"
                       data-testid="price-version"
                       data-price-id={price.id}
                     >
@@ -567,7 +567,7 @@ export function PriceEditor({ model, onClose }: { model: ProviderModel; onClose:
             )}
           </section>
 
-          <section className="space-y-3 rounded-lg border border-slate-200 p-3">
+          <section className="space-y-3 rounded-lg border border-line p-3">
             <div className="flex items-center justify-between gap-2">
               <div className="text-sm font-medium text-slate-700">
                 {editingPrice ? t("price.correctTitle") : t("price.appendTitle")}
@@ -610,7 +610,7 @@ export function PriceEditor({ model, onClose }: { model: ProviderModel; onClose:
               </>
             )}
 
-            <div className="rounded-lg border border-slate-200 p-3">
+            <div className="rounded-lg border border-line p-3">
               <div className="mb-2 text-xs font-medium text-slate-500">{t("price.base")}</div>
               <div className="grid grid-cols-2 gap-2">
                 {BASE_FIELDS.map((field) => (
@@ -630,7 +630,7 @@ export function PriceEditor({ model, onClose }: { model: ProviderModel; onClose:
               <p className="mt-1 text-xs text-slate-500">{t("price.amountHint", { currency: activeCurrency })}</p>
             </div>
 
-            <div className="rounded-lg border border-slate-200 p-3">
+            <div className="rounded-lg border border-line p-3">
               <div className="mb-2 flex items-center justify-between gap-2">
                 <div className="text-xs font-medium text-slate-500">{t("price.rates")}</div>
                 <Button variant="secondary" onClick={addRate} data-testid="price-rate-add">
@@ -646,7 +646,7 @@ export function PriceEditor({ model, onClose }: { model: ProviderModel; onClose:
                   {draft.rates.map((row, index) => (
                     <div
                       key={index}
-                      className="space-y-2 rounded-md border border-slate-100 p-2"
+                      className="space-y-2 rounded-md border border-line p-2"
                       data-testid={"price-rate-" + index}
                     >
                       <div className="grid grid-cols-2 gap-2">

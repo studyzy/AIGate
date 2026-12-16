@@ -66,7 +66,7 @@ export function ImportPage() {
       <PageHeader title={t("import.title")} actions={<Button onClick={run} disabled={!file || busy}>{t("import.run")}</Button>} />
       <p className="mb-3 text-sm text-slate-600">{t("import.hint")}</p>
 
-      <label className="inline-flex cursor-pointer items-center gap-2 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm">
+      <label className="inline-flex cursor-pointer items-center gap-2 rounded-md border border-line-strong bg-surface px-3 py-1.5 text-sm">
         <input type="file" accept="application/json,.json" className="hidden" onChange={(e) => onPick(e.target.files?.[0] ?? null)} />
         {t("import.select")}
       </label>

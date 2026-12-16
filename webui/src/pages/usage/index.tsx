@@ -121,7 +121,7 @@ export function UsagePage() {
         }
       />
 
-      <div className="mb-3 flex gap-2 border-b border-slate-200">
+      <div className="mb-3 flex gap-2 border-b border-line">
         {(
           [
             ["summary", t("usage.summary")],
@@ -253,7 +253,7 @@ function SummaryTab({
             rows={rows}
             rowKey={(r) => label(r)}
             footer={
-              <tr className="border-t border-slate-200 bg-slate-50 font-medium text-slate-800">
+              <tr className="border-t border-line bg-surface-muted font-medium text-slate-800">
                 <td className="px-4 py-2">{t("usage.costTotal")}</td>
                 <td className="px-4 py-2" colSpan={columns.length - 2}>
                   {mixedCurrency ? <span className="text-xs font-normal text-amber-700">{t("usage.mixedCurrencyNote")}</span> : null}
@@ -347,9 +347,9 @@ function LogsTab({
           {rows.length === 0 ? (
             <EmptyState title={t("usage.emptyTitle")} />
           ) : (
-            <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-              <table className="min-w-full divide-y divide-slate-200 text-sm">
-                <thead className="bg-slate-50 text-left text-xs font-medium uppercase tracking-wide text-slate-500">
+            <div className="overflow-x-auto rounded-xl border border-line bg-surface">
+              <table className="min-w-full divide-y divide-line text-sm">
+                <thead className="bg-surface-muted text-left text-xs font-medium uppercase tracking-wide text-slate-500">
                   <tr>
                     {columns.map((c) => (
                       <th key={c.key} className={"px-4 py-2 " + (c.className ?? "")}>
@@ -358,13 +358,13 @@ function LogsTab({
                     ))}
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-line">
                   {rows.map((row) => (
                     <tr
                       key={row.id}
                       onClick={() => toggle(row.id)}
                       className={
-                        "cursor-pointer " + (expanded === row.id ? "bg-blue-50" : "hover:bg-slate-50")
+                        "cursor-pointer " + (expanded === row.id ? "bg-blue-50" : "hover:bg-surface-raised")
                       }
                     >
                       {columns.map((c) => (
@@ -424,7 +424,7 @@ function LogDetail({
   const { t } = useI18n();
   if (!row) return null;
   return (
-    <div className="mt-3 rounded-xl border border-slate-200 bg-white p-4 text-sm">
+    <div className="mt-3 rounded-xl border border-line bg-surface p-4 text-sm">
       <div className="mb-2 font-medium text-slate-700">{t("usage.details")}</div>
       <div className="grid grid-cols-2 gap-2 md:grid-cols-5">
         <div>

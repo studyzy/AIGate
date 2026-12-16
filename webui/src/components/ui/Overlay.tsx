@@ -31,16 +31,16 @@ export function Drawer({
         aria-modal="true"
         aria-label={title}
         tabIndex={-1}
-        className="flex h-full w-full max-w-lg flex-col bg-white shadow-xl outline-none"
+        className="flex h-full w-full max-w-lg flex-col bg-surface shadow-xl outline-none"
       >
-        <header className="flex h-14 items-center justify-between border-b border-slate-200 px-4">
+        <header className="flex h-14 items-center justify-between border-b border-line px-4">
           <h2 className="text-base font-semibold">{title}</h2>
           <button type="button" aria-label={t("common.close")} className="text-slate-400 hover:text-slate-600" onClick={onClose}>
             ×
           </button>
         </header>
         <div className="flex-1 overflow-y-auto p-4">{children}</div>
-        {footer ? <footer className="flex justify-end gap-2 border-t border-slate-200 p-4">{footer}</footer> : null}
+        {footer ? <footer className="flex justify-end gap-2 border-t border-line p-4">{footer}</footer> : null}
       </div>
     </div>
   );
@@ -77,7 +77,7 @@ export function ConfirmDialog({
         aria-modal="true"
         aria-label={title}
         tabIndex={-1}
-        className="w-full max-w-sm rounded-xl bg-white p-5 shadow-xl outline-none"
+        className="w-full max-w-sm rounded-xl bg-surface p-5 shadow-xl outline-none"
       >
         <h2 className="text-base font-semibold">{title}</h2>
         {description ? <p className="mt-2 text-sm text-slate-600">{description}</p> : null}

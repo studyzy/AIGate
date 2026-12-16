@@ -39,7 +39,7 @@ export function QuotaRuleEditor({ value, onChange }: { value: string; onChange: 
     <div className="space-y-2">
       {rules.length === 0 ? <p className="text-xs text-slate-500">{t("quota.empty")}</p> : null}
       {rules.map((rule, index) => (
-        <div key={index} className="space-y-2 rounded-lg border border-slate-200 p-3">
+        <div key={index} className="space-y-2 rounded-lg border border-line p-3">
           <div className="flex gap-2">
             <Field label={t("quota.mode")}>
               <Select

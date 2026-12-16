@@ -398,7 +398,7 @@ export function ProviderDrawer({ group, onClose }: { group: ProviderGroup | null
             </Select>
           </Field>
 
-          <div className="rounded-lg border border-slate-200 p-3">
+          <div className="rounded-lg border border-line p-3">
             <div className="mb-2 flex items-center justify-between">
               <div className="text-sm font-medium text-slate-700">{t("provider.credentialList")}</div>
               <Button variant="secondary" onClick={() => setCredDialogOpen(true)}>
@@ -433,7 +433,7 @@ export function ProviderDrawer({ group, onClose }: { group: ProviderGroup | null
           </div>
 
           {group ? (
-            <div className="rounded-lg border border-slate-200 p-3">
+            <div className="rounded-lg border border-line p-3">
               <div className="mb-2 text-xs font-medium text-slate-500">
                 {t("provider.existingModels", { count: modelGroups.length })}
               </div>
@@ -441,7 +441,7 @@ export function ProviderDrawer({ group, onClose }: { group: ProviderGroup | null
                 {modelGroups.map((mg) => (
                   <div
                     key={mg.key}
-                    className="flex items-center gap-2 rounded-md bg-slate-50 px-2 py-1"
+                    className="flex items-center gap-2 rounded-md bg-surface-muted px-2 py-1"
                     data-testid={"existing-model-" + mg.modelId}
                   >
                     <span className="min-w-0 flex-1 truncate font-mono text-xs">{mg.modelId}</span>
@@ -465,7 +465,7 @@ export function ProviderDrawer({ group, onClose }: { group: ProviderGroup | null
           </div>
 
           {manualOpen ? (
-            <div className="space-y-2 rounded-lg border border-slate-200 p-3">
+            <div className="space-y-2 rounded-lg border border-line p-3">
               <Field label={t("model.modelId")}>
                 <Input
                   value={manualId}
@@ -486,13 +486,13 @@ export function ProviderDrawer({ group, onClose }: { group: ProviderGroup | null
           ) : null}
 
           {pending.length > 0 ? (
-            <div className="rounded-lg border border-slate-200 p-3">
+            <div className="rounded-lg border border-line p-3">
               <div className="mb-2 text-xs font-medium text-slate-500">{t("provider.pendingModels")}</div>
               <div className="space-y-1">
                 {pending.map((item) => (
                   <div
                     key={item.modelId}
-                    className="flex items-center gap-2 rounded-md bg-slate-50 px-2 py-1"
+                    className="flex items-center gap-2 rounded-md bg-surface-muted px-2 py-1"
                     data-testid={"pending-" + item.modelId}
                   >
                     <div className="min-w-0 flex-1">
@@ -520,7 +520,7 @@ export function ProviderDrawer({ group, onClose }: { group: ProviderGroup | null
           ) : null}
 
           {fetched ? (
-            <div className="rounded-lg border border-slate-200 p-3">
+            <div className="rounded-lg border border-line p-3">
               <div className="mb-2 text-xs font-medium text-slate-500">{t("provider.modelsToAdd")}</div>
               {candidateIDs.length > MAX_AUTO_SELECT ? (
                 <p className="mb-2 text-xs text-amber-600">{t("provider.tooManyHint", { count: candidateIDs.length })}</p>

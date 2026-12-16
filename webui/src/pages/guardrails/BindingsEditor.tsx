@@ -52,7 +52,7 @@ export function BindingsEditor({
     <div>
       <div className="mb-1 text-sm font-medium text-slate-700">{t("guardrail.bindings")}</div>
       {value.map((binding, index) => (
-        <div key={index} className="mb-2 rounded-md border border-slate-200 p-2">
+        <div key={index} className="mb-2 rounded-md border border-line p-2">
           <div className="grid grid-cols-2 gap-2">
             <Field label={t("scope.label")}>
               <Select

@@ -104,9 +104,9 @@ export function CurrencyRatePage() {
       ) : rates.length === 0 ? (
         <EmptyState title={t("rates.empty")} description={t("rates.emptyHint")} />
       ) : (
-        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+        <div className="overflow-x-auto rounded-xl border border-line bg-surface">
           <table className="w-full text-sm">
-            <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+            <thead className="bg-surface-muted text-xs uppercase tracking-wide text-slate-500">
               <tr>
                 <th className="px-4 py-2 text-left">{t("rates.pair")}</th>
                 <th className="px-4 py-2 text-left">{t("rates.rate")}</th>
@@ -116,7 +116,7 @@ export function CurrencyRatePage() {
             </thead>
             <tbody data-testid="rate-list">
               {rates.map((rate) => (
-                <tr key={rate.id} className="border-t border-slate-100">
+                <tr key={rate.id} className="border-t border-line">
                   <td className="px-4 py-2 font-mono text-xs">
                     {rate.from_currency} → {rate.to_currency}
                   </td>

@@ -77,7 +77,7 @@ export function CredentialFormDialog({
         aria-modal="true"
         aria-label={isEdit ? t("credential.edit") : t("credential.new")}
         tabIndex={-1}
-        className="w-full max-w-md rounded-xl bg-white p-5 shadow-xl outline-none"
+        className="w-full max-w-md rounded-xl bg-surface p-5 shadow-xl outline-none"
       >
         <h2 className="text-base font-semibold">{isEdit ? t("credential.edit") : t("credential.new")}</h2>
         <div className="mt-4 space-y-3">

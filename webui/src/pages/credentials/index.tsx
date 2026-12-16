@@ -71,9 +71,9 @@ export function CredentialsPage() {
       ) : visible.length === 0 ? (
         <EmptyState title={t("credential.emptyTitle")} description={t("credential.emptyHint")} />
       ) : (
-        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+        <div className="overflow-x-auto rounded-xl border border-line bg-surface">
           <table className="w-full text-sm">
-            <thead className="bg-slate-50 text-left text-xs font-medium uppercase tracking-wide text-slate-500">
+            <thead className="bg-surface-muted text-left text-xs font-medium uppercase tracking-wide text-slate-500">
               <tr>
                 <th className="px-4 py-2">{t("credential.name")}</th>
                 <th className="px-4 py-2">{t("credential.apiKey")}</th>
@@ -88,7 +88,7 @@ export function CredentialsPage() {
                 if (c.model_refs > 0) refs.push(t("credential.refModels", { count: c.model_refs }));
                 if (c.mcp_refs > 0) refs.push(t("credential.refMCP", { count: c.mcp_refs }));
                 return (
-                  <tr key={c.id} className="border-t border-slate-100" data-testid={"credential-row-" + c.name}>
+                  <tr key={c.id} className="border-t border-line" data-testid={"credential-row-" + c.name}>
                     <td className="px-4 py-2 font-medium">{c.name}</td>
                     <td className="px-4 py-2 font-mono text-xs text-slate-600">{maskOf(c)}</td>
                     <td className="px-4 py-2 text-xs text-slate-600">{refs.join(" · ") || "—"}</td>

@@ -60,7 +60,7 @@ export function HTTPConfig({
 
   return (
     <div className="space-y-3">
-      <p className="rounded-md bg-slate-50 p-2 text-xs text-slate-600">{t("guardrail.actionHttpHint")}</p>
+      <p className="rounded-md bg-surface-muted p-2 text-xs text-slate-600">{t("guardrail.actionHttpHint")}</p>
       <Field label={t("http.url")} hint={t("http.urlHint")}>
         <Input
           value={String(config.url ?? "")}
@@ -97,7 +97,7 @@ export function HTTPConfig({
       <div>
         <div className="mb-1 text-sm font-medium text-slate-700">{t("http.headerSecrets")}</div>
         {rows.map((row, index) => (
-          <div key={index} className="mb-2 rounded-md border border-slate-200 p-2">
+          <div key={index} className="mb-2 rounded-md border border-line p-2">
             <div className="grid grid-cols-2 gap-2">
               <Field label={t("http.headerName")}>
                 <Input

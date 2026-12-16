@@ -85,7 +85,7 @@ export function KeywordConfig({
       <div>
         <div className="mb-1 text-sm font-medium text-slate-700">{t("keyword.words")}</div>
         {words.map((word, index) => (
-          <div key={index} className="mb-2 rounded-md border border-slate-200 p-2">
+          <div key={index} className="mb-2 rounded-md border border-line p-2">
             <Field label={t("keyword.ruleValue")}>
               <Input value={word.value ?? ""} onChange={(e) => patchWord(index, { value: e.target.value })} />
             </Field>
@@ -132,7 +132,7 @@ export function KeywordConfig({
       <div>
         <div className="mb-1 text-sm font-medium text-slate-700">{t("keyword.patterns")}</div>
         {patterns.map((pattern, index) => (
-          <div key={index} className="mb-2 rounded-md border border-slate-200 p-2">
+          <div key={index} className="mb-2 rounded-md border border-line p-2">
             <div className="grid grid-cols-2 gap-2">
               <Field label={t("keyword.patternName")}>
                 <Input

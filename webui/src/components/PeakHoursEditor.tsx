@@ -92,7 +92,7 @@ export function PeakHoursEditor({ value, onChange }: { value: string; onChange: 
     <div className="space-y-2">
       <Field label={t("peak.timezone")}>
         <select
-          className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-blue-500"
+          className="w-full rounded-md border border-line-strong bg-surface px-3 py-2 text-sm outline-none focus:border-blue-500"
           value={schedule.timezone}
           onChange={(e) => commit({ ...schedule, timezone: e.target.value })}
           data-testid="peak-timezone"
@@ -109,12 +109,12 @@ export function PeakHoursEditor({ value, onChange }: { value: string; onChange: 
       {schedule.windows.length === 0 ? <p className="text-xs text-slate-500">{t("peak.empty")}</p> : null}
 
       {schedule.windows.map((window, index) => (
-        <div key={index} className="space-y-2 rounded-lg border border-slate-200 p-3" data-testid={"peak-window-" + index}>
+        <div key={index} className="space-y-2 rounded-lg border border-line p-3" data-testid={"peak-window-" + index}>
           <div className="flex flex-wrap gap-1">
             {DAYS.map((day) => (
               <label
                 key={day.value}
-                className="flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-xs"
+                className="flex items-center gap-1 rounded-md border border-line px-2 py-1 text-xs"
               >
                 <input
                   type="checkbox"

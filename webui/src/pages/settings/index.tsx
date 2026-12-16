@@ -47,14 +47,14 @@ export function SettingsPage() {
           </Button>
         }
       />
-      <div className="rounded-xl border border-slate-200 bg-white p-4">
+      <div className="rounded-xl border border-line bg-surface p-4">
         <div className="mb-2 text-sm font-medium text-slate-700">{t("settings.scope")}</div>
         <Select value={form.global_quota_scope} onChange={(e) => set("global_quota_scope", e.target.value)}>
           <option value="site">{t("settings.scope.site")}</option>
           <option value="group">{t("settings.scope.group")}</option>
         </Select>
       </div>
-      <div className="mt-4 space-y-4 rounded-xl border border-slate-200 bg-white p-4">
+      <div className="mt-4 space-y-4 rounded-xl border border-line bg-surface p-4">
         <div>
           <div className="mb-1 text-sm font-medium text-slate-700">{t("settings.defaultQuota")}</div>
           <QuotaRuleEditor value={form.default_token_quota_rules} onChange={(next) => set("default_token_quota_rules", next)} />

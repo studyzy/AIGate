@@ -41,7 +41,7 @@ export function TokenDialog({ token, onClose }: { token: string; onClose: () => 
         aria-modal="true"
         aria-label={t("key.oneTimeTitle")}
         tabIndex={-1}
-        className="w-full max-w-lg rounded-xl bg-white p-5 shadow-xl outline-none"
+        className="w-full max-w-lg rounded-xl bg-surface p-5 shadow-xl outline-none"
       >
         <h2 className="text-base font-semibold">{t("key.oneTimeTitle")}</h2>
         <p className="mt-1 text-sm text-slate-600">{t("key.oneTimeHint")}</p>

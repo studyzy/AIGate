@@ -388,7 +388,7 @@ export function GuardrailForm({ guardrail, onClose }: { guardrail: Guardrail | n
             </Select>
           </Field>
         ) : (
-          <p className="rounded-md bg-slate-50 p-2 text-xs text-slate-600">{t("guardrail.actionHttpHint")}</p>
+          <p className="rounded-md bg-surface-muted p-2 text-xs text-slate-600">{t("guardrail.actionHttpHint")}</p>
         )}
 
         {capability.failure_modes.length > 0 ? (

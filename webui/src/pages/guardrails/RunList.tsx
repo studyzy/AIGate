@@ -86,7 +86,7 @@ export function RunList() {
 
   return (
     <div className="space-y-3">
-      <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-white p-4 md:grid-cols-3">
+      <div className="grid grid-cols-2 gap-3 rounded-xl border border-line bg-surface p-4 md:grid-cols-3">
         <Field label={t("guardrail.runs.requestId")}>
           <Input value={filter.request_id} onChange={(e) => setFilter("request_id", e.target.value)} />
         </Field>

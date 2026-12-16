@@ -27,7 +27,7 @@ function actionTone(action: string): "green" | "amber" | "red" | "slate" {
 
 export function ResultRow({ result }: { result: GuardrailTestResult }) {
   return (
-    <div className="rounded-md border border-slate-200 p-2 text-sm">
+    <div className="rounded-md border border-line p-2 text-sm">
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-medium">{result.guardrail_name}</span>
         <Badge tone={actionTone(result.action)}>{result.action}</Badge>
@@ -63,7 +63,7 @@ export function TestPanel() {
     <div className="space-y-3">
       <PageHeader title={t("guardrail.testTitle")} />
       <p className="rounded-md bg-amber-50 p-3 text-sm text-amber-800">{t("guardrail.testUpstreamHint")}</p>
-      <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-white p-4">
+      <div className="grid grid-cols-2 gap-3 rounded-xl border border-line bg-surface p-4">
         <Field label={t("guardrail.testGuardrail")}>
           <Select value={selectedId} onChange={(e) => setId(e.target.value)}>
             {items.length === 0 ? <option value="">—</option> : null}
@@ -86,7 +86,7 @@ export function TestPanel() {
         <div className="col-span-2">
           <Field label={t("guardrail.testText")}>
             <textarea
-              className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm outline-none focus:border-blue-500"
+              className="w-full rounded-md border border-line-strong px-3 py-2 text-sm outline-none focus:border-blue-500"
               rows={4}
               value={text}
               onChange={(e) => setText(e.target.value)}

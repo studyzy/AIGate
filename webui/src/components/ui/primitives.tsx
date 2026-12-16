@@ -8,9 +8,9 @@ export function Button({
 }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: "primary" | "secondary" | "danger" | "ghost" }) {
   const styles = {
     primary: "bg-blue-600 text-[rgb(var(--c-on-accent))] hover:bg-blue-700",
-    secondary: "border border-slate-300 bg-white text-slate-700 hover:bg-slate-50",
+    secondary: "border border-line-strong bg-surface text-slate-700 hover:bg-surface-raised",
     danger: "bg-red-600 text-[rgb(var(--c-on-accent))] hover:bg-red-700",
-    ghost: "text-slate-600 hover:bg-slate-100",
+    ghost: "text-slate-600 hover:bg-surface-raised",
   }[variant];
   return (
     <button
@@ -25,7 +25,7 @@ export function Input({ className, ...props }: InputHTMLAttributes<HTMLInputElem
   return (
     <input
       className={clsx(
-        "w-full rounded-md border border-slate-300 px-3 py-2 text-sm outline-none focus:border-blue-500",
+        "w-full rounded-md border border-line-strong px-3 py-2 text-sm outline-none focus:border-blue-500",
         className,
       )}
       {...props}
@@ -37,7 +37,7 @@ export function Select({ className, ...props }: SelectHTMLAttributes<HTMLSelectE
   return (
     <select
       className={clsx(
-        "w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-blue-500",
+        "w-full rounded-md border border-line-strong bg-surface px-3 py-2 text-sm outline-none focus:border-blue-500",
         className,
       )}
       {...props}
@@ -68,7 +68,7 @@ export function Field({
 
 export function Card({ title, value, hint, valueTestId }: { title: string; value: string; hint?: string; valueTestId?: string }) {
   return (
-    <div className="rounded-xl border border-slate-200 bg-white p-4">
+    <div className="rounded-xl border border-line bg-surface p-4">
       <div className="text-xs font-medium uppercase tracking-wide text-slate-500">{title}</div>
       <div className="mt-2 text-2xl font-semibold text-slate-900" data-testid={valueTestId}>
         {value}
@@ -107,7 +107,7 @@ export function Spinner({ label }: { label: string }) {
 
 export function EmptyState({ title, description, action }: { title: string; description?: string; action?: ReactNode }) {
   return (
-    <div className="rounded-xl border border-dashed border-slate-300 bg-white px-6 py-10 text-center">
+    <div className="rounded-xl border border-dashed border-line-strong bg-surface px-6 py-10 text-center">
       <p className="text-sm font-medium text-slate-700">{title}</p>
       {description ? <p className="mx-auto mt-1 max-w-md text-sm text-slate-500">{description}</p> : null}
       {action ? <div className="mt-4 flex justify-center">{action}</div> : null}

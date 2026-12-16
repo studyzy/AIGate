@@ -34,7 +34,7 @@ export function GuardrailsPage() {
   return (
     <section>
       <PageHeader title={t("guardrail.title")} />
-      <div className="mb-4 flex gap-2 border-b border-slate-200">
+      <div className="mb-4 flex gap-2 border-b border-line">
         {TABS.map((item) => (
           <button
             key={item.key}

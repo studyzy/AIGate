@@ -42,7 +42,7 @@ function PendingRow({ name, guardrail }: { name: string; guardrail: Guardrail | 
   }
 
   return (
-    <li className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 px-3 py-2" data-testid={"pending-" + name}>
+    <li className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line px-3 py-2" data-testid={"pending-" + name}>
       <div className="text-sm">
         <span className="font-medium">{name}</span>
         {guardrail ? (
@@ -129,7 +129,7 @@ export function TemplatePanel() {
           {(templates.data?.items ?? []).map((item) => (
             <li
               key={item.id}
-              className="flex flex-wrap items-start justify-between gap-2 rounded-md border border-slate-200 px-3 py-2"
+              className="flex flex-wrap items-start justify-between gap-2 rounded-md border border-line px-3 py-2"
               data-testid={"template-" + item.id}
             >
               <div className="max-w-2xl text-sm">
@@ -155,7 +155,7 @@ export function TemplatePanel() {
       )}
 
       {selected ? (
-        <div className="space-y-3 rounded-md border border-slate-200 p-3" data-testid="template-form">
+        <div className="space-y-3 rounded-md border border-line p-3" data-testid="template-form">
           <div className="text-sm font-medium">{selected.title}</div>
           {parameters.length > 0 ? (
             <div className="grid gap-3 sm:grid-cols-2" data-testid="template-parameters">

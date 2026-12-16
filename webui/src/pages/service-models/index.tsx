@@ -467,7 +467,7 @@ function ServiceModelDrawer({
           </Select>
         </Field>
 
-        <div className="border-t border-slate-200 pt-4">
+        <div className="border-t border-line pt-4">
           <div className="mb-2 text-sm font-medium text-slate-700">{t("serviceModels.strategyConfig")}</div>
           <div className="space-y-3">
             {(activeStrategy?.fields ?? []).map((field) => (
@@ -481,7 +481,7 @@ function ServiceModelDrawer({
           </div>
         </div>
 
-        <div className="border-t border-slate-200 pt-4">
+        <div className="border-t border-line pt-4">
           <div className="mb-2 text-sm font-medium text-slate-700">{t("serviceModels.capabilities")}</div>
           <CapabilityFields
             contextWindow={tokenDraft.contextWindow}
@@ -969,7 +969,7 @@ function TargetsDrawer({ model, onClose }: { model: ServiceModel; onClose: () =>
           />
         )}
 
-        <div className="space-y-2 rounded-lg border border-slate-200 p-3">
+        <div className="space-y-2 rounded-lg border border-line p-3">
           <div className="text-sm font-medium text-slate-700">{t("serviceModels.addTarget")}</div>
           <Field label={t("serviceModels.target")}>
             <Select
@@ -1107,7 +1107,7 @@ function PreviewDrawer({ model, onClose }: { model: ServiceModel | null; onClose
         {busy ? <Spinner label={t("common.loading")} /> : null}
 
         {result ? (
-          <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm" data-testid="service-model-preview-result">
+          <div className="rounded-lg border border-line bg-surface-muted p-3 text-sm" data-testid="service-model-preview-result">
             <div className="text-slate-500">{t("serviceModels.previewResult")}</div>
             <div className="mt-1 font-medium text-slate-800">{result.model_name || result.model_id}</div>
             <div className="mt-2 flex flex-wrap gap-2 text-xs">

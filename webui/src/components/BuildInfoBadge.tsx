@@ -40,7 +40,7 @@ export function BuildInfoBadge() {
 
   return (
     <div
-      className="border-t border-slate-200 px-4 py-2 text-xs text-slate-400"
+      className="border-t border-line px-4 py-2 text-xs text-slate-400"
       title={tooltip}
       data-testid="build-info"
     >

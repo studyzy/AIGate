@@ -9,7 +9,7 @@ export function ThemeSwitch() {
       <span className="sr-only">{t("theme.label")}</span>
       <select
         aria-label={t("theme.label")}
-        className="rounded-md border border-slate-300 bg-white px-2 py-1 text-sm"
+        className="rounded-md border border-line-strong bg-surface px-2 py-1 text-sm"
         value={pref}
         onChange={(e) => setTheme(e.target.value as Theme)}
       >

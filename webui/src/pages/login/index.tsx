@@ -39,7 +39,7 @@ export function LoginPage() {
         <ThemeSwitch />
       </div>
       <form
-        className="w-full max-w-sm rounded-xl border border-slate-200 bg-white p-6 shadow-sm"
+        className="w-full max-w-sm rounded-xl border border-line bg-surface p-6 shadow-sm"
         onSubmit={onSubmit}
       >
         <div className="mb-5">
@@ -54,7 +54,7 @@ export function LoginPage() {
           type="password"
           autoComplete="off"
           autoFocus
-          className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm outline-none focus:border-blue-500"
+          className="mt-1 w-full rounded-md border border-line-strong px-3 py-2 text-sm outline-none focus:border-blue-500"
           value={token}
           onChange={(e) => setValue(e.target.value)}
         />
