@@ -48,9 +48,9 @@ type RouterStrategies interface {
 	ValidateConfig(ctx context.Context, strategy, raw string) (json.RawMessage, error)
 }
 
-// ErrUnknownStrategy 表示策略名未注册。策略实现（internal/proxy）返回它，
-// 本包据此在 validate 路径上明确按 400（而非 500）映射，避免未知策略被当成内部错误。
-var ErrUnknownStrategy = errors.New("unknown routing strategy")
+// ErrUnknownStrategy 是 dto.ErrUnknownStrategy 的别名（单一哨兵，见 dto/routers.go）。
+// 策略实现（internal/proxy）返回它，本包据此在 validate 路径上明确按 400（而非 500）映射。
+var ErrUnknownStrategy = dto.ErrUnknownStrategy
 
 // RouterPreviewer 让管理面在不发真实转发请求的前提下跑一次路由判断。
 //
@@ -637,7 +637,8 @@ func applyServiceModelValidation(ctx context.Context, m *model.ServiceModel) str
 	normalized, err := routerStrategies.ValidateConfig(ctx, m.RoutingStrategy, m.RoutingStrategyArgs)
 	if err != nil {
 		// 未知策略与非法配置都是调用方的输入问题，一律 400；这里显式区分出
-		// ErrUnknownStrategy，保证装配方换了包装方式也不会退化成 500。
+		// 共享哨兵 dto.ErrUnknownStrategy（经 ErrUnknownStrategy 别名），保证装配方
+		// 换了包装方式也不会退化成 500。
 		if errors.Is(err, ErrUnknownStrategy) {
 			return ErrUnknownStrategy.Error() + ": " + m.RoutingStrategy
 		}

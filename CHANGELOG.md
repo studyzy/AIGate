@@ -68,7 +68,7 @@ automatic migration and no dual-write compatibility layer.
   on this binding` is removed with BYOK.
 - **`AGENTS.md` compatibility exception**: the repository convention that v0.x keeps API and
   configuration backwards compatible is explicitly waived for this release (a deliberate,
-  breaking refactor). The `default` routing strategy remains the sole registered strategy;
+  breaking refactor). The `decision` routing strategy remains the sole registered strategy;
   `DecisionCaller`/`BreakerSource` now key on `service_model_id` instead of `router_id`.
 - **Version note**: the historical `[0.2.0]` section already contains the sentence "Version
   bumped to `0.3.0`" (it described a column-adding migration script at the time). That is a

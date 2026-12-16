@@ -106,6 +106,18 @@ func (s *Store) UpdateServiceModelTarget(
 	return s.GetServiceModelTarget(ctx, id)
 }
 
+// deleteServiceModelTargetsByScope 删除某作用域下指向 targetID 的全部关联边，返回删除行数。
+//
+// 仅供删除被引用实体（密钥 / 用户 / 分组）的同一事务内调用：作用域 ID 会随自增回收复用，
+// 悬空边会在新实体沿用旧 ID 时被 TargetsMatchScope 命中，劫持路由（Spec §7 / 裁决 34）。
+func deleteServiceModelTargetsByScope(db *gorm.DB, scope string, targetID uint) (int64, error) {
+	res := db.Where("scope = ? AND scope_id = ?", scope, targetID).Delete(&ServiceModelTarget{})
+	if res.Error != nil {
+		return 0, fmt.Errorf("delete service model targets for scope %q: %w", scope, res.Error)
+	}
+	return res.RowsAffected, nil
+}
+
 // DeleteServiceModelTarget 删除关联边；不存在时返回 gorm.ErrRecordNotFound。
 func (s *Store) DeleteServiceModelTarget(ctx context.Context, id uint) error {
 	res := s.db.WithContext(ctx).Where("id = ?", id).Delete(&ServiceModelTarget{})

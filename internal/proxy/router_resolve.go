@@ -28,8 +28,8 @@ import (
 	"aigate/internal/provider"
 )
 
-// autoModelName 是路由决策题的名字（决策协议的固定题面标识）。
-const autoModelName = "auto"
+// decisionQuestionName 是路由决策题的名字（决策协议的固定题面标识）。
+const decisionQuestionName = "auto"
 
 // autoRoutedHeader 在路由生效时携带实际使用的上游模型名。
 const autoRoutedHeader = "X-AIGate-Routed-Model"
@@ -101,7 +101,7 @@ func (h *Handler) Decide(
 		Model: res.ModelID,
 		State: marshalAutoState(state),
 		Questions: []provider.DecisionQuestion{{
-			Name:         autoModelName,
+			Name:         decisionQuestionName,
 			Type:         provider.DecisionPick,
 			Instructions: autoInstructions,
 			Choices:      choices,

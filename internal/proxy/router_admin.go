@@ -45,17 +45,15 @@ func (h *Handler) List() []dto.RouterStrategy {
 	return out
 }
 
-// ValidateConfig 实现 admin.RouterStrategies：委托给具体策略；策略不存在返回 ErrUnknownRoutingStrategy。
+// ValidateConfig 实现 admin.RouterStrategies：委托给具体策略；策略不存在时返回
+// dto.ErrUnknownStrategy（管理面据此固定映射为 400）。
 func (h *Handler) ValidateConfig(ctx context.Context, strategy, raw string) (json.RawMessage, error) {
 	s, err := StrategyByName(strategy)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %s", ErrUnknownRoutingStrategy, strategy)
+		return nil, fmt.Errorf("%w: %s", dto.ErrUnknownStrategy, strategy)
 	}
 	return s.ValidateConfig(ctx, raw)
 }
-
-// ErrUnknownRoutingStrategy 表示策略名未注册（admin 侧据此返回 400）。
-var ErrUnknownRoutingStrategy = errors.New("unknown routing strategy")
 
 // Preview 实现 admin.RouterPreviewer：对指定下游模型跑一次策略判断，不发出转发请求。
 //
