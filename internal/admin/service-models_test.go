@@ -124,6 +124,7 @@ type serviceModelTargetResp struct {
 	ScopeID         uint   `json:"scope_id"`
 	Priority        int    `json:"priority"`
 	Enabled         bool   `json:"enabled"`
+	AutoCreated     bool   `json:"auto_created"`
 }
 
 type serviceModelTargetsResp struct {
@@ -415,6 +416,87 @@ func TestServiceModelsTargetsEndpoint(t *testing.T) {
 	}
 	status, body = doRequest(t, srv, http.MethodDelete, targetPath, token, nil)
 	assertStatus(t, status, http.StatusNotFound, body)
+}
+
+// auto_created 由系统维护，写入接口不得修改它。
+func TestServiceModelTargetsAutoCreatedReadOnly(t *testing.T) {
+	withStrategies(t)
+	srv, _, token := newAdminServer(t)
+	pmID := createModel(t, srv, token, "up-w", model.ModelTypeOpenAI)
+	svc := createServiceModelBody(t, srv, token, serviceModelBody("svc-w"))
+	base := "/admin/service-models/" + itoa(svc.ID) + "/targets"
+
+	status, raw := doRequest(t, srv, http.MethodPost, base, token, map[string]any{
+		"provider_model_id": pmID, "auto_created": true,
+	})
+	assertStatus(t, status, http.StatusCreated, raw)
+	created := mustDecode[serviceModelTargetResp](t, raw)
+	if created.AutoCreated {
+		t.Fatalf("created target = %+v, auto_created must be read-only false", created)
+	}
+
+	// 更新不能把 auto_created 改成 true。
+	path := base + "/" + itoa(created.ID)
+	status, raw = doRequest(t, srv, http.MethodPut, path, token, map[string]any{"auto_created": true})
+	assertStatus(t, status, http.StatusOK, raw)
+	if got := mustDecode[serviceModelTargetResp](t, raw); got.AutoCreated {
+		t.Fatalf("updated target = %+v, auto_created changed", got)
+	}
+}
+
+// 响应必须真实暴露 auto_created：库里的 true 要原样读出，且写入接口不能把它改回 false。
+func TestServiceModelTargetsAutoCreatedExposed(t *testing.T) {
+	withStrategies(t)
+	srv, store, token := newAdminServer(t)
+	svc := createServiceModelBody(t, srv, token, serviceModelBody("svc-auto"))
+	up := createModel(t, srv, token, "up-auto", model.ModelTypeOpenAI)
+	base := "/admin/service-models/" + itoa(svc.ID) + "/targets"
+
+	// 手工创建的边：响应里必须带 auto_created=false 字段。
+	status, raw := doRequest(t, srv, http.MethodPost, base, token, map[string]any{
+		"provider_model_id": up,
+	})
+	assertStatus(t, status, http.StatusCreated, raw)
+	var rawCreate map[string]any
+	if err := json.Unmarshal(raw, &rawCreate); err != nil {
+		t.Fatalf("decode create: %v", err)
+	}
+	if v, ok := rawCreate["auto_created"]; !ok || v != false {
+		t.Fatalf("created target body = %s, want auto_created=false present", raw)
+	}
+
+	// 自动创建流程落库的边：列表/更新响应都必须回显 true。
+	auto := &model.ServiceModelTarget{
+		ServiceModelID:  svc.ID,
+		ProviderModelID: up,
+		Scope:           "key",
+		ScopeID:         42,
+		AutoCreated:     true,
+		Enabled:         true,
+	}
+	if err := store.CreateServiceModelTarget(context.Background(), auto); err != nil {
+		t.Fatalf("seed auto-created target: %v", err)
+	}
+	status, raw = doRequest(t, srv, http.MethodGet, base, token, nil)
+	assertStatus(t, status, http.StatusOK, raw)
+	var found *serviceModelTargetResp
+	targets := mustDecode[serviceModelTargetsResp](t, raw).Targets
+	for i := range targets {
+		if targets[i].ID == auto.ID {
+			found = &targets[i]
+		}
+	}
+	if found == nil || !found.AutoCreated {
+		t.Fatalf("list targets = %+v, want target %d with auto_created=true", targets, auto.ID)
+	}
+
+	// 更新不能把系统维护的 true 改成 false。
+	path := base + "/" + itoa(auto.ID)
+	status, raw = doRequest(t, srv, http.MethodPut, path, token, map[string]any{"auto_created": false})
+	assertStatus(t, status, http.StatusOK, raw)
+	if got := mustDecode[serviceModelTargetResp](t, raw); !got.AutoCreated {
+		t.Fatalf("updated target = %+v, auto_created must stay true", got)
+	}
 }
 
 // ---------------------------------------------------------------------------

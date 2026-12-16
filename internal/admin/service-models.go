@@ -122,6 +122,9 @@ type serviceModelUpdateRequest struct {
 }
 
 // serviceModelTargetResponse 是关联边的对外表示。
+//
+// auto_created 只读（由自动创建/维护流程落库）：创建/更新请求体没有该字段，
+// 未知 JSON 字段被忽略，因此写入接口改不动它。
 type serviceModelTargetResponse struct {
 	ID              uint   `json:"id"`
 	ServiceModelID  uint   `json:"service_model_id"`
@@ -130,6 +133,7 @@ type serviceModelTargetResponse struct {
 	ScopeID         uint   `json:"scope_id"`
 	Priority        int    `json:"priority"`
 	Enabled         bool   `json:"enabled"`
+	AutoCreated     bool   `json:"auto_created"`
 	CreatedAt       string `json:"created_at"`
 	UpdatedAt       string `json:"updated_at"`
 }
@@ -180,6 +184,7 @@ func toServiceModelTargetResponse(t *model.ServiceModelTarget) serviceModelTarge
 		ScopeID:         t.ScopeID,
 		Priority:        t.Priority,
 		Enabled:         t.Enabled,
+		AutoCreated:     t.AutoCreated,
 		CreatedAt:       t.CreatedAt.UTC().Format(time.RFC3339),
 		UpdatedAt:       t.UpdatedAt.UTC().Format(time.RFC3339),
 	}
