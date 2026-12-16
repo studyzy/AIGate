@@ -1059,6 +1059,7 @@ OpenAI / Anthropic / Gemini 的老形状，把各路别名归一到这一套字�
 | 201 | 已创建。 |
 | 400 | JSON 非法；必填字段缺失/非法；`credential_ids` 为空；`0` 与真实凭据混用；凭据不存在。 |
 | 401 / 403 | 鉴权 / 授权失败。 |
+| 409 | 相同 `provider` 与 `model_id` 的模型组已存在。 |
 | 500 | 数据库错误。 |
 
 ##### PUT /admin/provider-model-groups/{id}

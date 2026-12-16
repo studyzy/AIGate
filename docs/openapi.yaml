@@ -1107,6 +1107,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '500':
           $ref: '#/components/responses/InternalError'
 
@@ -4887,6 +4889,10 @@ components:
         model_type:
           type: string
           enum: [openai-completions, anthropic-messages, openai-responses, openai-decisions, systemone, gemini-generate-content]
+        billing_mode:
+          type: string
+          enum: [per_token, input_only]
+          description: 计费口径：per_token（默认，如实记账）或 input_only（completion 记 0）；决策类 model_type 创建时缺省为 input_only。
         custom_http_headers:
           type: object
           nullable: true
@@ -4943,6 +4949,10 @@ components:
         model_type:
           type: string
           enum: [openai-completions, anthropic-messages, openai-responses, openai-decisions, systemone, gemini-generate-content]
+        billing_mode:
+          type: string
+          enum: [per_token, input_only]
+          description: 计费口径：per_token（默认，如实记账）或 input_only（completion 记 0）。
         custom_http_headers:
           type: object
           nullable: true

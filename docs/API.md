@@ -1082,6 +1082,7 @@ Response `201 Created`:
 | 201 | Created. |
 | 400 | Invalid JSON; missing/invalid required fields; empty `credential_ids`; mixing `0` with a real credential; unknown credential. |
 | 401 / 403 | Authentication / authorisation failure. |
+| 409 | A provider model group with the same `provider` and `model_id` already exists. |
 | 500 | Database error. |
 
 ##### PUT /admin/provider-model-groups/{id}
