@@ -1287,3 +1287,170 @@ func m3bCreateSelfKey(t *testing.T, baseURL, userToken string, serviceModelID in
 		"self", "keys", "create", "--data", "@"+cliDataFile(t, "self-key.json", payload))
 	return code, out, errOut
 }
+
+// TestE2E_Admin_AutoServiceModelFlow 覆盖「创建上游模型即自动生成路由实例」的端到端链路：
+// 新建 provider model 后，GET /admin/service-models 能读到 provider/model_id 且策略默认为
+// simple-shuffle；其 targets 恰好 1 条 auto_created=true 的自动候选边，且边上不带 weight
+// （权重只存在 service_models.routing_strategy_args）；随后经该自动路由实例发起的 chat
+// 请求成功，写入 routing_strategy_args.weights 后再次请求仍然成功。
+func TestE2E_Admin_AutoServiceModelFlow(t *testing.T) {
+	bin := requireEnv(t, envBinKey)
+	dsn := requireEnv(t, envDSNKey)
+
+	mock := newUpstreamMock(kindOpenAI)
+	t.Cleanup(mock.Close)
+
+	gw := startGateway(t, bin, dsn)
+	cliBin := cliBinPath(t)
+
+	// provider/model_id 必须唯一：自动路由实例按 (provider, model_id) 归属，复用别的用例的
+	// 上游会共享同一个自动实例并累积多条自动候选边，这里要断言「恰好一条」。
+	modelID := uniqueServiceModelName("auto-flow")
+	providerModelID := createModel(t, gw.baseURL, adminToken, map[string]any{
+		"provider":   "mock",
+		"model_id":   modelID,
+		"model_name": modelID,
+		"url":        mock.URL() + "/v1",
+		"model_type": "openai-completions",
+		"quota_day":  -1,
+		"enabled":    true,
+	})
+	autoName := "mock/" + modelID
+
+	var autoServiceModelID int64
+	t.Run("1. creating a provider model auto-creates a simple-shuffle service model named provider/model_id", func(t *testing.T) {
+		var list struct {
+			ServiceModels []struct {
+				ID              int64  `json:"id"`
+				Name            string `json:"name"`
+				RoutingStrategy string `json:"routing_strategy"`
+			} `json:"service_models"`
+		}
+		adminCLI(t, cliBin, gw.baseURL, &list, "service-models", "list")
+
+		matches := 0
+		for _, sm := range list.ServiceModels {
+			if sm.Name != autoName {
+				continue
+			}
+			matches++
+			autoServiceModelID = sm.ID
+			if sm.RoutingStrategy != "simple-shuffle" {
+				t.Errorf("auto service model %q routing_strategy = %q, want simple-shuffle",
+					autoName, sm.RoutingStrategy)
+			}
+		}
+		if matches != 1 {
+			t.Fatalf("GET /admin/service-models should contain exactly one %q, got %d", autoName, matches)
+		}
+	})
+
+	t.Run("2. the auto service model has exactly one auto_created target without weight", func(t *testing.T) {
+		if autoServiceModelID == 0 {
+			t.Fatal("the previous step did not find the auto-created service model")
+		}
+		status, body := doRequest(t, http.MethodGet,
+			fmt.Sprintf("%s/admin/service-models/%d/targets", gw.baseURL, autoServiceModelID), adminToken, nil)
+		if status != http.StatusOK {
+			t.Fatalf("GET targets expected 200, got %d, response: %s", status, body)
+		}
+		var out struct {
+			Targets []map[string]json.RawMessage `json:"targets"`
+		}
+		if err := json.Unmarshal(body, &out); err != nil {
+			t.Fatalf("failed to parse targets response: %v, response: %s", err, body)
+		}
+		if len(out.Targets) != 1 {
+			t.Fatalf("the auto service model should have exactly 1 target, got %d, response: %s",
+				len(out.Targets), body)
+		}
+		target := out.Targets[0]
+		var gotProviderModelID int64
+		if err := json.Unmarshal(target["provider_model_id"], &gotProviderModelID); err != nil {
+			t.Fatalf("failed to parse the target provider_model_id: %v, response: %s", err, body)
+		}
+		if gotProviderModelID != providerModelID {
+			t.Errorf("the auto target provider_model_id = %d, want %d", gotProviderModelID, providerModelID)
+		}
+		var autoCreated bool
+		if err := json.Unmarshal(target["auto_created"], &autoCreated); err != nil {
+			t.Fatalf("failed to parse the target auto_created: %v, response: %s", err, body)
+		}
+		if !autoCreated {
+			t.Errorf("the auto target should have auto_created=true, response: %s", body)
+		}
+		// 权重只存在 service_models.routing_strategy_args 里：候选边不得出现 weight 字段。
+		if _, ok := target["weight"]; ok {
+			t.Errorf("the auto target must not expose a weight field, response: %s", body)
+		}
+	})
+
+	if autoServiceModelID == 0 {
+		t.Fatal("the auto service model was not found, cannot continue the flow")
+	}
+	// 密钥只绑定下游名（自动路由实例），与上游无关。
+	key := createKey(t, gw.baseURL, map[string]any{
+		"name":     "auto-flow-key",
+		"user_id":  1,
+		"bindings": []map[string]any{{"service_model_id": autoServiceModelID}},
+	})
+	if key.Token == "" {
+		t.Fatal("keys create response is missing the one-time plaintext token")
+	}
+
+	chat := func(t *testing.T) {
+		t.Helper()
+		status, respBody := postChatCompletion(t, gw.baseURL, key.Token, map[string]any{
+			"model":    autoName,
+			"messages": []map[string]string{{"role": "user", "content": "hi"}},
+		})
+		if status != http.StatusOK {
+			t.Fatalf("chat through the auto service model expected 200, got %d, response: %s", status, respBody)
+		}
+		var resp chatCompletionResponse
+		if err := json.Unmarshal(respBody, &resp); err != nil {
+			t.Fatalf("failed to parse the chat response: %v, response: %s", err, respBody)
+		}
+		if len(resp.Choices) == 0 || resp.Choices[0].Message.Content != openAIContent {
+			t.Errorf("forwarded chat response = %s, want content %q", respBody, openAIContent)
+		}
+	}
+
+	t.Run("3. a chat request through the auto service model succeeds", func(t *testing.T) {
+		chat(t)
+		var sent struct {
+			Model string `json:"model"`
+		}
+		got := mock.lastRequest()
+		if err := json.Unmarshal(got.Body, &sent); err != nil {
+			t.Fatalf("failed to parse the request body received by the mock: %v, body: %s", err, got.Body)
+		}
+		if sent.Model != modelID {
+			t.Errorf("the upstream should receive the provider model id %q, got %q", modelID, sent.Model)
+		}
+	})
+
+	t.Run("4. weights in routing_strategy_args are accepted and a second chat succeeds", func(t *testing.T) {
+		payload := map[string]any{
+			"routing_strategy_args": string(mustJSON(t, map[string]any{
+				"weights":        map[string]int{strconv.FormatInt(providerModelID, 10): 5},
+				"default_weight": 1,
+			})),
+		}
+		var updated struct {
+			RoutingStrategy     string `json:"routing_strategy"`
+			RoutingStrategyArgs string `json:"routing_strategy_args"`
+		}
+		adminCLI(t, cliBin, gw.baseURL, &updated,
+			"service-models", "update", "--id", strconv.FormatInt(autoServiceModelID, 10),
+			"--data", "@"+cliDataFile(t, "auto-flow-weights.json", payload))
+		if updated.RoutingStrategy != "simple-shuffle" {
+			t.Errorf("routing_strategy after the update = %q, want simple-shuffle", updated.RoutingStrategy)
+		}
+		wantArgs := fmt.Sprintf(`"weights":{"%d":5}`, providerModelID)
+		if !strings.Contains(updated.RoutingStrategyArgs, wantArgs) {
+			t.Errorf("routing_strategy_args = %s, want it to contain %s", updated.RoutingStrategyArgs, wantArgs)
+		}
+		chat(t)
+	})
+}
