@@ -147,34 +147,12 @@ func handleCreateModelPrice(store *model.Store, src *billing.StoreSource) http.H
 			writeLookupError(w, err, "model")
 			return
 		}
-		currency, ok := resolvePriceCurrency(req.Currency, m.Currency)
-		if !ok {
-			httpx.WriteError(w, http.StatusBadRequest,
-				"currency must be a 3-letter ISO 4217 code (or set one on the model first)")
-			return
-		}
-		effectiveAt, err := time.Parse(time.RFC3339, strings.TrimSpace(req.EffectiveAt))
-		if err != nil {
-			httpx.WriteError(w, http.StatusBadRequest, "effective_at must be an RFC3339 timestamp")
-			return
-		}
-		peakHours, msg := normalizePeakHours(req.PeakHours)
+		p, msg := parsePriceCreate(req, m.Currency)
 		if msg != "" {
 			httpx.WriteError(w, http.StatusBadRequest, msg)
 			return
 		}
-		p := &model.AIModelPrice{
-			ProviderModelID:        id,
-			Currency:               currency,
-			EffectiveAt:            effectiveAt,
-			PeakHours:              peakHours,
-			PeakInputHitMicros:     req.PeakInputHitMicros,
-			PeakInputMissMicros:    req.PeakInputMissMicros,
-			PeakOutputMicros:       req.PeakOutputMicros,
-			OffpeakInputHitMicros:  req.OffpeakInputHitMicros,
-			OffpeakInputMissMicros: req.OffpeakInputMissMicros,
-			OffpeakOutputMicros:    req.OffpeakOutputMicros,
-		}
+		p.ProviderModelID = id
 		if err := store.CreateProviderModelPrice(r.Context(), p); err != nil {
 			if model.IsNotFound(err) {
 				writeLookupError(w, err, "model")
@@ -182,7 +160,7 @@ func handleCreateModelPrice(store *model.Store, src *billing.StoreSource) http.H
 			}
 			if isDuplicateWriteError(err) {
 				httpx.WriteError(w, http.StatusConflict,
-					fmt.Sprintf("a price for model %d already exists at %s", id, effectiveAt.UTC().Format(time.RFC3339)))
+					fmt.Sprintf("a price for model %d already exists at %s", id, p.EffectiveAt.UTC().Format(time.RFC3339)))
 				return
 			}
 			writeInternalError(w, err)
@@ -191,6 +169,29 @@ func handleCreateModelPrice(store *model.Store, src *billing.StoreSource) http.H
 		invalidateModel(src, id)
 		httpx.WriteJSON(w, http.StatusCreated, toPriceResponse(p))
 	}
+}
+
+// parsePriceCreate 校验价目创建请求并构造快照（ProviderModelID 由调用方填）。
+func parsePriceCreate(req priceCreateRequest, modelCurrency string) (*model.AIModelPrice, string) {
+	currency, ok := resolvePriceCurrency(req.Currency, modelCurrency)
+	if !ok {
+		return nil, "currency must be a 3-letter ISO 4217 code (or set one on the model first)"
+	}
+	effectiveAt, err := time.Parse(time.RFC3339, strings.TrimSpace(req.EffectiveAt))
+	if err != nil {
+		return nil, "effective_at must be an RFC3339 timestamp"
+	}
+	peakHours, msg := normalizePeakHours(req.PeakHours)
+	if msg != "" {
+		return nil, msg
+	}
+	return &model.AIModelPrice{
+		Currency: currency, EffectiveAt: effectiveAt, PeakHours: peakHours,
+		PeakInputHitMicros: req.PeakInputHitMicros, PeakInputMissMicros: req.PeakInputMissMicros,
+		PeakOutputMicros:      req.PeakOutputMicros,
+		OffpeakInputHitMicros: req.OffpeakInputHitMicros, OffpeakInputMissMicros: req.OffpeakInputMissMicros,
+		OffpeakOutputMicros: req.OffpeakOutputMicros,
+	}, ""
 }
 
 // handleDeleteModelPrice 实现 `DELETE /admin/model-prices/{id}`。

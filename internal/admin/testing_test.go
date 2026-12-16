@@ -202,8 +202,19 @@ type modelResp struct {
 	CompatOptions     map[string]any    `json:"compat_options"`
 	QuotaDay          int               `json:"quota_day"`
 	Enabled           bool              `json:"enabled"`
-	CreatedAt         string            `json:"created_at"`
-	UpdatedAt         string            `json:"updated_at"`
+	CredentialID      uint              `json:"credential_id"`
+	BillingMode       string            `json:"billing_mode"`
+	Currency          string            `json:"currency"`
+	ContextWindow     int               `json:"context_window"`
+	MaxOutputTokens   int               `json:"max_output_tokens"`
+	SupportsImage     bool              `json:"supports_image"`
+	EffortLevels      []string          `json:"effort_levels"`
+	CurrentPrice      *struct {
+		Currency    string `json:"currency"`
+		EffectiveAt string `json:"effective_at"`
+	} `json:"current_price"`
+	CreatedAt string `json:"created_at"`
+	UpdatedAt string `json:"updated_at"`
 }
 
 type modelListResp struct {
