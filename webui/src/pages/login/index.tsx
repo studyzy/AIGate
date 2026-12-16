@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 
 import { Brand } from "@/components/Brand";
 import { LangSwitch } from "@/components/LangSwitch";
+import { ThemeSwitch } from "@/components/ThemeSwitch";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import { clearToken, setToken } from "@/lib/session";
@@ -33,8 +34,9 @@ export function LoginPage() {
 
   return (
     <div className="flex h-full flex-col items-center justify-center gap-6">
-      <div className="absolute right-4 top-4">
+      <div className="absolute right-4 top-4 flex items-center gap-4">
         <LangSwitch />
+        <ThemeSwitch />
       </div>
       <form
         className="w-full max-w-sm rounded-xl border border-slate-200 bg-white p-6 shadow-sm"

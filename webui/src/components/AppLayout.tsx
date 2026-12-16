@@ -9,6 +9,7 @@ import { BuildInfoBadge } from "./BuildInfoBadge";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { useModalA11y } from "./ui/useModalA11y";
 import { LangSwitch } from "./LangSwitch";
+import { ThemeSwitch } from "./ThemeSwitch";
 import { clearToken } from "@/lib/session";
 
 const SIDEBAR_KEY = "aigate.ui.sidebar";
@@ -201,6 +202,7 @@ export function AppLayout() {
           </div>
           <div className="flex items-center gap-4">
             <LangSwitch />
+            <ThemeSwitch />
             <button
               type="button"
               className="rounded-md px-2 py-1 text-sm text-slate-600 hover:bg-slate-50"
