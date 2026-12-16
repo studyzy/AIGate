@@ -822,13 +822,13 @@ Model objects returned by the API:
 | `quota_day` | integer | Model-level daily token quota; `-1` means unlimited. |
 | `enabled` | bool | Disabled models are immediately unroutable. |
 | `currency` | string | Pricing currency (ISO 4217). `""` = unconfigured, and the model does not participate in cost accounting (see "Cost billing" in §3.10). |
-| `enable_peak_pricing` | bool | Peak/off-peak pricing switch (default `false`). When off, requests are always billed at the **off-peak** columns. |
+| `enable_peak_pricing` | bool | Peak/off-peak pricing switch (default `false`). When off, the period dimension is fixed to `""`: only the base prices and `rates` rows with `period=""` apply (`peak` / `offpeak` rows are ignored). |
 | `use_upstream_cost` | bool | Trust the upstream-reported `usage.cost` (default `true`). When on and the upstream reports `cost > 0`, that value is used instead of computing from the price table. |
 | `context_window` | integer | Context window in tokens; `0` = unconfigured. Declared capability, shown to operators only — it does not reject long requests. |
 | `max_output_tokens` | integer | Largest output the model can produce; `0` = unconfigured. Declared capability, surfaced in `GET /v1/models` — it never caps a request (only the key's `max_tokens` does). |
 | `supports_image` | bool | Declares that the model accepts image input. Shown only — image requests are not rejected yet. |
 | `effort_levels` | array of string | Accepted `reasoning_effort` levels, normalised to ascending ladder order (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`). `[]` = unconfigured. Declared capability, shown only. |
-| `current_price` | object \| null | The currently effective price snapshot (the newest one whose `effective_at` is not in the future); `null` when the model has no price yet. Same shape as a price row (see §3.10). |
+| `current_price` | object \| null | The currently effective price snapshot (the newest one whose `effective_at` is not in the future); `null` when the model has no price yet. Same shape as a price row (`base` + `rates`, see §3.10). |
 | `created_at` / `updated_at` | string | RFC 3339 timestamps. |
 
 `api_key` is **never** present in any response: provider model rows store no key. The upstream key is
@@ -1464,26 +1464,26 @@ Aggregated token usage. Query parameters:
       "prompt_cache_write_tokens": 0,
       "request_count": 3,
       "currency": "",
-      "cost_vendor_micros": 0,
-      "cost_platform_micros": 500000
+      "cost_vendor_nanos": "0",
+      "cost_platform_nanos": "500000000"
     }
   ],
-  "total_cost_platform_micros": 500000,
+  "total_cost_platform_nanos": "500000000",
   "platform_currency": "CNY"
 }
 ```
 
 The `date` field is present only when `group_by=date`. `rows` is `[]` when there is no data.
 
-Money fields (details in §3.10):
+Money fields (details in §3.10; all amounts are decimal strings in nanos):
 
 | Field | Notes |
 |-------|-------|
-| `cost_platform_micros` | Settlement amount in integer micros of `platform_currency`. Already normalised at accounting time, so it adds up across any grouping. |
-| `cost_vendor_micros` | Model-currency amount in integer micros. **Meaningful only when `group_by=model`** — other groupings may span currencies, so it is always `0` there. |
+| `cost_platform_nanos` | Settlement amount in nanos of `platform_currency` (decimal string). Already normalised at accounting time, so it adds up across any grouping. |
+| `cost_vendor_nanos` | Model-currency amount in nanos (decimal string). **Meaningful only when `group_by=model`** — other groupings may span currencies, so it is always `"0"` there. |
 | `currency` | Currency of the row's amounts. Only unique for `group_by=model`; otherwise it is `MAX(currency)`. |
 | `mixed_currency` | Present as `true` when the row spans several pricing currencies; treat the amounts per model then. |
-| `total_cost_platform_micros` / `platform_currency` | Envelope-level sum of the returned rows, in the platform settlement currency. |
+| `total_cost_platform_nanos` / `platform_currency` | Envelope-level sum of the returned rows (nanos decimal string), in the platform settlement currency. |
 
 #### GET /admin/usage/logs
 
@@ -1509,8 +1509,8 @@ Per-request usage details, newest first. Accepts the same time-range and id filt
       "status_code": 200,
       "latency": 512,
       "currency": "CNY",
-      "cost_vendor_micros": 500000,
-      "cost_platform_micros": 500000,
+      "cost_vendor_nanos": "500000000",
+      "cost_platform_nanos": "500000000",
       "created_at": "2026-09-01T16:00:00Z"
     }
   ],
@@ -1531,10 +1531,10 @@ Streams usage details (the same fields as `/admin/usage/logs`) as a downloadable
 | `format` | string | `csv` (default) or `json`. Anything else returns `400 format must be csv or json`. |
 | `start` / `end` / `user_id` / `group_id` / `api_key_id` / `provider_model_id` / `service_model_id` | — | Same semantics as `/admin/usage/logs`. |
 
-- `format=csv` → `text/csv` attachment with a header row (`id,api_key_id,user_id,group_id,provider_model_id,service_model_id,model,provider,prompt_tokens,completion_tokens,total_tokens,prompt_cache_read_tokens,prompt_cache_write_tokens,status_code,latency,cost_vendor_micros,cost_platform_micros,created_at`).
-- `format=json` → `{"logs": [ … ]}` streamed with the same row objects as `logs` (`cost_vendor_micros`, `cost_platform_micros` and `currency` included).
+- `format=csv` → `text/csv` attachment with a header row (`id,api_key_id,user_id,group_id,provider_model_id,service_model_id,model,provider,prompt_tokens,completion_tokens,total_tokens,prompt_cache_read_tokens,prompt_cache_write_tokens,status_code,latency,cost_vendor_nanos,cost_platform_nanos,created_at`).
+- `format=json` → `{"logs": [ … ]}` streamed with the same row objects as `logs` (`cost_vendor_nanos`, `cost_platform_nanos` and `currency` included).
 
-Money amounts are **integer micros** in both formats — see §3.10 for the unit and the meaning of the two columns.
+Money amounts are **integer nanos** encoded as decimal digit strings in both formats (the CSV columns and JSON fields have the same names) — see §3.10 for the unit and the meaning of the two columns.
 
 ```bash
 curl -OJ http://127.0.0.1:8080/admin/usage/export?format=csv&start=2026-09-01   -H "Authorization: Bearer <ADMIN_TOKEN>"
@@ -1550,7 +1550,7 @@ Global settings, stored as a single row.
 | `global_token_quota_rules` | string | JSON text containing a rule array. The global tier. |
 | `global_quota_scope` | string | `site` or `group`. How global usage is counted. |
 | `user_key_limit` | integer | Maximum self-service keys per user; default `5`; `0` = unlimited (see §4.4). |
-| `platform_currency` | string | Platform settlement currency (ISO 4217, upper case); default `CNY`. Every request's `cost_platform_micros` is converted to this currency at accounting time and frozen there. |
+| `platform_currency` | string | Platform settlement currency (ISO 4217, upper case); default `CNY`. Every request's `cost_platform_nanos` is converted to this currency at accounting time and frozen there. |
 
 #### GET /admin/settings
 
@@ -1817,61 +1817,102 @@ request records what it cost, quotas can be limited in money, and the usage repo
 the amounts. Nothing here is on by default — a model with no `currency` simply keeps
 recording `0`.
 
-#### Money is integer micros
+#### Money is integer nanos (JSON strings)
 
-Every amount in the API is an **integer number of micros**, one micro being `1e-6` of a
-currency unit (`_micros` suffix). One currency unit is `1000000` micros, so four decimal
-places (and two more) are exact: `0.0025` CNY is `2500`. Arithmetic on the server is
-all-integer; clients divide by `1e6` for display.
+Every amount in the API is an **integer number of nanos** (`_nanos` suffix), one nano being
+`1e-9` of a currency unit. One currency unit is `1000000000` nanos, so 0.075 CNY per
+million tokens is stored as the unit price `"75000000"`, and one token costs `75` nanos —
+no longer truncated to zero as with micros.
 
-Price columns are **micros per million tokens**: "1 CNY per million tokens" is `1000000`,
-"0.02 CNY per million" is `20000`.
+Every `*_nanos` field crossing the JSON API — price `base.*_nanos` and
+`rates[].amount_nanos`, usage `cost_vendor_nanos` / `cost_platform_nanos`, summary
+`total_cost_platform_nanos` — is a **decimal string** (`"75000000"`, matching
+`^[0-9]+$`); the server stores int64 internally. The reason is JS `Number`'s safe-integer
+limit of about `9e15`, which is exceeded at roughly 9 million currency units in nanos.
+In requests, a JSON number, negative value, non-numeric string or value beyond int64 for a
+`*_nanos` field returns 400. CSV exports use the same `cost_vendor_nanos` /
+`cost_platform_nanos` columns with decimal digit string values. `/api/user/quota` `used`
+is a string for both token and cost rules; `limit` stays a JSON number.
+
+Unit prices remain **amount units per million tokens**, now in nanos: "1 CNY per million
+tokens" is `"1000000000"`, and "0.075 CNY per million" is `"75000000"`. The cost formula
+is `Σ(component tokens × component unit price nanos) / 1_000_000`, using 128-bit
+multiply-add and saturating to the int64 maximum on overflow. **`currency_rates.rate_micros`
+is unchanged**: it is still a micros ratio (JSON number), and conversion remains
+`amount × rate_micros / 1e6` with `amount` now in nanos.
 
 #### Two money columns, two currencies
 
-Each usage row carries two amounts, both frozen at accounting time:
+Each usage row carries two amounts (nanos decimal strings), both frozen at accounting time:
 
-| Column | Currency | Meaning |
-|--------|----------|---------|
-| `cost_vendor_micros` | `provider_models.currency` of the model at accounting time | What the request cost in the provider's currency. |
-| `cost_platform_micros` | `settings.platform_currency` (default `CNY`) | The same cost converted to the settlement currency, via the FX rate effective at accounting time. |
+| Field | Currency | Meaning |
+|-------|----------|---------|
+| `cost_vendor_nanos` | `provider_models.currency` of the model at accounting time | What the request cost in the provider's currency. |
+| `cost_platform_nanos` | `settings.platform_currency` (default `CNY`) | The same cost converted to the settlement currency, via the FX rate effective at accounting time. |
 
-Both are written once, when the request is accounted. Changing a price, a model currency,
-an FX rate or `platform_currency` later **never rewrites history**: old rows keep the
-amounts they were billed at. Same-currency models need no rate (`platform = vendor`).
-When the model currency differs from the settlement currency and no rate covers the
-accounting instant, the vendor amount is still stored and the platform amount is recorded
-as `0`.
+Both are written once, when the request is accounted. Appending a new price, changing a
+model currency, an FX rate or `platform_currency` later **never rewrites history**: old rows
+keep the amounts they were billed at (explicit price correction is the only exception, see
+below). Same-currency models need no rate (`platform = vendor`). When the model currency
+differs from the settlement currency and no rate covers the accounting instant, the vendor
+amount is still stored and the platform amount is recorded as `"0"`.
 
 Usage rows do not carry the model currency: join `provider_models.currency` for
-`cost_vendor_micros`. That is why a summary row's `currency` describes only
-`cost_platform_micros` / the `group_by=model` amounts, and why `cost_vendor_micros` is `0`
-outside `group_by=model`.
+`cost_vendor_nanos`. That is why a summary row's `currency` describes only
+`cost_platform_nanos` / the `group_by=model` amounts, and why `cost_vendor_nanos` is
+`"0"` outside `group_by=model`.
 
-#### Price snapshots and the six raw columns
+#### Price snapshots: base + rates
 
-Prices live in append-only snapshots, written through the routes below. A snapshot always
-carries six **raw** columns — three peak tiers and three off-peak tiers, never a multiplier:
+Prices live in append-only snapshots. Each snapshot consists of a header, four **base**
+prices `base`, and zero or more **extension rate rows** `rates` — the fixed six peak/off-peak
+columns are gone:
 
-| Column | Tier |
-|--------|------|
-| `peak_input_hit_micros` / `offpeak_input_hit_micros` | Input, cache hit |
-| `peak_input_miss_micros` / `offpeak_input_miss_micros` | Input, cache miss |
-| `peak_output_micros` / `offpeak_output_micros` | Output |
+| Field | Meaning |
+|-------|---------|
+| `base.input_nanos` / `base.output_nanos` / `base.cache_read_nanos` / `base.cache_write_nanos` | Base input / output / cache-read / cache-write price (nanos per million tokens, decimal string). The final fallback when no extension row matches a component; `0` is a valid price. |
+| `rates[].component` | `input` / `output` / `cache_read` / `cache_write`. |
+| `rates[].period` | `peak` / `offpeak` / `""` (empty string = period-agnostic wildcard). |
+| `rates[].context_min_tokens` | Minimum prompt token count for the row to apply (integer, `>= 0`; `0` = base tier). |
+| `rates[].amount_nanos` | Row unit price (nanos per million tokens, decimal string). |
 
-The cost of a request is `Σ(tokens in tier × that tier's price_micros) / 1000000`, picking
-one tier set per request:
+Rate rows are unique on `(component, period, context_min_tokens)`. Pricing works as follows:
 
-1. **Upstream-reported cost wins.** When `use_upstream_cost` is `true` (the default) and the
-   upstream response carries `usage.cost > 0`, that value (rounded to micros) is stored as
-   `cost_vendor_micros` and no price is consulted.
-2. **Otherwise the gateway computes it**, and `enable_peak_pricing` is the switch:
-   - `enable_peak_pricing = false` (the default) → **always the off-peak columns**, even if
-     `peak_hours` is configured or broken;
-   - `enable_peak_pricing = true` → the peak/off-peak decision below;
-   - when the schedule cannot be evaluated (no `peak_hours`, bad timezone, malformed window,
-     all `days` out of range) the request is billed at **peak** prices — fail closed, never a
-     silent discount. Only models that opted in can take this path.
+1. **Token split**: `prompt = max(0, prompt_tokens)`;
+   `cache_read = min(max(0, prompt_cache_read_tokens), prompt)`;
+   `cache_write = min(max(0, prompt_cache_write_tokens), prompt - cache_read)`;
+   `input = prompt - cache_read - cache_write`; `output = max(0, completion_tokens)`.
+   All four components are non-negative and `input + cache_read + cache_write == prompt`.
+2. **Each component resolves independently**: candidates must match the component,
+   `context_min_tokens <= prompt_tokens`, and `period` equal to the current period or the
+   empty string (when the current period is `""`, only empty-string rows match). Pick the
+   **largest `context_min_tokens` tier first** (tier priority beats period exactness); within
+   that tier an exact `period` beats the `""` wildcard; if no row matches, fall back to
+   `base.<component>_nanos`. Partial component/tier configurations are supported.
+3. **Cost**: `Σ(component tokens × component unit price nanos) / 1_000_000` yields nanos
+   (128-bit multiply-add, saturating to the int64 maximum).
+4. **`cache_write` is independent**: cached write tokens are no longer folded into input
+   cache-miss; they are priced with the `cache_write` component. With no matching row,
+   `base.cache_write_nanos` applies and its default `0` means **free** — it never falls
+   back to the input price.
+5. **Upstream-reported cost wins**: when `use_upstream_cost` is `true` (the default) and the
+   upstream response carries `usage.cost > 0`, that value (rounded to nanos; NaN/Inf/non-positive
+   treated as 0) is stored as `cost_vendor_nanos` and no price is consulted.
+6. **Otherwise the gateway computes it**, with `enable_peak_pricing` governing the period:
+   - `enable_peak_pricing = false` (the default) → period is fixed to `""`: **only base
+     prices and `rates` rows with `period=""` apply**, and all `peak` / `offpeak` rows
+     are ignored. This is breaking: the old implementation always used the off-peak columns;
+     a model that only configured `peak` / `offpeak` rows with a `0` base now bills `0`.
+   - `enable_peak_pricing = true` → the peak/off-peak decision below; when the schedule
+     cannot be evaluated (no `peak_hours`, bad timezone, malformed window, all `days` out
+     of range) the request is billed at **peak** prices — fail closed, never a silent
+     discount. Only models that opted in can take this path.
+
+**Changing a price is not correcting one.** To adjust the regular price,
+`POST /admin/provider-models/{id}/prices` appends a new snapshot (effective for new requests
+from `effective_at`, never rewriting history). If an existing snapshot was entered wrong,
+use `POST /admin/model-prices/{id}/correct` to fix it and recompute the historical usage
+that references it.
 
 #### Peak hours and the billing calendar
 
@@ -1899,13 +1940,14 @@ one tier set per request:
 - Admin writes reject a `peak_hours` that could not be evaluated (bad timezone, malformed
   clock, unusable `days`), because such a value would silently bill peak forever.
 
-#### Routes
+#### Routes and validation
 
 | Route | Purpose |
 |-------|---------|
-| `GET /admin/provider-models/{id}/prices` | List price snapshots, newest first: `{"prices": [...]}`. |
-| `POST /admin/provider-models/{id}/prices` | Append a snapshot; `201` with the row. `effective_at` (RFC 3339) is required; `currency` defaults to the model's. A duplicate `effective_at` for the same model returns `409`. |
-| `DELETE /admin/model-prices/{id}` | Delete a price row by **price** id: `{"ok": true}`. |
+| `GET /admin/provider-models/{id}/prices` | List price snapshots, newest first: `{"prices": [...]}`. Each snapshot carries `base`, `rates`, and `usage_count`. |
+| `POST /admin/provider-models/{id}/prices` | **Append** a snapshot (price adjustment; never rewrites history); `201` with the price row. `effective_at` (RFC 3339) is required; `currency` defaults to the model's. A duplicate `effective_at` for the same model returns `409`. |
+| `DELETE /admin/model-prices/{id}` | Delete a price row by **price** id: `{"ok": true}`. If any `llm_usage_logs.price_id = id` row references it, returns `409` (`price snapshot has billed usage; correct it instead of deleting`); unreferenced snapshots remain deletable and existing correction audit rows are never deleted. |
+| `POST /admin/model-prices/{id}/correct` | **Correct** an existing snapshot and recompute the historical computed usage that references it; the request must explicitly provide `peak_hours`, `base`, and `rates` (see below), responds `200` with `{"price", "affected_usage_count", "skipped_upstream_count"}`; unknown price returns `404`. |
 | `GET /admin/billing-calendar?year=2026[&month=10]` | Registered dates for the year (or month): `{"year": 2026, "days": [...]}`. `year` defaults to the current business-timezone year. |
 | `PUT /admin/billing-calendar` | Upsert by date: `{"days": [{"date": "2026-10-01", "is_workday": false, "note": "国庆"}]}`. Non-empty array, unique dates, `is_workday` required on every entry; responds with the same shape. |
 | `DELETE /admin/billing-calendar/{date}` | Remove the override for a `YYYY-MM-DD` date: `{"ok": true}`. |
@@ -1913,26 +1955,155 @@ one tier set per request:
 | `POST /admin/currency-rates` | Append a rate: `{"from_currency", "to_currency", "effective_at", "rate_micros"}` → `201`. Same currency returns `400`; duplicate `effective_at` returns `409`. |
 | `DELETE /admin/currency-rates/{id}` | Delete a rate row by id: `{"ok": true}`. |
 
+Validation shared by create and correction (English messages, always `400`):
+
+- `currency`: three-letter ISO 4217 (case-insensitive, stored uppercase); create defaults to
+  the model's current currency; missing/invalid in both places is `400`; immutable on correction.
+- `effective_at`: required RFC 3339 timestamp; duplicate `effective_at` for the same model is
+  `409`; immutable on correction.
+- `peak_hours`: JSON string; empty string / `null` / `{}` means no schedule, otherwise it
+  must be evaluable (rules above).
+- `base`: `input_nanos` / `output_nanos` / `cache_read_nanos` / `cache_write_nanos`
+  must be valid non-negative decimal integer strings (`^[0-9]+$` and within int64); JSON
+  numbers, negatives and malformed strings are `400`; fields omitted on create default to
+  `"0"`.
+- `rates`: may be omitted or `[]` on create; each row has `component` ∈
+  `input|output|cache_read|cache_write`, `period` ∈ `""|peak|offpeak`,
+  `context_min_tokens` integer `>= 0`, and `amount_nanos` non-negative decimal integer
+  string; duplicate `(component, period, context_min_tokens)` in one snapshot is `400`.
+- Correction additionally requires `peak_hours`, `base`, and `rates` explicitly (omitted or
+  `null` is `400`; the whole price is replaced, never silently zeroed), and rejects any
+  request that contains `provider_model_id`, `currency`, or `effective_at` (regardless of
+  value) with `400`.
+- The old six peak/off-peak price request fields are no longer read: unknown JSON fields are
+  ignored, so an old request body yields an empty `base` (all zeros) and `rates: []`. Switch
+  clients to `base + rates`.
+
+Price object fields: `id`, `provider_model_id`, `currency`, `effective_at`,
+`peak_hours`, `base`, `rates` (each row includes `id`), `usage_count` (number of usage
+rows referencing the snapshot; accurate in price lists and correction responses, `0` in
+create responses and the model's `current_price`), and `created_at`. `rates` is sorted by
+`(component, period, context_min_tokens)`. `DELETE` succeeds only for snapshots with
+`usage_count == 0`; referenced snapshots can only be corrected.
+
+**Correction recomputation** (`POST /admin/model-prices/{id}/correct`) runs in a single
+transaction; any failure rolls everything back, and the model's pricing cache is invalidated
+after commit:
+
+- Updates `peak_hours` and `base` and replaces all `rates` of the snapshot;
+  `provider_model_id`, `currency`, and `effective_at` stay unchanged.
+- Scans `llm_usage_logs WHERE price_id = id`: recomputes and updates
+  `pricing_source='computed'` rows; `pricing_source='upstream'` rows keep their amounts
+  and are counted in `skipped_upstream_count`.
+- Reuses the recorded `pricing_period`; when `peak_hours` changed and the recorded period
+  is non-empty, re-evaluates peak/off-peak at the row's `created_at` using the corrected
+  schedule and the **current** `billing_calendar` and writes it back; a recorded `""`
+  (peak pricing disabled) stays `""`.
+- Converts platform amounts with the recorded `fx_rate_micros` (`0` stays `0`; same
+  currency `1e6` is equivalent to no conversion).
+- Applies each recalculated row's delta to existing `daily_usage_summaries` rows (only rows
+  with `count_toward_quota=true` and `total_tokens > 0`; no new summary rows are created).
+- Appends an `ai_model_price_corrections` audit row with normalized before/after snapshot
+  JSON, `affected_usage_count`, `skipped_upstream_count`, and `corrected_at`; the audit is
+  append-only and is not deleted with the price or model.
+- Correcting a snapshot with no usage still updates the snapshot; both counts are `0`.
+
 `rate_micros` reads "1 unit of `from_currency` = `rate_micros/1e6` units of `to_currency`"
 (the usual FX quotation, applied as a multiplication). It must be between `1` and
-`1000000000`.
+`1000000000`: this is an **FX ratio**, still in micros and still a JSON number, not renamed
+to `rate_nanos`.
 
 Every successful write invalidates the data plane's in-process cache for that kind of data,
 so the next request already sees the new price, calendar or rate — no restart needed.
 
-```bash
-# Price a model at 1 CNY / 0.3 CNY (cache hit) per million tokens, peak twice the off-peak
-curl -X POST http://127.0.0.1:8080/admin/provider-models/1/prices \
-  -H "Authorization: Bearer <ADMIN_TOKEN>" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "effective_at": "2026-11-01T00:00:00Z",
-    "peak_hours": "{\"timezone\":\"Asia/Shanghai\",\"windows\":[{\"days\":[1,2,3,4,5],\"start\":\"09:00\",\"end\":\"12:00\"}]}",
-    "offpeak_input_hit_micros": 150000, "offpeak_input_miss_micros": 4500000, "offpeak_output_micros": 13500000,
-    "peak_input_hit_micros": 300000,    "peak_input_miss_micros": 9000000, "peak_output_micros": 27000000
-  }'
+**Create example** (`POST /admin/provider-models/1/prices`):
 
+```json
+{
+  "currency": "CNY",
+  "effective_at": "2026-12-16T00:00:00Z",
+  "peak_hours": "{}",
+  "base": {
+    "input_nanos": "75000000",
+    "output_nanos": "300000000",
+    "cache_read_nanos": "15000000",
+    "cache_write_nanos": "93750000"
+  },
+  "rates": [
+    {"component": "input", "period": "peak", "context_min_tokens": 0, "amount_nanos": "150000000"},
+    {"component": "output", "period": "offpeak", "context_min_tokens": 128000, "amount_nanos": "600000000"}
+  ]
+}
+```
+
+`201` response (ids and timestamps are illustrative):
+
+```json
+{
+  "id": 7,
+  "provider_model_id": 1,
+  "currency": "CNY",
+  "effective_at": "2026-12-16T00:00:00Z",
+  "peak_hours": "{}",
+  "base": {
+    "input_nanos": "75000000",
+    "output_nanos": "300000000",
+    "cache_read_nanos": "15000000",
+    "cache_write_nanos": "93750000"
+  },
+  "rates": [
+    {"id": 11, "component": "input", "period": "peak", "context_min_tokens": 0, "amount_nanos": "150000000"},
+    {"id": 12, "component": "output", "period": "offpeak", "context_min_tokens": 128000, "amount_nanos": "600000000"}
+  ],
+  "usage_count": 0,
+  "created_at": "2026-12-16T01:02:03Z"
+}
+```
+
+**Correction example** (`POST /admin/model-prices/7/correct`; all three mutable fields are
+required):
+
+```json
+{
+  "peak_hours": "{}",
+  "base": {
+    "input_nanos": "75000000",
+    "output_nanos": "200000000",
+    "cache_read_nanos": "15000000",
+    "cache_write_nanos": "93750000"
+  },
+  "rates": []
+}
+```
+
+`200` response:
+
+```json
+{
+  "price": {
+    "id": 7,
+    "provider_model_id": 1,
+    "currency": "CNY",
+    "effective_at": "2026-12-16T00:00:00Z",
+    "peak_hours": "{}",
+    "base": {
+      "input_nanos": "75000000",
+      "output_nanos": "200000000",
+      "cache_read_nanos": "15000000",
+      "cache_write_nanos": "93750000"
+    },
+    "rates": [],
+    "usage_count": 12,
+    "created_at": "2026-12-16T01:02:03Z"
+  },
+  "affected_usage_count": 10,
+  "skipped_upstream_count": 2
+}
+```
+
+```bash
 # Bill an upstream that prices in USD against a CNY settlement currency
+# (rate_micros remains a micros ratio)
 curl -X POST http://127.0.0.1:8080/admin/currency-rates \
   -H "Authorization: Bearer <ADMIN_TOKEN>" \
   -H "Content-Type: application/json" \
@@ -1946,11 +2117,14 @@ Quota rules gained an optional `unit`:
 | `unit` | Window usage compared with `limit` |
 |--------|------------------------------------|
 | `""` / `"token"` (default) | `SUM(total_tokens)` — unchanged behaviour of every pre-existing rule. |
-| `"cost"` | `SUM(cost_platform_micros)` against `limit × 1_000_000`; `limit` is a **whole-unit** amount of the settlement currency, capped at `9000000000000`. |
+| `"cost"` | `SUM(cost_platform_nanos)` against `limit × 1_000_000_000`; `limit` is a **whole-unit** amount of the settlement currency, capped at `9,223,372,036` (`MaxCostLimit`; exceeding it returns `400 cost limit must be <= 9223372036`). |
 
 Anything else in `unit` is rejected on write. `unit=token` (and the empty string) is
 normalised away, so stored rule JSON for existing rules stays byte-identical. See
-`/api/user/quota` (§4.2) for how the unit surfaces in the per-rule view.
+`/api/user/quota` (§4.2) for how the unit surfaces in the per-rule view: `used` is a
+decimal string, and for cost rules it is the platform-settlement-currency amount in nanos.
+The `quota.exceeded` webhook's `used` field is likewise nanos for cost rules and a token
+count for token rules (`limit` remains the configured rule value).
 
 #### Quota rejections carry `unit` and `currency`
 
@@ -2481,9 +2655,9 @@ Per-rule view of the target user's effective quota rules (resolved through the g
 | `usages[]` | array | One entry per effective rule. |
 | `usages[].rule_index` | integer | Rule index within the resolved set. |
 | `usages[].mode` | string | `day`, `month`, `year`, or `custom`. |
-| `usages[].limit` | integer | `-1` means the window is computed but usage is unlimited. With `unit=cost` it is a whole-unit amount of the settlement currency (see §3.10). |
+| `usages[].limit` | integer | `-1` means the window is computed but usage is unlimited. With `unit=cost` it is a whole-unit amount of the settlement currency (capped at `9,223,372,036`, see §3.10). |
 | `usages[].unit` | string | `token` or `cost`. Always a literal, so a rule written without `unit` reports `token`. |
-| `usages[].used` | integer | Usage in the current window: tokens when `unit=token`, settlement-currency **micros** when `unit=cost`. |
+| `usages[].used` | string | Usage in the current window as a decimal string (both token and cost rules): tokens when `unit=token`, settlement-currency **nanos** when `unit=cost` (1 unit = `1e9` nanos). |
 | `usages[].active` | bool | Whether the rule currently applies. |
 | `usages[].period_start` / `period_end` | integer \| null | Window bounds as Unix seconds; `null` end means open-ended. |
 
@@ -2491,7 +2665,7 @@ Per-rule view of the target user's effective quota rules (resolved through the g
 {
   "user_id": 2,
   "usages": [
-    {"rule_index": 0, "mode": "day", "limit": 1000000, "unit": "token", "used": 25310,
+    {"rule_index": 0, "mode": "day", "limit": 1000000, "unit": "token", "used": "25310",
      "active": true, "period_start": 1758038400, "period_end": 1758124800}
   ]
 }
@@ -2786,7 +2960,7 @@ Verify the signature by computing HMAC-SHA256 over the **raw request body** with
 | `type` | Emitted when | `data` fields |
 |--------|--------------|---------------|
 | `request.completed` | A data-plane forward (including streaming) finishes. | `api_key_id`, `user_id`, `group_id`, `model`, `provider`, `status_code`, `latency_ms`, `usage` (`prompt_tokens`, `completion_tokens`, `total_tokens`, `prompt_cache_read_tokens`, `prompt_cache_write_tokens`) |
-| `quota.exceeded` | A request is rejected by a quota check. | `api_key_id`, `user_id`, `group_id`, `model`, `kind` (`global` / `model` / `user` / `key`), `limit`, `used` |
+| `quota.exceeded` | A request is rejected by a quota check. | `api_key_id`, `user_id`, `group_id`, `model`, `kind` (`global` / `model` / `user` / `key`), `limit`, `used` (for `unit=cost` rules this is the platform-settlement-currency amount in **nanos**; for token rules it is the token count; `limit` is the configured rule value) |
 | `key.disabled` | An admin disables or deletes a key. | `key_id`, `name`, `user_id`, `reason` (`disabled` / `deleted`) |
 | `key.expired` | A key is used after its `expires_at` (emitted once per validity window, on the first rejection). | `key_id`, `name`, `user_id` |
 | `guardrail.blocked` | A `pre_call` or `post_call` guardrail rejects content. | `request_id`, `guardrail`, `kind`, `stage`, `model`, `categories` |

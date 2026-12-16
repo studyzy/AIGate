@@ -5,6 +5,102 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-16
+
+### ⚠️ Breaking
+
+**Billing amounts moved from micros (10^-6) to nanos (10^-9), and the price API contract
+is replaced by `base + rates` with decimal-string nanosecond fields.** There is no automatic
+migration and no dual-write or legacy JSON compatibility layer.
+
+- **Price API replaced.** `ai_model_prices` drops the six `peak_*` / `offpeak_*` price
+  columns and now stores four base prices (`base_input_nanos`, `base_output_nanos`,
+  `base_cache_read_nanos`, `base_cache_write_nanos`). Extension rows live in the new
+  `ai_model_price_rates` table keyed by `(component, period, context_min_tokens)`, with
+  `component` in `input | output | cache_read | cache_write` and `period` in
+  `"" | peak | offpeak`. `POST /admin/provider-models/{id}/prices`,
+  `GET /admin/provider-models/{id}/prices`, and `current_price` now use the
+  `base { input_nanos, output_nanos, cache_read_nanos, cache_write_nanos } + rates[]`
+  shape; the old six response columns no longer exist, and the six old request fields are
+  no longer read (unknown JSON fields are ignored, so an old payload produces an empty
+  `base` of zeros and `rates: []` — switch clients to `base + rates`).
+  Every `*_nanos` field is a non-negative decimal **string** in JSON (a bare JSON number is
+  rejected with 400). Rate resolution picks the largest `context_min_tokens <= prompt_tokens`
+  tier first, then an exact `period` over the `""` wildcard, falling back to the component's
+  `base_*_nanos`. Validation rejects invalid component/period, negative values, duplicate
+  `(component, period, context_min_tokens)` combinations, invalid `peak_hours` and invalid
+  currency (same rules as before for `effective_at`/duplicate 409).
+- **Nanos everywhere, renamed fields.** `llm_usage_logs` and `daily_usage_summaries`
+  rename `cost_vendor_micros` → `cost_vendor_nanos` and `cost_platform_micros` →
+  `cost_platform_nanos`; `mcp_tool_calls.cost_micros` → `cost_nanos` (schema only, no
+  readers/writers yet). Admin and user usage summary/logs JSON rename correspondingly to
+  `cost_vendor_nanos`, `cost_platform_nanos`, and `total_cost_platform_nanos` and emit
+  them as decimal strings; `GET /admin/usage/export` uses the same renamed CSV header and
+  writes decimal digit strings in both CSV and JSON exports. `currency_rates.rate_micros`
+  is **unchanged**: it remains a micros ratio (JSON number, `1e-6` precision), and the
+  conversion formula stays `amount × rate_micros / 1e6` with `amount` now in nanos.
+  Internal calculations use 128-bit products and saturate to `math.MaxInt64` on overflow.
+- **Quota fields and limits.** `/api/user/quota` `RuleUsage.used` is now a decimal
+  **string** for both token and cost rules; `limit` stays a JSON number. Cost rules compare
+  `SUM(cost_platform_nanos)` against `limit × 1_000_000_000`, and the cost `limit` upper
+  bound is now `MaxCostLimit = 9,223,372,036` (previously `9,000,000,000,000`; validation
+  error `cost limit must be <= 9223372036`). `quota.exceeded` webhook `used` is now the
+  platform-settlement-currency amount in **nanos** for cost rules (tokens are unchanged for
+  token rules).
+- **`cache_write` is billed independently.** Cached write tokens are split out of input
+  (no longer folded into input cache-miss) and priced by `cache_write`; when no matching
+  rate row exists, `base_cache_write_nanos` applies and its default `0` means **free** —
+  it does **not** fall back to the input price. Token splitting clamps negative values to 0
+  and guarantees `input + cache_read + cache_write == prompt`.
+- **`enable_peak_pricing=false` semantics changed.** When peak pricing is disabled,
+  `period` is fixed to `""`: only `base` and `rates` rows with `period=""` apply;
+  `peak` / `offpeak` rows are ignored (previously requests always used the off-peak
+  columns). If a model only configured `peak`/`offpeak` rows while its base price is `0`,
+  requests are now billed `0`. With `enable_peak_pricing=true`, peak/off-peak resolution is
+  unchanged and an unevaluable schedule still fails closed to `peak`.
+- **Schema: 25 tables, no in-place upgrade.** `sql/init.sql` now creates **25 tables**
+  (was 23): new `ai_model_price_rates` and `ai_model_price_corrections`;
+  `llm_usage_logs` adds `price_id`, `pricing_period`, `pricing_source`, and
+  `fx_rate_micros`; cost columns are renamed as above. MySQL instances (0.3.x or older) are
+  **not supported for in-place upgrade** — back up, re-initialize from the new
+  `sql/init.sql`, and recreate downstream data. SQLite dev databases are rebuilt from
+  AutoMigrate (delete the old file). The `sql/2026*.sql` incremental scripts apply to
+  **0.2.x only** and must not be run against a 0.4.0 schema.
+
+### Added
+
+- **Price correction endpoint `POST /admin/model-prices/{id}/correct`.** Fixes a mistaken
+  existing snapshot and recalculates the historical usage rows that reference it. The
+  request requires explicit `peak_hours`, `base`, and `rates` (omitted or `null`
+  fields are 400; the full price is replaced) and rejects `provider_model_id`, `currency`
+  or `effective_at` if present (400). It returns `200` with
+  `{"price": ..., "affected_usage_count": N, "skipped_upstream_count": M}`; unknown price
+  is `404`. In a single transaction it rewrites the snapshot header and replaces all rate
+  rows, recomputes `pricing_source='computed'` usage rows (`upstream`-reported rows keep
+  their amounts and are counted as skipped), re-evaluates `pricing_period` when
+  `peak_hours` changed for previously peak-enabled rows (keeping `""` for peak-disabled
+  rows), converts platform amounts with the recorded `fx_rate_micros`, applies deltas to
+  existing `daily_usage_summaries` rows for quota-counting usage, and appends an
+  `ai_model_price_corrections` audit row with normalized before/after snapshot JSON, both
+  counts, and `corrected_at`. Any failure rolls everything back; the model's pricing cache
+  is invalidated after commit. Correcting a snapshot with no usage still updates the
+  snapshot with counts `0`. Price **adjustments** remain append-only snapshots and never
+  rewrite history.
+- **`usage_count` and delete protection for price snapshots.** Price objects now carry
+  `usage_count`, the number of `llm_usage_logs` rows referencing the snapshot (accurate in
+  price lists and correction responses; `0` in create responses and the model's
+  `current_price`). `DELETE /admin/model-prices/{id}` returns `409` with
+  `price snapshot has billed usage; correct it instead of deleting` when any usage row
+  references the snapshot; unreferenced snapshots remain deletable, and correction audit
+  rows are never deleted with the price or model.
+- **Context-length tiers and independent cache-write pricing** are expressible through
+  `rates` rows without adding columns. The WebUI price editor edits four base prices plus
+  extension rows, warns when peak pricing is disabled (only base and wildcard rows apply)
+  and when `base_cache_write_nanos` is `0` while input price is `> 0` (cache writes are
+  free), supports the "append adjustment" vs "correct and recompute history" flows with a
+  confirmation dialog, and disables deleting snapshots with `usage_count > 0`. Usage and
+  quota views render nanos using string/BigInt arithmetic.
+
 ## [0.3.0] - 2026-12-16
 
 ### ⚠️ Breaking

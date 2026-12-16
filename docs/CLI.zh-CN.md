@@ -7,12 +7,14 @@
 已暴露的端点，不做工作流编排，也不封装数据面 `/v1/*` 推理入口。响应体原样写到 stdout，
 诊断信息只写 stderr，退出码固定，便于 shell 脚本、`make` 与 CI 直接调用。
 
-命令数与路由数**不是 1:1**：网关注册 **85** 条管理面路由（`internal/admin/register.go`），
-其中 **56 条**被 `aigatectl` 封装。未被封装的 **29 条**是：**22 条 MCP 网关与护栏端点**
+命令数与路由数**不是 1:1**：网关注册 **86** 条管理面路由（`internal/admin/register.go`；
+0.3.0 的 **85** 条之外新增 `POST /admin/model-prices/{id}/correct`），其中 **56 条**被
+`aigatectl` 封装。未被封装的 **30 条**是：**22 条 MCP 网关与护栏端点**
 （`/admin/mcp/*` 8 条、`/admin/guardrails*` 12 条、`/admin/guardrail-runs*` 2 条，由控制台与
-MCP 客户端驱动）、**3 条请求日志端点**（`/admin/request-logs*`，仅控制台使用）以及
+MCP 客户端驱动）、**3 条请求日志端点**（`/admin/request-logs*`，仅控制台使用）、
 **4 条下游模型候选边端点**（`/admin/service-models/{id}/targets*`，由控制台的候选边编辑器
-管理）。每条命令仍精确对应一个已有 HTTP 端点，服务端不多开接口。
+管理）以及 **1 条价目纠错端点**（`POST /admin/model-prices/{id}/correct`，由控制台价目抽屉
+调用）。每条命令仍精确对应一个已有 HTTP 端点，服务端不多开接口。
 
 ## 1. 构建与安装
 
@@ -82,7 +84,7 @@ aigatectl self keys --help             # 子组：list/get/create/update/delete/
 
 每行给出两种等价写法：反引号包裹的 `METHOD /path` 端点标记，以及箭头后「方法 +
 反引号路径」的请求行写法；命令表与 `docs/openapi.yaml` 的端点（不含 `/v1/*`）保持一致。
-上文列出的 29 条管理面端点（MCP、护栏、请求日志、候选边）**故意不在表内**。
+上文列出的 30 条管理面端点（MCP、护栏、请求日志、候选边、价目纠错）**故意不在表内**。
 管理面没有 `GET /admin/users/{id}`，因此不提供 `users get`。
 
 | # | 命令 | 方法 · 路径 | 示例 |
@@ -261,6 +263,8 @@ cat credential.json | aigatectl credentials create --data -     # 或从 stdin �
   非 2xx 时 stdout 保持为空，失败信息只进 stderr，因此 `| jq` 不会读到多余的一行。
 - `prices list` / `prices create` 的 `--id` 是**上游模型（provider model）** id，而 `prices delete` 的 `--id`
   是**价目行** id（`/admin/model-prices/{id}`），两者不可混用。
+  价目纠错（`POST /admin/model-prices/{id}/correct`）未封装为 `aigatectl` 命令，请通过管理面
+  API 或控制台调用。
 - `calendar delete --id` 是唯一 `--id` 不是正整数的命令：它是 `YYYY-MM-DD` 日期字符串，
   原样作为单个路径段发送；其余命令仍在分发前本地拒绝非整数 `--id`。
 - `rates list` 必须同时给出 `--from` 与 `--to`；CLI 原样转发，币种合法性由网关校验

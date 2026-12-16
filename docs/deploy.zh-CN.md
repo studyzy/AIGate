@@ -40,14 +40,16 @@ mysql -h 127.0.0.1 -P 3306 -u root \
 mysql -h 127.0.0.1 -P 3306 -u root aigate < sql/init.sql
 ```
 
-`sql/init.sql` 会创建全部表（共 23 张：`users`、`provider_models`、`api_keys`、
+`sql/init.sql` 会创建全部表（共 25 张：`users`、`provider_models`、`api_keys`、
 `llm_usage_logs`、`daily_usage_summaries`、`user_groups`、`settings`、`credentials`、
 `webhooks`、`webhook_deliveries`、`response_states`、`ai_model_prices`、
-`billing_calendar`、`currency_rates`、`service_models`、`service_model_targets`、
-`api_key_service_models`、`mcp_servers`、`api_key_mcp_servers`、`mcp_tool_calls`、
-`guardrails`、`guardrail_bindings`、`guardrail_runs`），并写入单例 `settings` 行，作为全局默认值的承载。
+`ai_model_price_rates`、`ai_model_price_corrections`、`billing_calendar`、`currency_rates`、
+`service_models`、`service_model_targets`、`api_key_service_models`、`mcp_servers`、
+`api_key_mcp_servers`、`mcp_tool_calls`、`guardrails`、`guardrail_bindings`、
+`guardrail_runs`），并写入单例 `settings` 行，作为全局默认值的承载。
 `provider_models` 是上游部署，`service_models` 是公开下游名，`service_model_targets` 是路由关联边，
-`api_key_service_models` 是密钥可见性。三张 `mcp_*` 是 MCP 网关的服务器注册表、密钥级授权与
+`api_key_service_models` 是密钥可见性；`ai_model_price_rates` 是价目扩展费率行、
+`ai_model_price_corrections` 是价目纠错审计。三张 `mcp_*` 是 MCP 网关的服务器注册表、密钥级授权与
 工具调用审计（见 [docs/mcp.zh-CN.md](mcp.zh-CN.md)）；三张 `guardrail*` 是护栏引擎的配置、
 绑定与运行审计（见 [docs/guardrail.zh-CN.md](guardrail.zh-CN.md)）。
 
@@ -67,8 +69,11 @@ DSN 结构为 `user:password@tcp(host:port)/database?params`。请保留 `parseT
 以保证时间列正确扫描，并设置 `charset=utf8mb4`。
 
 schema 变更需在 GORM 模型与 `sql/init.sql` 两处同步（`init.sql` 是全新安装的单一
-事实源）：直接修改 `sql/init.sql`；已部署实例如需原地升级，另加
-`sql/YYYYMMDD-<slug>.sql` 增量（年份在前的日期前缀）。
+事实源）：直接修改 `sql/init.sql`。**0.4.0 不提供就地升级**（0.3.0 起也不支持）：既有
+MySQL 实例（0.3.x 及更早）请先备份，再按新的 `sql/init.sql` 重新初始化并重新创建业务数据
+（模型、路由、密钥等）；旧库无法原地推导新价目表与纳元化列。SQLite 开发库由启动时
+AutoMigrate 重建（删除旧数据库文件）。旧的 `sql/2026*.sql` 增量脚本只适用于 0.2.x，
+不得对 0.4.0 schema 执行。
 
 ## 配置项
 
@@ -326,7 +331,7 @@ make test-e2e   # 端到端冒烟（需要本地 MySQL）
 `make test-e2e` 会重置专用测试库、导入 `sql/init.sql`、构建二进制，并用 mock 上游
 驱动它。前置条件与环境变量覆盖见 `test/e2e/README.md`。
 
-### 从 0.1.0 升级到 0.2.0
+### 历史版本：从 0.1.0 升级到 0.2.0（仅适用于 0.2.x；0.4.0 不提供就地升级）
 
 MySQL 部署**不会**自动迁移；SQLite 部署由 AutoMigrate 在启动时补齐。MySQL 请在启动新版本前
 按下面顺序执行五个增量脚本。全新安装只导入 `sql/init.sql` 就够了；前四个脚本不可重复执行，

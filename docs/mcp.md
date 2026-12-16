@@ -134,7 +134,8 @@ aggregate endpoint, and `-32603` is returned only when all of them fail.
 Every `tools/call` writes one `mcp_tool_calls` row: a 32-character hex `request_id` (also the
 `X-AIGate-Request-Id` response header), `session_id`, key/user/group ids, server, raw upstream
 tool name and namespaced tool name, request/response byte counts, `is_error`, `error_kind`,
-`latency_ms`. **No call bodies and no credential plaintext** are stored. `error_kind` is a
+`latency_ms`; the `cost_nanos` column was renamed from micros to nanos in 0.4.0 (reserved for
+billing, no readers/writers yet). **No call bodies and no credential plaintext** are stored. `error_kind` is a
 closed enum: `""`, `upstream_timeout`, `upstream_unreachable`, `upstream_error`,
 `invalid_arguments`, `tool_not_found`, `forbidden`. Writes go through a bounded async queue that
 drops and counts rows when full, never blocking requests; the gateway prunes once at startup and

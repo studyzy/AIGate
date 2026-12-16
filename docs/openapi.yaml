@@ -2,7 +2,7 @@ openapi: 3.0.3
 
 info:
   title: Tencent Cloud AIGate
-  version: 0.3.0
+  version: 0.4.0
   description: |
     Tencent Cloud AIGate 是自托管的 LLM API 网关，同一二进制内置 `/ui/` 管理控制台。四个平面：
 
@@ -990,9 +990,23 @@ paths:
       tags: [admin]
       summary: 追加一份上游模型价目快照
       description: |
-        单价一律为**整数微元**，语义是「每百万 token 的微元数」：
-        `1` 元/百万 token 记作 `1000000`，`0.02` 元/百万记作 `20000`。
-        笔算口径为 `Σ(该档 token 数 × 该档单价_micros) / 1000000`，全程整数。
+        金额单位统一为**纳元**（1 币种单位 = `1000000000` 纳元），单价语义是「每百万 token
+        的纳元数」：`0.075` 元/百万 token 记作 `"75000000"`。所有 `*_nanos` 字段在
+        请求与响应中一律是**十进制字符串**（`^[0-9]+$`），数字 JSON 返回 400；内部为 int64。
+        成本口径为 `Σ(组件 token 数 × 组件单价_nanos) / 1_000_000`，全程整数并饱和到 int64 上界。
+        扩展费率行按 `(component, period, context_min_tokens)` 唯一；解析先选
+        `context_min_tokens <= prompt_tokens` 的最大档位，同档精确 `period` 优先于 `""`
+        通配，无候选回退该组件的 `base_*_nanos`。
+
+        `POST` 是**追加新快照（调价）**：只影响 `effective_at` 之后的新请求，不回溯历史；
+        要修正已有快照并重算历史请用 `POST /admin/model-prices/{id}/correct`。
+        校验规则（400）：`currency` 为三位 ISO 4217（缺省取模型币种）；`effective_at` 为
+        RFC 3339（同模型同生效时刻重复返回 409）；`peak_hours` 校验同下；`base` 的
+        `input_nanos` / `output_nanos` / `cache_read_nanos` / `cache_write_nanos` 与
+        `rates[].amount_nanos` 为合法非负十进制整数字符串；`rates` 可省略或为空数组；
+        `component` ∈ `input|output|cache_read|cache_write`；`period` ∈ `""|peak|offpeak`；
+        `context_min_tokens >= 0`；同快照内组合重复拒绝。旧六列峰谷价目请求字段不再读取
+        （未知字段忽略，沿用旧请求体会得到全 0 的 `base` 与空 `rates`）。
 
         `peak_hours` 为 JSON **文本**（不是对象），由服务端校验后规范化落库：
 
@@ -1043,8 +1057,11 @@ paths:
       tags: [admin]
       summary: 删除一份价目快照
       description: |
-        `{id}` 是**价目行** id（不是模型 id）。删除后立即失效该模型的计价缓存；
-        已按此价目记账的历史金额不受影响。
+        `{id}` 是**价目行** id（不是模型 id）。同事务删除规则头与费率行，成功后立即失效该
+        模型的计价缓存。若任何 `llm_usage_logs.price_id = id` 的用量行引用该快照，返回 `409`
+        （`price snapshot has billed usage; correct it instead of deleting`）——已被记账引用的
+        快照不可删除，只能纠错；未被引用的快照（如误建的未来生效快照）仍可删除。既有
+        `ai_model_price_corrections` 审计行不会删除。
       security:
         - bearerAuth: []
       parameters:
@@ -1063,6 +1080,71 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Ok'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: 该价目快照已被用量明细引用，不能删除，只能通过纠错接口修正
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /admin/model-prices/{id}/correct:
+    post:
+      tags: [admin]
+      summary: 纠错一份价目快照并回溯重算历史用量
+      description: |
+        用于修正**录入错误**的已有快照并回溯重算引用它的历史自算用量；修改快照后的
+        `provider_model_id` / `currency` / `effective_at` 不可变更。它与「调价」不同：
+        调价应 `POST /admin/provider-models/{id}/prices` 追加新快照（不回溯历史）。
+
+        请求体必须显式给出 `peak_hours`、`base`、`rates`（省略或 `null` 均返回 400，
+        纠错整份替换价目）；若请求中出现 `provider_model_id`、`currency` 或
+        `effective_at` 任一字段即返回 400。字段校验与创建接口完全相同。
+
+        在单个数据库事务内完成：覆盖更新快照头并替换全部费率行；重算
+        `llm_usage_logs WHERE price_id = {id} AND pricing_source = 'computed'` 的行
+        （`pricing_source = 'upstream'` 的行保持金额不变并计入 `skipped_upstream_count`）；
+        `peak_hours` 未变时沿用行上记录的 `pricing_period`，`peak_hours` 变化时对原
+        `pricing_period` 非空的行按新调度与当前计费日历在 `created_at` 重判，原 `""`
+        保持 `""`；平台金额按记录的 `fx_rate_micros` 折算（`0` 保持 `0`）；按新旧差额
+        增量更新已存在的 `daily_usage_summaries` 行（仅 `count_toward_quota=true` 且
+        `total_tokens > 0` 的行，不新增聚合行）；写入
+        `ai_model_price_corrections` 审计行（规范化前后快照 JSON、重算条数、跳过条数、
+        `corrected_at`）。任一步失败整体回滚；提交后立即失效该模型的计价缓存。没有任何
+        用量引用该快照时仍可修正价目本身，计数为 0。响应 `200`。
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: 被修正的价目快照 ID（正整数；非数字或 0 返回 400）
+          schema:
+            type: integer
+            format: uint
+            minimum: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ModelPriceCorrectionRequest'
+      responses:
+        '200':
+          description: 已纠错并完成历史重算
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelPriceCorrectionResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -4430,12 +4512,13 @@ components:
           pattern: '^[A-Z]{3}$|^$'
           description: |
             模型计价币种（ISO 4217 三位大写）；空串表示未配置，该模型不参与金额记账。
-            每笔请求的 `cost_vendor_micros` 以此为币种。
+            每笔请求的 `cost_vendor_nanos` 以此为币种。
         enable_peak_pricing:
           type: boolean
           description: |
-            是否启用峰谷定价（默认 `false`）。关闭时**恒定按空闲价三列**计价；
-            开启后按价目快照里的 `peak_hours` 与计费日历判定，时段无法评估时
+            是否启用峰谷定价（默认 `false`）。关闭时段维度固定为 `""`，只使用
+            `base` 基础价与 `period=""` 的通配费率行（忽略 `peak` / `offpeak` 行）；
+            开启后按价目快照里的 `peak_hours` 与计费日历判定峰谷，时段无法评估时
             fail-closed 取高峰价。
         use_upstream_cost:
           type: boolean
@@ -5072,7 +5155,7 @@ components:
             规则对象的完整字段：`mode`（`day` / `month` / `year` / `custom`）、`limit`
             （`-1` = 参与窗口计算但不限用量）、`unit`（**`token` 缺省 | `cost`**，见
             `Group.token_quota_rules` 的说明）、`start` / `end` / `refresh`（仅 `custom` 有效）。
-            `unit=cost` 时 `limit` 为结算币种的整单位金额，上限 `9000000000000`。
+            `unit=cost` 时 `limit` 为结算币种的整单位金额，上限 `9,223,372,036`。
         expires_at:
           type: string
           nullable: true
@@ -5390,8 +5473,8 @@ components:
             `unit` 取 `token`（缺省）或 `cost`，决定该规则按 token 还是按金额限额：
 
             - `""` / `"token"`：窗口内 `SUM(total_tokens)` 与 `limit` 比较——旧规则的原有语义；
-            - `"cost"`：窗口内 `SUM(cost_platform_micros)` 与 `limit × 1_000_000` 比较，
-              `limit` 是结算币种的**整单位金额**，上限 `9000000000000`。
+            - `"cost"`：窗口内 `SUM(cost_platform_nanos)` 与 `limit × 1_000_000_000` 比较，
+              `limit` 是结算币种的**整单位金额**，上限 `9,223,372,036`。
 
             写入时 `unit=token`（含空串）会被规范化为省略该键，故存量规则文本逐字节不变。
             429 响应的 `unit` / `currency` 告诉你本次拒绝的口径。
@@ -5463,7 +5546,7 @@ components:
           default: CNY
           description: |
             平台结算币种（ISO 4217 三位大写，全局唯一，默认 `CNY`）。
-            每笔请求的 `cost_platform_micros` 按记账时刻的汇率折算到该币种并定死；
+            每笔请求的 `cost_platform_nanos` 按记账时刻的汇率折算到该币种并定死；
             改动它只影响之后的新请求，不重算历史行。
       required: [default_token_quota_rules, global_token_quota_rules, global_quota_scope, user_key_limit, platform_currency]
 
@@ -5538,22 +5621,22 @@ components:
           description: |
             本行金额的计价币种。仅 `group_by=model` 时唯一有意义；跨模型聚合时取
             `MAX(currency)`（见 `mixed_currency`），币种混合时不要把各行相加。
-        cost_vendor_micros:
-          type: integer
-          format: int64
+        cost_vendor_nanos:
+          type: string
+          pattern: '^[0-9]+$'
           description: |
-            模型币种金额（微元）。**仅 `group_by=model` 时有意义**，其余维度币种可能混合、
-            不可相加，恒为 `0`。
-        cost_platform_micros:
-          type: integer
-          format: int64
+            模型币种金额（纳元，十进制字符串）。**仅 `group_by=model` 时有意义**，
+            其余维度币种可能混合、不可相加，恒为 `"0"`。
+        cost_platform_nanos:
+          type: string
+          pattern: '^[0-9]+$'
           description: |
-            平台结算币种金额（微元）。记账时刻已统一到 `platform_currency`，
+            平台结算币种金额（纳元，十进制字符串）。记账时刻已统一到 `platform_currency`，
             任何聚合维度都可相加。
         mixed_currency:
           type: boolean
           description: 本行跨越了多个计价币种（`MAX(currency) <> MIN(currency)`）；出现即表示金额需按模型分别看待。
-      required: [prompt_tokens, completion_tokens, total_tokens, prompt_cache_read_tokens, prompt_cache_write_tokens, request_count, cost_vendor_micros, cost_platform_micros]
+      required: [prompt_tokens, completion_tokens, total_tokens, prompt_cache_read_tokens, prompt_cache_write_tokens, request_count, cost_vendor_nanos, cost_platform_nanos]
 
     UsageSummary:
       type: object
@@ -5565,14 +5648,14 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/UsageSummaryRow'
-        total_cost_platform_micros:
-          type: integer
-          format: int64
-          description: 当前返回各行的 `cost_platform_micros` 之和（结算币种微元）
+        total_cost_platform_nanos:
+          type: string
+          pattern: '^[0-9]+$'
+          description: 当前返回各行的 `cost_platform_nanos` 之和（结算币种纳元，十进制字符串）
         platform_currency:
           type: string
-          description: '`total_cost_platform_micros` 的币种，取自 `settings.platform_currency`'
-      required: [group_by, rows, total_cost_platform_micros, platform_currency]
+          description: '`total_cost_platform_nanos` 的币种，取自 `settings.platform_currency`'
+      required: [group_by, rows, total_cost_platform_nanos, platform_currency]
 
     UsageLog:
       type: object
@@ -5620,20 +5703,20 @@ components:
         currency:
           type: string
           description: |
-            本行**结算金额**（`cost_platform_micros`）的币种，取当前平台结算币种；
-            `cost_vendor_micros` 的币种是记账时的 `provider_models.currency`，本字段不适用于它。
-        cost_vendor_micros:
-          type: integer
-          format: int64
-          description: 记账时刻的模型币种金额（微元，币种见 `provider_models.currency`）；改价、改币种都不改写历史行。
-        cost_platform_micros:
-          type: integer
-          format: int64
-          description: 记账时刻的平台结算币种金额（微元，币种见 `currency` 与 `settings.platform_currency`）。
+            本行**结算金额**（`cost_platform_nanos`）的币种，取当前平台结算币种；
+            `cost_vendor_nanos` 的币种是记账时的 `provider_models.currency`，本字段不适用于它。
+        cost_vendor_nanos:
+          type: string
+          pattern: '^[0-9]+$'
+          description: 记账时刻的模型币种金额（纳元，十进制字符串，币种见 `provider_models.currency`）；追加调价、改币种都不改写历史行，纠错重算除外。
+        cost_platform_nanos:
+          type: string
+          pattern: '^[0-9]+$'
+          description: 记账时刻的平台结算币种金额（纳元，十进制字符串，币种见 `currency` 与 `settings.platform_currency`）。
         created_at:
           type: string
           format: date-time
-      required: [id, api_key_id, user_id, group_id, provider_model_id, service_model_id, model, provider, prompt_tokens, completion_tokens, total_tokens, status_code, latency, currency, cost_vendor_micros, cost_platform_micros, created_at]
+      required: [id, api_key_id, user_id, group_id, provider_model_id, service_model_id, model, provider, prompt_tokens, completion_tokens, total_tokens, status_code, latency, currency, cost_vendor_nanos, cost_platform_nanos, created_at]
 
     UsageLogs:
       type: object
@@ -5755,11 +5838,88 @@ components:
     # ------------------------------------------------------------------
     # 计费与金额
     # ------------------------------------------------------------------
+    ModelPriceRateInput:
+      type: object
+      description: |
+        一条扩展费率行：按 `(component, period, context_min_tokens)` 覆盖基础价。
+        同快照内三键组合不可重复（400）。
+      properties:
+        component:
+          type: string
+          enum: [input, output, cache_read, cache_write]
+        period:
+          type: string
+          enum: ['', peak, offpeak]
+          description: 空串表示不分时段的通配行；关闭峰谷时只匹配空串行
+        context_min_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+          description: 该行生效的最小 prompt token 数（含缓存读写，整数，非纳秒字符串）
+        amount_nanos:
+          type: string
+          pattern: '^[0-9]+$'
+          description: 纳元/百万 token，十进制字符串
+      required: [component, period, context_min_tokens, amount_nanos]
+
+    ModelPriceBase:
+      type: object
+      description: |
+        四个基础单价，单位为「每百万 token 的纳元数」。全部为十进制字符串（`^[0-9]+$`），
+        非负且不超过 int64 上界；数字 JSON 返回 400。缺省字段按 `"0"` 处理；`0` 是合法
+        价格（例如免费模型，或默认免费的 `cache_write`）。
+      properties:
+        input_nanos:
+          type: string
+          pattern: '^[0-9]+$'
+          example: '75000000'
+          description: 基础输入（缓存未命中）价，纳元/百万 token
+        output_nanos:
+          type: string
+          pattern: '^[0-9]+$'
+          example: '300000000'
+          description: 基础输出价，纳元/百万 token
+        cache_read_nanos:
+          type: string
+          pattern: '^[0-9]+$'
+          example: '15000000'
+          description: 基础缓存读价，纳元/百万 token
+        cache_write_nanos:
+          type: string
+          pattern: '^[0-9]+$'
+          example: '93750000'
+          description: 基础缓存写价，纳元/百万 token；为 `"0"` 表示缓存写入免费，不回退输入价
+      required: [input_nanos, output_nanos, cache_read_nanos, cache_write_nanos]
+
+    ModelPriceRate:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: uint
+        component:
+          type: string
+          enum: [input, output, cache_read, cache_write]
+        period:
+          type: string
+          enum: ['', peak, offpeak]
+        context_min_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        amount_nanos:
+          type: string
+          pattern: '^[0-9]+$'
+      required: [id, component, period, context_min_tokens, amount_nanos]
+
     ModelPrice:
       type: object
       description: |
-        一份价目快照。六个单价都是**整数微元 / 每百万 token**（`1` 元/百万 = `1000000`），
-        峰谷两套都是原始值，不做乘数推导。
+        一份价目快照：规则头 + 四个基础价 + 扩展费率行。金额单位统一为**纳元**
+        （1 币种单位 = 10^9 纳元），所有 `*_nanos` 字段为十进制字符串（`^[0-9]+$`），
+        避免 JS Number 精度丢失。`rates` 按 `(component, period, context_min_tokens)`
+        排序。`usage_count` 是引用该快照的 `llm_usage_logs` 条数（创建响应与模型
+        `current_price` 中为 0；列表与纠错响应给出实际条数）。
       properties:
         id:
           type: integer
@@ -5779,34 +5939,20 @@ components:
         peak_hours:
           type: string
           description: 峰谷时段 JSON **文本**（结构见 `PeakHours`）；无时段时为 `"{}"`
-        peak_input_hit_micros:
+        base:
+          $ref: '#/components/schemas/ModelPriceBase'
+        rates:
+          type: array
+          items:
+            $ref: '#/components/schemas/ModelPriceRate'
+        usage_count:
           type: integer
           format: int64
-          description: 高峰价 · 输入（缓存命中），微元/百万 token
-        peak_input_miss_micros:
-          type: integer
-          format: int64
-          description: 高峰价 · 输入（缓存未命中），微元/百万 token
-        peak_output_micros:
-          type: integer
-          format: int64
-          description: 高峰价 · 输出，微元/百万 token
-        offpeak_input_hit_micros:
-          type: integer
-          format: int64
-          description: 空闲价 · 输入（缓存命中），微元/百万 token
-        offpeak_input_miss_micros:
-          type: integer
-          format: int64
-          description: 空闲价 · 输入（缓存未命中），微元/百万 token
-        offpeak_output_micros:
-          type: integer
-          format: int64
-          description: 空闲价 · 输出，微元/百万 token
+          description: 引用该价目快照的 `llm_usage_logs` 行数；大于 0 时删除返回 409，只能纠错
         created_at:
           type: string
           format: date-time
-      required: [id, provider_model_id, currency, effective_at, peak_hours, peak_input_hit_micros, peak_input_miss_micros, peak_output_micros, offpeak_input_hit_micros, offpeak_input_miss_micros, offpeak_output_micros, created_at]
+      required: [id, provider_model_id, currency, effective_at, peak_hours, base, rates, usage_count, created_at]
 
     ModelPriceList:
       type: object
@@ -5820,11 +5966,12 @@ components:
     ModelPriceCreateRequest:
       type: object
       description: |
-        追加一份价目快照。六个单价缺省为 `0`（`0` 就是合法单价，例如免费模型）。
-        同一模型同一 `effective_at` 重复追加返回 409。
+        追加一份价目快照（调价：只影响未来请求，不回溯历史）。`base` 缺省字段按 `"0"`
+        处理，`rates` 可省略或为空数组。同一模型同一 `effective_at` 重复追加返回 409。
       properties:
         currency:
           type: string
+          pattern: '^[A-Za-z]{3}$'
           description: 价目币种；缺省取模型当前 `currency`，两处都没有（或非法）时返回 400
         effective_at:
           type: string
@@ -5833,25 +5980,47 @@ components:
         peak_hours:
           type: string
           description: 峰谷时段 JSON 文本；空串 / `null` / `{}` = 无时段，结构见 `PeakHours`
-        peak_input_hit_micros:
-          type: integer
-          format: int64
-        peak_input_miss_micros:
-          type: integer
-          format: int64
-        peak_output_micros:
-          type: integer
-          format: int64
-        offpeak_input_hit_micros:
-          type: integer
-          format: int64
-        offpeak_input_miss_micros:
-          type: integer
-          format: int64
-        offpeak_output_micros:
-          type: integer
-          format: int64
+        base:
+          $ref: '#/components/schemas/ModelPriceBase'
+        rates:
+          type: array
+          items:
+            $ref: '#/components/schemas/ModelPriceRateInput'
       required: [effective_at]
+
+    ModelPriceCorrectionRequest:
+      type: object
+      description: |
+        价目纠错请求：整份替换快照的可变部分。`peak_hours`、`base`、`rates` 三项必须
+        显式提供（省略或 `null` 返回 400）。`provider_model_id`、`currency`、
+        `effective_at` 不可修改；请求中若出现其中任一字段（无论取值）返回 400。
+      properties:
+        peak_hours:
+          type: string
+          description: 峰谷时段 JSON 文本；空串 / `null` / `{}` = 无时段，结构见 `PeakHours`
+        base:
+          $ref: '#/components/schemas/ModelPriceBase'
+        rates:
+          type: array
+          items:
+            $ref: '#/components/schemas/ModelPriceRateInput'
+      required: [peak_hours, base, rates]
+
+    ModelPriceCorrectionResponse:
+      type: object
+      description: 纠错后的完整快照与本次重算统计。
+      properties:
+        price:
+          $ref: '#/components/schemas/ModelPrice'
+        affected_usage_count:
+          type: integer
+          format: int64
+          description: 本次事务处理的 `pricing_source='computed'` 用量明细条数（含新旧金额相同的行）
+        skipped_upstream_count:
+          type: integer
+          format: int64
+          description: 因 `pricing_source='upstream'` 跳过、保持金额不变的用量条数
+      required: [price, affected_usage_count, skipped_upstream_count]
 
     PeakHours:
       type: object
@@ -5867,7 +6036,8 @@ components:
           表示跨午夜，此时次日 `[00:00, end)` 也算——按前一天是否在 `days` 里判定；
         - 计费日历把某日登记为节假日时，该日整日强制非高峰（即使命中窗口）；
         - **无法评估时 fail-closed 取高峰价**：时区非法、窗口时钟串非法、`days` 全越界
-          都算无法评估——前提是模型开了 `enable_peak_pricing`；没开则恒取空闲价。
+          都算无法评估——前提是模型开了 `enable_peak_pricing`；没开时时段维度固定为 `""`，
+          只使用基础价与 `period=""` 的通配行（忽略 `peak` / `offpeak` 行）。
       properties:
         timezone:
           type: string
@@ -6349,11 +6519,14 @@ components:
           enum: [token, cost]
           description: |
             规则的计量单位，恒为字面量：`token`（缺省，旧规则即此）或 `cost`。
-            `cost` 时 `limit` 是结算币种的**整单位金额**，`used` 是**微元**。
+            `cost` 时 `limit` 是结算币种的**整单位金额**（上限 `9,223,372,036`），
+            `used` 是平台结算币种**纳元**。
         used:
-          type: integer
-          format: int64
-          description: 窗口内用量；`unit=token` 时为 token 总量，`unit=cost` 时为结算币种金额（微元）
+          type: string
+          pattern: '^[0-9]+$'
+          description: |
+            窗口内用量，十进制字符串（token 与 cost 一致，避免大整数精度丢失）；
+            `unit=token` 时为 token 总量，`unit=cost` 时为平台结算币种金额（纳元，1 单位 = 1e9 纳元）
         active:
           type: boolean
           description: 规则当前是否生效

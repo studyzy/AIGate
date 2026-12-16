@@ -820,13 +820,13 @@ OpenAI 入口返回 `{"type":"refusal","name":...}`；System One 上游的 422 `
 | `quota_day` | integer | 模型级日 token 配额；`-1` 表示不限。 |
 | `enabled` | bool | 禁用后立即不可路由。 |
 | `currency` | string | 计价币种（ISO 4217）。`""` 表示未配置，该模型不参与金额记账（见 §3.10「计费与金额」）。 |
-| `enable_peak_pricing` | bool | 峰谷定价开关（默认 `false`）。关闭时请求**恒定按空闲价三列**计价。 |
+| `enable_peak_pricing` | bool | 峰谷定价开关（默认 `false`）。关闭时时段维度固定为 `""`，只使用基础价与 `period=""` 的通配费率行（忽略 `peak` / `offpeak` 行）。 |
 | `use_upstream_cost` | bool | 是否优先采信上游自报的 `usage.cost`（默认 `true`）。开启且上游自报 `cost > 0` 时直接采用，不再按价目自算。 |
 | `context_window` | integer | 上下文窗口 token 数；`0` 表示未配置。纯能力声明，经 `GET /v1/models` 下发。 |
 | `max_output_tokens` | integer | 模型单次最多能产出的 token 数；`0` 表示未配置。纯能力声明，经 `GET /v1/models` 下发，**不参与任何强制逻辑**（输出上限只由密钥级 `max_tokens` 决定）。 |
 | `supports_image` | bool | 是否支持图片输入。纯能力声明，不拦截含图请求。 |
 | `effort_levels` | string[] | 支持的 `reasoning_effort` 等级，按阶梯升序归一化（`none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`）；`[]` 表示未配置。纯能力声明，不按等级校验请求。 |
-| `current_price` | object \| null | 当前生效的价目快照（`effective_at` 不晚于当前时刻的最新一条）；无价目时为 `null`。形状同价目行（见 §3.10）。 |
+| `current_price` | object \| null | 当前生效的价目快照（`effective_at` 不晚于当前时刻的最新一条）；无价目时为 `null`。形状同价目行（含 `base` 与 `rates`，见 §3.10）。 |
 | `created_at` / `updated_at` | string | RFC 3339 时间戳。 |
 
 `api_key` **绝不**出现在任何响应中：上游模型行不保存密钥。上游密钥从 `credential_id`
@@ -1463,26 +1463,26 @@ curl -X POST http://127.0.0.1:8080/admin/user-groups \
       "prompt_cache_write_tokens": 0,
       "request_count": 3,
       "currency": "",
-      "cost_vendor_micros": 0,
-      "cost_platform_micros": 500000
+      "cost_vendor_nanos": "0",
+      "cost_platform_nanos": "500000000"
     }
   ],
-  "total_cost_platform_micros": 500000,
+  "total_cost_platform_nanos": "500000000",
   "platform_currency": "CNY"
 }
 ```
 
 `date` 字段仅在 `group_by=date` 时出现。无数据时 `rows` 为 `[]`。
 
-金额字段（口径详见 §3.10）：
+金额字段（口径详见 §3.10；金额字段都是十进制字符串，单位为纳元）：
 
 | 字段 | 说明 |
 |------|------|
-| `cost_platform_micros` | 结算币种金额（整数微元）。记账时刻已统一到 `platform_currency`，任何聚合维度都可相加。 |
-| `cost_vendor_micros` | 模型币种金额（整数微元）。**仅 `group_by=model` 时有意义**；其余维度可能跨币种、不可相加，恒为 `0`。 |
+| `cost_platform_nanos` | 结算币种金额（纳元，十进制字符串）。记账时刻已统一到 `platform_currency`，任何聚合维度都可相加。 |
+| `cost_vendor_nanos` | 模型币种金额（纳元，十进制字符串）。**仅 `group_by=model` 时有意义**；其余维度可能跨币种、不可相加，恒为 `"0"`。 |
 | `currency` | 本行金额的币种。仅 `group_by=model` 时唯一；其余维度取 `MAX(currency)`。 |
 | `mixed_currency` | 本行跨越多个计价币种时出现且为 `true`；此时金额要按模型分别看。 |
-| `total_cost_platform_micros` / `platform_currency` | 信封级合计：当前返回各行结算金额之和及其币种。 |
+| `total_cost_platform_nanos` / `platform_currency` | 信封级合计：当前返回各行结算金额之和（纳元，十进制字符串）及其币种。 |
 
 #### GET /admin/usage/logs
 
@@ -1509,8 +1509,8 @@ curl -X POST http://127.0.0.1:8080/admin/user-groups \
       "status_code": 200,
       "latency": 512,
       "currency": "CNY",
-      "cost_vendor_micros": 500000,
-      "cost_platform_micros": 500000,
+      "cost_vendor_nanos": "500000000",
+      "cost_platform_nanos": "500000000",
       "created_at": "2026-09-01T16:00:00Z"
     }
   ],
@@ -1531,10 +1531,10 @@ curl -X POST http://127.0.0.1:8080/admin/user-groups \
 | `format` | string | `csv`（默认）或 `json`；其余取值返回 `400 format must be csv or json`。 |
 | `start` / `end` / `user_id` / `group_id` / `api_key_id` / `provider_model_id` / `service_model_id` | — | 语义同 `/admin/usage/logs`。 |
 
-- `format=csv` → `text/csv` 附件，首行为表头（`id,api_key_id,user_id,group_id,provider_model_id,service_model_id,model,provider,prompt_tokens,completion_tokens,total_tokens,prompt_cache_read_tokens,prompt_cache_write_tokens,status_code,latency,cost_vendor_micros,cost_platform_micros,created_at`）。
-- `format=json` → `{"logs": [ … ]}` 流式输出，行对象与 `logs` 一致（含 `cost_vendor_micros`、`cost_platform_micros` 与 `currency`）。
+- `format=csv` → `text/csv` 附件，首行为表头（`id,api_key_id,user_id,group_id,provider_model_id,service_model_id,model,provider,prompt_tokens,completion_tokens,total_tokens,prompt_cache_read_tokens,prompt_cache_write_tokens,status_code,latency,cost_vendor_nanos,cost_platform_nanos,created_at`）。
+- `format=json` → `{"logs": [ … ]}` 流式输出，行对象与 `logs` 一致（含 `cost_vendor_nanos`、`cost_platform_nanos` 与 `currency`）。
 
-两种格式里的金额都是**整数微元**，单位与两列含义见 §3.10。
+两种格式里的金额都是**整数纳元**的十进制数字串（CSV 列与 JSON 字段同名），单位与两列含义见 §3.10。
 
 ```bash
 curl -OJ "http://127.0.0.1:8080/admin/usage/export?format=csv&start=2026-09-01" \
@@ -1551,7 +1551,7 @@ curl -OJ "http://127.0.0.1:8080/admin/usage/export?format=csv&start=2026-09-01" 
 | `global_token_quota_rules` | string | 规则数组的 JSON 文本，即全局档。 |
 | `global_quota_scope` | string | `site` 或 `group`，决定全局用量的统计口径。 |
 | `user_key_limit` | integer | 每用户自助密钥数量上限，默认 `5`；`0` = 不限（见 §4.4）。 |
-| `platform_currency` | string | 平台结算币种（ISO 4217 大写），默认 `CNY`。每笔请求的 `cost_platform_micros` 按记账时刻汇率折算到该币种并定死。 |
+| `platform_currency` | string | 平台结算币种（ISO 4217 大写），默认 `CNY`。每笔请求的 `cost_platform_nanos` 按记账时刻汇率折算到该币种并定死。 |
 
 #### GET /admin/settings
 
@@ -1811,54 +1811,90 @@ curl -X POST http://127.0.0.1:8080/admin/import \
 网关可以在 token 之外**按钱**计量：每个模型可配价目，每笔请求记录花了多少，配额可以按
 金额限额，用量报表也能给出金额。这些都默认关闭——模型不配 `currency` 时一切照旧记 `0`。
 
-#### 金额一律是整数微元
+#### 金额一律是纳元（JSON 字符串）
 
-API 里所有金额都是**整数微元**（字段后缀 `_micros`），1 微元 = `1e-6` 个币种单位。
-一个币种单位是 `1000000` 微元，因此 4 位小数（再多两位）都是精确的：`0.0025` 元记作
-`2500`。服务端全程整数运算；前端负责除以 `1e6` 展示。
+API 里所有金额都是**整数纳元**（字段后缀 `_nanos`），1 纳元 = `1e-9` 个币种单位，
+1 个币种单位 = `1000000000` 纳元。因此 0.075 元/百万 token 记作单价 `"75000000"`，
+1 token 的成本是 `75` 纳元，不再像微元那样被截断为 0。
 
-单价列的单位是**每百万 token 的微元数**：「1 元/百万 token」记作 `1000000`，
-「0.02 元/百万」记作 `20000`。
+跨 JSON API 的 `*_nanos` 字段——价目的 `base.*_nanos` 与 `rates[].amount_nanos`、
+用量的 `cost_vendor_nanos` / `cost_platform_nanos`、汇总的
+`total_cost_platform_nanos`——一律用**十进制字符串**（`"75000000"`，匹配
+`^[0-9]+$`）传输；服务端内部为 int64。原因是 JS `Number` 的安全整数上限约 `9e15`，
+纳元下约 900 万币种单位就会越界。请求中 `*_nanos` 使用 JSON 数字、负数、非数字字符串
+或超过 int64 的值都返回 400。CSV 导出使用同名的 `cost_vendor_nanos` /
+`cost_platform_nanos` 列，值是十进制数字串。`/api/user/quota` 的 `used` 也统一为
+字符串（token 与 cost 一致），`limit` 保持 JSON 数字。
+
+单价单位仍是**每百万 token 的金额单位数**，现在刻度是纳元：「1 元/百万 token」记作
+`"1000000000"`，「0.075 元/百万」记作 `"75000000"`。成本公式为
+`Σ(组件 token 数 × 组件单价_nanos) / 1_000_000`，128 位乘加、结果饱和到 int64 上界。
+**`currency_rates.rate_micros` 不变**：汇率仍是微元比率（JSON 数字），折算公式仍是
+`amount × rate_micros / 1e6`，只是 `amount` 现在以纳元计。
 
 #### 两个金额列、两种币种
 
-每行用量带两个金额，都在记账时刻定死：
+每行用量带两个金额，都在记账时刻定死（字段为纳元十进制字符串）：
 
 | 字段 | 币种 | 含义 |
 |------|------|------|
-| `cost_vendor_micros` | 记账时模型的 `provider_models.currency` | 这笔请求在厂商币种下花了多少。 |
-| `cost_platform_micros` | `settings.platform_currency`（默认 `CNY`） | 同一笔花费按记账时刻生效的汇率折算到结算币种的结果。 |
+| `cost_vendor_nanos` | 记账时模型的 `provider_models.currency` | 这笔请求在厂商币种下花了多少。 |
+| `cost_platform_nanos` | `settings.platform_currency`（默认 `CNY`） | 同一笔花费按记账时刻生效的汇率折算到结算币种的结果。 |
 
-两列只在请求记账时写一次。此后改价目、改模型币种、改汇率或改 `platform_currency`
-**都不会改写历史**：老行保持当时记账的金额。模型币种与结算币种相同时无需汇率
-（`platform = vendor`）。两者不同且记账时刻没有可用汇率时，模型币种金额照常落库，
-平台金额记 `0`。
+两列只在请求记账时写一次。此后追加价目、改模型币种、改汇率或改 `platform_currency`
+**都不会改写历史**（显式价目纠错重算除外，见下）：老行保持当时记账的金额。模型币种与
+结算币种相同时无需汇率（`platform = vendor`）。两者不同且记账时刻没有可用汇率时，
+模型币种金额照常落库，平台金额记 `"0"`。
 
-用量行不冗余币种：`cost_vendor_micros` 的币种要去 `provider_models.currency` 取。这也是为什么
-汇总行的 `currency` 只描述 `cost_platform_micros`（以及 `group_by=model` 时的模型币种金额），
-以及为什么 `cost_vendor_micros` 在 `group_by=model` 之外恒为 `0`。
+用量行不冗余币种：`cost_vendor_nanos` 的币种要去 `provider_models.currency` 取。这也是为什么
+汇总行的 `currency` 只描述 `cost_platform_nanos`（以及 `group_by=model` 时的模型币种金额），
+以及为什么 `cost_vendor_nanos` 在 `group_by=model` 之外恒为 `"0"`。
 
-#### 价目快照与六列原始价
+#### 价目快照：base + rates 扩展费率
 
-价目以**追加式快照**保存，经下面的路由写入。每份快照总是六列**原始值**——高峰三档、
-空闲三档，从不用乘数推导：
+价目以**追加式快照**保存。每份快照由规则头、四个**基础价** `base` 与若干**扩展费率行**
+`rates` 组成，不再有固定的峰谷六列：
 
-| 列 | 档位 |
-|----|------|
-| `peak_input_hit_micros` / `offpeak_input_hit_micros` | 输入（缓存命中） |
-| `peak_input_miss_micros` / `offpeak_input_miss_micros` | 输入（缓存未命中） |
-| `peak_output_micros` / `offpeak_output_micros` | 输出 |
+| 字段 | 说明 |
+|------|------|
+| `base.input_nanos` / `base.output_nanos` / `base.cache_read_nanos` / `base.cache_write_nanos` | 基础输入 / 输出 / 缓存读 / 缓存写价（纳元/百万 token，十进制字符串）。任何组件找不到扩展行时的最终回退值；`0` 是合法价格。 |
+| `rates[].component` | `input` / `output` / `cache_read` / `cache_write`。 |
+| `rates[].period` | `peak` / `offpeak` / `""`（空串 = 不分时段的通配行）。 |
+| `rates[].context_min_tokens` | 该行生效的最小 prompt token 数（整数，`>= 0`，`0` = 基础档）。 |
+| `rates[].amount_nanos` | 该行单价（纳元/百万 token，十进制字符串）。 |
 
-一笔请求的金额是 `Σ(该档 token 数 × 该档单价_micros) / 1000000`，每笔只取一套三列：
+扩展费率行按 `(component, period, context_min_tokens)` 唯一。计价过程：
 
-1. **上游自报优先**：`use_upstream_cost` 为 `true`（默认）且上游响应带 `usage.cost > 0`
-   时，直接采信该值（四舍五入到微元）作为 `cost_vendor_micros`，不再查价目。
-2. **否则网关自算**，`enable_peak_pricing` 是总闸：
-   - `enable_peak_pricing = false`（默认）→ **恒取空闲价三列**，即使配了 `peak_hours`
-     或它本身有问题；
-   - `enable_peak_pricing = true` → 按下面的峰谷规则判定；
-   - 时段**无法评估**（没配 `peak_hours`、时区非法、窗口格式错、`days` 全越界）时按
-     **高峰价**计价——fail-closed，绝不静默打折。只有显式开启峰谷的模型会走到这条路径。
+1. **Token 拆分**：`prompt = max(0, prompt_tokens)`；
+   `cache_read = min(max(0, prompt_cache_read_tokens), prompt)`；
+   `cache_write = min(max(0, prompt_cache_write_tokens), prompt - cache_read)`；
+   `input = prompt - cache_read - cache_write`；`output = max(0, completion_tokens)`。
+   四个分量都非负且 `input + cache_read + cache_write == prompt`。
+2. **每个组件独立选价**：候选行必须 component 匹配、`context_min_tokens <= prompt_tokens`、
+   `period` 等于当前时段或为空串（当前时段为 `""` 时只匹配空串行）。先取
+   `context_min_tokens` 最大的档位（**档位优先于时段精确度**）；同档内精确 `period`
+   优先于空串通配；没有候选时回退 `base.<component>_nanos`。支持只有部分组件/档位配置了
+   扩展价。
+3. **金额**：`Σ(组件 token 数 × 组件单价_nanos) / 1_000_000` 得纳元（128 位乘加，超界
+   饱和到 int64 上界）。
+4. **`cache_write` 独立计价**：缓存写入 token 不再并入输入未命中档，而是按
+   `cache_write` 组件计价；未配置匹配行时使用 `base.cache_write_nanos`，其默认 `0`
+   即**免费**，**不会**自动回退输入价。
+5. **上游自报优先**：`use_upstream_cost` 为 `true`（默认）且上游响应带 `usage.cost > 0`
+   时，直接采信该值（四舍五入到纳元；NaN/Inf/非正值按 0）作为 `cost_vendor_nanos`，
+   不再查价目。
+6. **否则网关自算**，`enable_peak_pricing` 决定时段维度：
+   - `enable_peak_pricing = false`（默认）→ 时段固定为 `""`，**只使用基础价与
+     `period=""` 的扩展行**，忽略所有 `peak` / `offpeak` 行。这是破坏性变化：旧实现
+     关闭峰谷时恒取空闲价三列；若只配置了 `peak` / `offpeak` 行而基础价为 `0`，现在
+     会按 `0` 计费。
+   - `enable_peak_pricing = true` → 按下面的峰谷规则判定；时段**无法评估**（没配
+     `peak_hours`、时区非法、窗口格式错、`days` 全越界）时按**高峰价**计价——fail-closed，
+     绝不静默打折。只有显式开启峰谷的模型会走到这条路径。
+
+**调价 ≠ 纠错**：调整正式价格请 `POST /admin/provider-models/{id}/prices` **追加新快照**
+（从 `effective_at` 起影响新请求，不回溯历史）。若某份已有快照是录入错误，必须用
+`POST /admin/model-prices/{id}/correct` 修正并重算引用它的历史用量。
 
 #### 峰谷时段与计费日历
 
@@ -1884,13 +1920,14 @@ API 里所有金额都是**整数微元**（字段后缀 `_micros`），1 微元
 - 管理面写入时会拒绝无法评估的 `peak_hours`（时区非法、时钟串格式错、`days` 不可用），
   因为这样的配置会让该模型一直按高峰价计费。
 
-#### 路由
+#### 路由与校验
 
 | 路由 | 用途 |
 |------|------|
-| `GET /admin/provider-models/{id}/prices` | 列价目快照，新版本在前：`{"prices": [...]}`。 |
-| `POST /admin/provider-models/{id}/prices` | 追加一份快照；成功返回 `201` 与价目行。`effective_at`（RFC 3339）必填；`currency` 缺省取模型币种。同模型同 `effective_at` 重复追加返回 `409`。 |
-| `DELETE /admin/model-prices/{id}` | 按**价目行** id 删除：`{"ok": true}`。 |
+| `GET /admin/provider-models/{id}/prices` | 列价目快照，新版本在前：`{"prices": [...]}`。每份快照含 `base`、`rates` 与 `usage_count`。 |
+| `POST /admin/provider-models/{id}/prices` | **追加**一份快照（调价，不影响历史）；成功返回 `201` 与价目行。`effective_at`（RFC 3339）必填；`currency` 缺省取模型币种；同模型同 `effective_at` 重复追加返回 `409`。 |
+| `DELETE /admin/model-prices/{id}` | 按**价目行** id 删除：`{"ok": true}`。若任何 `llm_usage_logs.price_id = id` 的用量行引用该快照，返回 `409`（`price snapshot has billed usage; correct it instead of deleting`）；未被引用的快照仍可删除，已有纠错审计行不删除。 |
+| `POST /admin/model-prices/{id}/correct` | **纠错**已有快照并回溯重算历史自算用量；请求体必须显式给出 `peak_hours`、`base`、`rates`（见下），成功返回 `200` 与 `{"price", "affected_usage_count", "skipped_upstream_count"}`；价目不存在返回 `404`。 |
 | `GET /admin/billing-calendar?year=2026[&month=10]` | 该年（或该月）已登记的日期：`{"year": 2026, "days": [...]}`。`year` 缺省取业务时区当年。 |
 | `PUT /admin/billing-calendar` | 按日期 upsert：`{"days": [{"date": "2026-10-01", "is_workday": false, "note": "国庆"}]}`。数组不可为空、`date` 不可重复、`is_workday` 每条必填；响应用同一形状。 |
 | `DELETE /admin/billing-calendar/{date}` | 删除某天（`YYYY-MM-DD`）的登记：`{"ok": true}`。 |
@@ -1898,25 +1935,140 @@ API 里所有金额都是**整数微元**（字段后缀 `_micros`），1 微元
 | `POST /admin/currency-rates` | 追加一条汇率：`{"from_currency", "to_currency", "effective_at", "rate_micros"}` → `201`。同币种返回 `400`；同 `effective_at` 重复返回 `409`。 |
 | `DELETE /admin/currency-rates/{id}` | 按 id 删除汇率行：`{"ok": true}`。 |
 
+创建与纠错共用的校验规则（错误文案英文，一律 `400`）：
+
+- `currency`：ISO 4217 三位字母（大小写不敏感，落库大写）；创建时缺省取模型当前币种，
+  两处都没有或非法 → `400`；纠错不可修改。
+- `effective_at`：RFC 3339 时间戳必填；同一模型同一 `effective_at` 重复返回 `409`；纠错不可修改。
+- `peak_hours`：JSON 字符串；空串 / `null` / `{}` 表示无时段，其余须可评估（上述规则）。
+- `base`：`input_nanos` / `output_nanos` / `cache_read_nanos` / `cache_write_nanos`
+  必须是合法非负十进制整数字符串（`^[0-9]+$` 且不超过 int64）；JSON 数字、负数、非法
+  字符串均 `400`；创建时省略的字段按 `"0"` 处理。
+- `rates`：创建时可省略或为空数组；每行 `component` ∈ `input|output|cache_read|cache_write`，
+  `period` ∈ `""|peak|offpeak`，`context_min_tokens` 为整数且 `>= 0`，`amount_nanos`
+  为非负十进制整数字符串；同一快照内 `(component, period, context_min_tokens)` 重复 `400`。
+- 纠错额外要求：`peak_hours`、`base`、`rates` 三项都必须显式提供（省略或 `null` 返回
+  `400`，整份替换，不会静默按零值落库）；请求中若出现 `provider_model_id`、`currency`
+  或 `effective_at` 任一字段（无论取值）返回 `400`。
+- 旧六列峰谷价目请求字段不再被读取：未知 JSON 字段会被忽略，沿用旧请求体会得到空的
+  `base`（全 `0`）与 `rates: []`，请改用 `base + rates`。
+
+价目对象字段：`id`、`provider_model_id`、`currency`、`effective_at`、`peak_hours`、
+`base`、`rates`（每行含 `id`）、`usage_count`（引用该快照的用量明细条数；列表与纠错
+响应给出实际值，创建响应与模型 `current_price` 中为 `0`）、`created_at`。`rates` 按
+`(component, period, context_min_tokens)` 排序。`DELETE` 只对 `usage_count == 0` 的快照
+成功；被引用的快照只能纠错。
+
+**纠错重算语义**（`POST /admin/model-prices/{id}/correct`）：在单个事务内完成，任一步
+失败整体回滚；提交后立即失效该模型的计价缓存。
+
+- 只更新 `peak_hours`、`base` 并整体替换该快照的 `rates`；`provider_model_id`、
+  `currency`、`effective_at` 保持不变。
+- 扫描 `llm_usage_logs WHERE price_id = id`：`pricing_source='computed'` 的行重算
+  成本并更新，`pricing_source='upstream'` 的行金额不变并计入 `skipped_upstream_count`。
+- 重算沿用行上记录的 `pricing_period`；若 `peak_hours` 变化且原 `pricing_period` 非空，
+  按新调度与**当前** `billing_calendar` 在该行 `created_at` 重新判定峰谷并写回；原
+  `pricing_period` 为 `""`（关闭峰谷计价）时保持 `""`。
+- 平台金额按行上记录的 `fx_rate_micros` 折算（`0` 保持 `0`；同币种 `1e6` 等价于不折算）。
+- 日聚合按每条重算行的新旧差额增量更新已有 `daily_usage_summaries` 行（仅
+  `count_toward_quota=true` 且 `total_tokens > 0` 的行；不新增聚合行）。
+- 写入 `ai_model_price_corrections` 审计行：规范化前后快照 JSON、`affected_usage_count`、
+  `skipped_upstream_count`、`corrected_at`；审计只追加，不随价目/模型删除而删除。
+- 无任何用量引用该快照时仍可纠错，计数为 `0`。
+
 `rate_micros` 的含义是「1 单位 `from_currency` = `rate_micros/1e6` 单位 `to_currency`」
-（FX 报价惯例，折算直接相乘），取值 `1` 到 `1000000000`。
+（FX 报价惯例，折算直接相乘），取值 `1` 到 `1000000000`：这是**汇率比率**，仍以微元
+计并保持 JSON 数字，不变更为 `rate_nanos`。
 
 每个写操作成功后都会失效数据面进程内的对应缓存，下一个请求就能看到新价目、新日历或新
 汇率——无需重启。
 
-```bash
-# 给模型配价目：命中 0.3 元、未命中 9 元、输出 27 元/百万 token（高峰），空闲价为其一半
-curl -X POST http://127.0.0.1:8080/admin/provider-models/1/prices \
-  -H "Authorization: Bearer <ADMIN_TOKEN>" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "effective_at": "2026-11-01T00:00:00Z",
-    "peak_hours": "{\"timezone\":\"Asia/Shanghai\",\"windows\":[{\"days\":[1,2,3,4,5],\"start\":\"09:00\",\"end\":\"12:00\"}]}",
-    "offpeak_input_hit_micros": 150000, "offpeak_input_miss_micros": 4500000, "offpeak_output_micros": 13500000,
-    "peak_input_hit_micros": 300000,    "peak_input_miss_micros": 9000000, "peak_output_micros": 27000000
-  }'
+**创建示例**（`POST /admin/provider-models/1/prices`）：
 
-# 上游按美元计价、平台按人民币结算时，配一条汇率
+```json
+{
+  "currency": "CNY",
+  "effective_at": "2026-12-16T00:00:00Z",
+  "peak_hours": "{}",
+  "base": {
+    "input_nanos": "75000000",
+    "output_nanos": "300000000",
+    "cache_read_nanos": "15000000",
+    "cache_write_nanos": "93750000"
+  },
+  "rates": [
+    {"component": "input", "period": "peak", "context_min_tokens": 0, "amount_nanos": "150000000"},
+    {"component": "output", "period": "offpeak", "context_min_tokens": 128000, "amount_nanos": "600000000"}
+  ]
+}
+```
+
+`201` 响应（其中 `id` 与 `created_at` 为示例值）：
+
+```json
+{
+  "id": 7,
+  "provider_model_id": 1,
+  "currency": "CNY",
+  "effective_at": "2026-12-16T00:00:00Z",
+  "peak_hours": "{}",
+  "base": {
+    "input_nanos": "75000000",
+    "output_nanos": "300000000",
+    "cache_read_nanos": "15000000",
+    "cache_write_nanos": "93750000"
+  },
+  "rates": [
+    {"id": 11, "component": "input", "period": "peak", "context_min_tokens": 0, "amount_nanos": "150000000"},
+    {"id": 12, "component": "output", "period": "offpeak", "context_min_tokens": 128000, "amount_nanos": "600000000"}
+  ],
+  "usage_count": 0,
+  "created_at": "2026-12-16T01:02:03Z"
+}
+```
+
+**纠错示例**（`POST /admin/model-prices/7/correct`，全部三个可变字段必填）：
+
+```json
+{
+  "peak_hours": "{}",
+  "base": {
+    "input_nanos": "75000000",
+    "output_nanos": "200000000",
+    "cache_read_nanos": "15000000",
+    "cache_write_nanos": "93750000"
+  },
+  "rates": []
+}
+```
+
+`200` 响应：
+
+```json
+{
+  "price": {
+    "id": 7,
+    "provider_model_id": 1,
+    "currency": "CNY",
+    "effective_at": "2026-12-16T00:00:00Z",
+    "peak_hours": "{}",
+    "base": {
+      "input_nanos": "75000000",
+      "output_nanos": "200000000",
+      "cache_read_nanos": "15000000",
+      "cache_write_nanos": "93750000"
+    },
+    "rates": [],
+    "usage_count": 12,
+    "created_at": "2026-12-16T01:02:03Z"
+  },
+  "affected_usage_count": 10,
+  "skipped_upstream_count": 2
+}
+```
+
+```bash
+# 上游按美元计价、平台按人民币结算时，配一条汇率（rate_micros 仍为微元比率）
 curl -X POST http://127.0.0.1:8080/admin/currency-rates \
   -H "Authorization: Bearer <ADMIN_TOKEN>" \
   -H "Content-Type: application/json" \
@@ -1930,10 +2082,12 @@ curl -X POST http://127.0.0.1:8080/admin/currency-rates \
 | `unit` | 窗口用量与 `limit` 的比较 |
 |--------|---------------------------|
 | `""` / `"token"`（缺省） | `SUM(total_tokens)` —— 存量规则行为完全不变。 |
-| `"cost"` | `SUM(cost_platform_micros)` 与 `limit × 1000000` 比较；`limit` 是结算币种的**整单位**金额，上限 `9000000000000`。 |
+| `"cost"` | `SUM(cost_platform_nanos)` 与 `limit × 1_000_000_000` 比较；`limit` 是结算币种的**整单位**金额，上限 `9,223,372,036`（`MaxCostLimit`；超过返回 `400 cost limit must be <= 9223372036`）。 |
 
 其余取值写入时被拒绝。`unit=token`（含空串）会被规范化掉，故存量规则文本原样节不变。
-逐条规则的视图里怎么体现见 `/api/user/quota`（§4.2）。
+逐条规则的视图里怎么体现见 `/api/user/quota`（§4.2）。`/api/user/quota` 的 `used` 是
+十进制字符串；cost 规则下为平台结算币种纳元。配额拒绝触发的 `quota.exceeded` webhook 中，
+`used` 同样在 cost 规则下为纳元、token 规则下为 token 数（`limit` 仍为规则配置值）。
 
 #### 配额拒绝带 `unit` 与 `currency`
 
@@ -2430,9 +2584,9 @@ curl -X POST http://127.0.0.1:8080/admin/guardrails \
 | `usages[]` | array | 每条生效规则一项。 |
 | `usages[].rule_index` | integer | 规则在解析集合中的序号。 |
 | `usages[].mode` | string | `day`、`month`、`year` 或 `custom`。 |
-| `usages[].limit` | integer | `-1` 表示参与窗口计算但不限用量。`unit=cost` 时是结算币种的整单位金额（见 §3.10）。 |
+| `usages[].limit` | integer | `-1` 表示参与窗口计算但不限用量。`unit=cost` 时是结算币种的整单位金额（上限 `9,223,372,036`，见 §3.10）。 |
 | `usages[].unit` | string | `token` 或 `cost`，恒为字面量：没写 `unit` 的规则报 `token`。 |
-| `usages[].used` | integer | 当前窗口用量：`unit=token` 时为 token 数，`unit=cost` 时为结算币种**微元**。 |
+| `usages[].used` | string | 当前窗口用量，十进制字符串（token 与 cost 统一为字符串）：`unit=token` 时为 token 数，`unit=cost` 时为平台结算币种**纳元**（1 单位 = `1e9` 纳元）。 |
 | `usages[].active` | bool | 规则当前是否生效。 |
 | `usages[].period_start` / `period_end` | integer \| null | 窗口起止（Unix 秒）；`end` 为 `null` 表示无终止。 |
 
@@ -2440,7 +2594,7 @@ curl -X POST http://127.0.0.1:8080/admin/guardrails \
 {
   "user_id": 2,
   "usages": [
-    {"rule_index": 0, "mode": "day", "limit": 1000000, "unit": "token", "used": 25310,
+    {"rule_index": 0, "mode": "day", "limit": 1000000, "unit": "token", "used": "25310",
      "active": true, "period_start": 1758038400, "period_end": 1758124800}
   ]
 }
@@ -2741,7 +2895,7 @@ MCP 面沿用 `401 missing API key` / `401 invalid API key`，并增加
 | `type` | 触发时机 | `data` 字段 |
 |--------|----------|-------------|
 | `request.completed` | 一次数据面转发（含流式）完成。 | `api_key_id`、`user_id`、`group_id`、`model`、`provider`、`status_code`、`latency_ms`、`usage`（`prompt_tokens`、`completion_tokens`、`total_tokens`、`prompt_cache_read_tokens`、`prompt_cache_write_tokens`） |
-| `quota.exceeded` | 请求因配额校验被拒绝。 | `api_key_id`、`user_id`、`group_id`、`model`、`kind`（`global` / `model` / `user` / `key`）、`limit`、`used` |
+| `quota.exceeded` | 请求因配额校验被拒绝。 | `api_key_id`、`user_id`、`group_id`、`model`、`kind`（`global` / `model` / `user` / `key`）、`limit`、`used`（`unit=cost` 的规则为平台结算币种纳元，token 规则为 token 数；`limit` 为规则配置值） |
 | `key.disabled` | 管理员禁用或删除密钥。 | `key_id`、`name`、`user_id`、`reason`（`disabled` / `deleted`） |
 | `key.expired` | 密钥在 `expires_at` 之后被使用（首次拒绝时发出，同一有效期内只发一次）。 | `key_id`、`name`、`user_id` |
 | `guardrail.blocked` | `pre_call` 或 `post_call` 护栏拒绝内容。 | `request_id`、`guardrail`、`kind`、`stage`、`model`、`categories` |

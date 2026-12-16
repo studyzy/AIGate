@@ -45,20 +45,21 @@ mysql -h 127.0.0.1 -P 3306 -u root \
 mysql -h 127.0.0.1 -P 3306 -u root aigate < sql/init.sql
 ```
 
-`sql/init.sql` creates every table (23 tables: `users`, `provider_models`,
+`sql/init.sql` creates every table (25 tables: `users`, `provider_models`,
 `api_keys`, `llm_usage_logs`, `daily_usage_summaries`, `user_groups`,
 `settings`, `credentials`, `webhooks`, `webhook_deliveries`, `response_states`,
-`ai_model_prices`, `billing_calendar`, `currency_rates`,
-`service_models`, `service_model_targets`, `api_key_service_models`,
-`mcp_servers`, `api_key_mcp_servers`, `mcp_tool_calls`, `guardrails`,
-`guardrail_bindings`, `guardrail_runs`) and seeds the
+`ai_model_prices`, `ai_model_price_rates`, `ai_model_price_corrections`,
+`billing_calendar`, `currency_rates`, `service_models`, `service_model_targets`,
+`api_key_service_models`, `mcp_servers`, `api_key_mcp_servers`, `mcp_tool_calls`,
+`guardrails`, `guardrail_bindings`, `guardrail_runs`) and seeds the
 singleton `settings` row used for global defaults.
 `provider_models` holds upstream deployments, `service_models` the public
 downstream names, `service_model_targets` the routing edges and
-`api_key_service_models` key visibility. The three `mcp_*` tables are the MCP
-gateway's server registry, per-key grants and tool-call audit (see
-[docs/mcp.md](mcp.md)); the three `guardrail*` tables are the guardrail engine's
-configuration, bindings and run audit (see [docs/guardrail.zh-CN.md](guardrail.zh-CN.md)).
+`api_key_service_models` key visibility; `ai_model_price_rates` holds extension
+rate rows and `ai_model_price_corrections` the price-correction audit. The three
+`mcp_*` tables are the MCP gateway's server registry, per-key grants and tool-call
+audit (see [docs/mcp.md](mcp.md)); the three `guardrail*` tables are the guardrail
+engine's configuration, bindings and run audit (see [docs/guardrail.zh-CN.md](guardrail.zh-CN.md)).
 
 Then start the gateway against the DSN. The DSN follows the
 `go-sql-driver/mysql` format and must keep `parseTime=True`:
@@ -77,8 +78,13 @@ so timestamp columns scan correctly, and set `charset=utf8mb4`.
 
 Schema changes must be kept in sync between the GORM models and `sql/init.sql`
 (the single source of truth for a fresh install): edit `sql/init.sql` directly.
-If an already-deployed instance needs an in-place upgrade, also add an
-incremental `sql/YYYYMMDD-<slug>.sql` (year-first date prefix).
+**0.4.0 does not support in-place upgrades** (0.3.0 did not either): back up any
+existing MySQL instance (0.3.x or older), re-initialize it from the new
+`sql/init.sql`, and recreate the application data (models, routing, keys, etc.);
+the old schema cannot derive the new pricing tables or nano columns in place.
+SQLite dev databases are rebuilt by AutoMigrate on startup (delete the old file).
+The `sql/2026*.sql` incremental scripts apply to `0.2.x` only and must not be
+run against a 0.4.0 schema.
 
 ## Configuration reference
 
@@ -384,7 +390,7 @@ the MCP gateway are pinned to that version).
 builds the binary, and drives it with a mock upstream. See `test/e2e/README.md`
 for its prerequisites and environment overrides.
 
-## Upgrading from 0.1.0 to 0.2.0
+## Historical: upgrading from 0.1.0 to 0.2.0 (0.2.x only; 0.4.0 has no in-place upgrade)
 
 MySQL deployments do **not** auto-migrate; SQLite deployments pick everything up from
 AutoMigrate at startup. On MySQL, run the scripts below **in this order** before

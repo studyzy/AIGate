@@ -108,7 +108,7 @@ handler ctx 派生自该 GET），之后每个请求只把该冻结集合与密�
 
 每次 `tools/call` 写一行 `mcp_tool_calls`：32 位十六进制 `request_id`（同时是
 `X-AIGate-Request-Id` 响应头）、`session_id`、密钥/用户/分组 id、服务器、上游原始工具名与
-带前缀工具名、请求/响应字节数、`is_error`、`error_kind`、`latency_ms`。**不记调用正文、
+带前缀工具名、请求/响应字节数、`is_error`、`error_kind`、`latency_ms`；`cost_nanos` 列已由 0.4.0 从旧微元列更名为纳元（当前无读写方，仅预留）。**不记调用正文、
 不记凭据明文**。`error_kind` 是封闭枚举：`""`、`upstream_timeout`、`upstream_unreachable`、
 `upstream_error`、`invalid_arguments`、`tool_not_found`、`forbidden`。写入是异步有界队列，
 满即丢弃计数、绝不阻塞请求；网关启动时清理一次、此后每小时按
