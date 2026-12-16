@@ -48,6 +48,10 @@ const CURRENCY_OPTIONS = ["CNY", "USD", "HKD", "EUR", "GBP", "JPY", "SGD", "AUD"
 /** CURRENCY_CUSTOM 是币种下拉里「手输」的哨兵值，不是合法币种。 */
 const CURRENCY_CUSTOM = "__custom";
 
+// 服务端 context_min_tokens 是 int64，但浏览器 JSON number 只能精确表示到 2^53-1。
+const MAX_INT64 = 9_223_372_036_854_775_807n;
+const MAX_SAFE_INTEGER = BigInt(Number.MAX_SAFE_INTEGER);
+
 export function draftFrom(price: ProviderModelPrice | null): FormDraft {
   if (!price) {
     return {
@@ -93,15 +97,19 @@ export function buildRates(
   for (const row of draft.rates) {
     const ctx = row.context_min_tokens.trim();
     if (!/^\d+$/.test(ctx)) return t("price.invalidContext");
+    const ctxValue = BigInt(ctx);
+    if (ctxValue > MAX_INT64 || ctxValue > MAX_SAFE_INTEGER) return t("price.invalidContext");
     const amount = inputToNanos(row.amount);
     if (amount === null) return t("price.invalidAmount", { field: t("price.amount") });
-    const key = row.component + "|" + row.period + "|" + ctx;
+    // 用 BigInt 规范化后再做去重键，避免 "01" 与 "1" 被当成不同档位。
+    const canonicalCtx = ctxValue.toString();
+    const key = row.component + "|" + row.period + "|" + canonicalCtx;
     if (seen.has(key)) return t("price.duplicateRate");
     seen.add(key);
     rates.push({
       component: row.component,
       period: row.period,
-      context_min_tokens: Number(ctx),
+      context_min_tokens: Number(ctxValue),
       amount_nanos: amount,
     });
   }
@@ -185,7 +193,19 @@ export function PriceEditor({ model, onClose }: { model: ProviderModel; onClose:
   }
 
   const peakEnabled = peakPricing;
+  // 纠错模式下始终展示峰谷编辑器（即使模型关闭峰谷定价），避免把原快照的 peak_hours 静默抹掉。
+  const peakEditorVisible = peakEnabled || editingPrice !== null;
   const activeCurrency = editingPrice ? editingPrice.currency : currency.trim().toUpperCase() || "—";
+  const now = Date.now();
+  let activePrice: ProviderModelPrice | null = null;
+  let activePriceTime = Number.NEGATIVE_INFINITY;
+  for (const price of prices) {
+    const at = Date.parse(price.effective_at);
+    if (!Number.isNaN(at) && at <= now && at > activePriceTime) {
+      activePriceTime = at;
+      activePrice = price;
+    }
+  }
 
   // saveSettings 把币种与两个开关一起写回模型：币种决定价目单位，必须在追加价目之前落地。
   async function saveSettings() {
@@ -260,11 +280,11 @@ export function PriceEditor({ model, onClose }: { model: ProviderModel; onClose:
       return;
     }
     const schedule = parsePeakHours(peakHours);
-    if (peakEnabled && schedule.windows.length > 0 && schedule.timezone === "") {
+    if (peakEditorVisible && schedule.windows.length > 0 && schedule.timezone === "") {
       setError(t("peak.timezoneRequired"));
       return;
     }
-    const snapshotPeakHours = peakEnabled ? peakHours : "{}";
+    const snapshotPeakHours = peakEditorVisible ? peakHours : "{}";
 
     let payload: PendingSubmit;
     if (editingPrice) {
@@ -379,6 +399,14 @@ export function PriceEditor({ model, onClose }: { model: ProviderModel; onClose:
       await api("/admin/model-prices/" + price.id, { method: "DELETE" });
       await client.invalidateQueries({ queryKey: ["model-prices", model.id] });
       await client.invalidateQueries({ queryKey: ["provider-models"] });
+      if (editingPrice?.id === price.id) {
+        const remaining = prices.find((p) => p.id !== price.id) ?? null;
+        setEditingPrice(null);
+        setDraft(draftFrom(remaining));
+        setPeakHours(remaining?.peak_hours || "{}");
+        setPending(null);
+        setConfirmStep(null);
+      }
       toast(t("common.saved"), "success");
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err));
@@ -474,7 +502,7 @@ export function PriceEditor({ model, onClose }: { model: ProviderModel; onClose:
               <EmptyState title={t("price.empty")} description={t("price.emptyHint")} />
             ) : (
               <div className="space-y-2" data-testid="price-versions">
-                {prices.map((price, index) => {
+                {prices.map((price) => {
                   const blocked = price.usage_count > 0;
                   const blockedID = "price-delete-blocked-" + price.id;
                   return (
@@ -486,7 +514,9 @@ export function PriceEditor({ model, onClose }: { model: ProviderModel; onClose:
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
-                          {index === 0 ? <Badge tone="green">{t("price.current")}</Badge> : null}
+                          {activePrice?.id === price.id ? (
+                            <Badge tone="green">{t("price.current")}</Badge>
+                          ) : null}
                           <span className="font-medium">{formatDateTime(price.effective_at)}</span>
                           <Badge>{price.currency}</Badge>
                         </div>
@@ -503,7 +533,7 @@ export function PriceEditor({ model, onClose }: { model: ProviderModel; onClose:
                             variant="ghost"
                             className="text-red-600"
                             onClick={() => setDeleting(price)}
-                            disabled={busy || blocked}
+                            disabled={busy || blocked || editingPrice !== null}
                             title={blocked ? t("price.deleteBlocked") : undefined}
                             aria-describedby={blocked ? blockedID : undefined}
                             data-testid={"price-row-delete-" + price.id}
@@ -672,7 +702,7 @@ export function PriceEditor({ model, onClose }: { model: ProviderModel; onClose:
               )}
             </div>
 
-            {peakEnabled ? (
+            {peakEditorVisible ? (
               <div>
                 <div className="mb-1 text-sm font-medium text-slate-700">{t("price.peakHours")}</div>
                 <PeakHoursEditor value={peakHours} onChange={setPeakHours} />
@@ -721,6 +751,7 @@ export function PriceEditor({ model, onClose }: { model: ProviderModel; onClose:
             ? t("price.cacheWriteFreeWarning") + " " + t("price.correctConfirm")
             : t("price.correctConfirm")
         }
+        danger
         busy={busy}
         onCancel={cancelConfirm}
         onConfirm={confirmPending}

@@ -414,7 +414,7 @@ export const en = {
   "price.correct": "Correct and recalculate history",
   "price.correctTitle": "Correct and recalculate history",
   "price.correctConfirm": "Correct this snapshot? All historical computed usage matched to it will be recalculated, updating daily aggregates, cost quotas and reports. This may affect already-billed data.",
-  "price.correctDone": "Price corrected: recalculated {affected} historical usage rows, skipped {skipped} upstream-reported rows",
+  "price.correctDone": "Price corrected: recalculated {affected} historical usage row(s), skipped {skipped} upstream-reported row(s)",
   "price.deleteBlocked": "This price is referenced by usage and cannot be deleted; use \"Correct and recalculate history\" instead",
   "price.cacheWriteFreeWarning": "Cache write price is 0, so cache writes are free and will not fall back to the input price. Continue?",
   "price.current": "In effect",

@@ -267,6 +267,7 @@ describe("PriceEditor", () => {
     fireEvent.click(screen.getByTestId("price-submit-correct"));
     const confirm = await screen.findByRole("alertdialog");
     expect(confirm).toHaveTextContent(translate("en", "price.correctConfirm"));
+    expect(within(confirm).getByRole("button", { name: "Confirm" })).toHaveClass("bg-red-600");
     expect(calls("POST", /^\/admin\/model-prices\/7\/correct$/)).toHaveLength(0);
 
     fireEvent.click(within(confirm).getByRole("button", { name: "Confirm" }));
@@ -291,5 +292,82 @@ describe("PriceEditor", () => {
       expect(within(row).getByTestId("price-row-base")).toHaveTextContent("Output 2");
     });
     expect(screen.queryByTestId("price-submit-correct")).toBeNull();
+  });
+
+  it("preserves peak_hours when correcting while peak pricing is disabled", async () => {
+    const peakHours = JSON.stringify({
+      timezone: "Asia/Shanghai",
+      windows: [{ days: [1, 2, 3, 4, 5], start: "09:00", end: "12:00" }],
+    });
+    STATE.prices = [makePrice({ peak_hours: peakHours })];
+    renderEditor(makeModel({ enable_peak_pricing: false }));
+    await screen.findByTestId("price-base-input_nanos");
+
+    fireEvent.click(screen.getByTestId("price-row-correct-7"));
+    expect((screen.getByTestId("peak-timezone") as HTMLSelectElement).value).toBe("Asia/Shanghai");
+    fireEvent.click(screen.getByTestId("price-submit-correct"));
+    const confirm = await screen.findByRole("alertdialog");
+    fireEvent.click(within(confirm).getByRole("button", { name: "Confirm" }));
+
+    await waitFor(() => expect(calls("POST", /^\/admin\/model-prices\/7\/correct$/)).toHaveLength(1));
+    const body = postBody(/^\/admin\/model-prices\/7\/correct$/);
+    expect(body.peak_hours).toBe(peakHours);
+  });
+
+  it("marks only a snapshot that is already effective as current", async () => {
+    const future = makePrice({ id: 8, effective_at: "2999-01-01T00:00:00Z" });
+    const past = makePrice({ id: 7, effective_at: "2000-01-01T00:00:00Z" });
+    STATE.prices = [future, past];
+    renderEditor(makeModel());
+    await screen.findByTestId("price-versions");
+
+    const rows = screen.getAllByTestId("price-version");
+    expect(rows).toHaveLength(2);
+    expect(within(rows[0]).queryByText(translate("en", "price.current"))).toBeNull();
+    expect(within(rows[1]).getByText(translate("en", "price.current"))).toBeInTheDocument();
+  });
+
+  it("canonicalizes context_min_tokens when checking duplicates", async () => {
+    renderEditor(makeModel());
+    await screen.findByTestId("price-base-input_nanos");
+    fireEvent.click(screen.getByTestId("price-rate-add"));
+    fireEvent.click(screen.getByTestId("price-rate-add"));
+    fireEvent.change(screen.getByTestId("price-rate-0-context"), { target: { value: "01" } });
+    fireEvent.change(screen.getByTestId("price-rate-0-amount"), { target: { value: "1" } });
+    fireEvent.change(screen.getByTestId("price-rate-1-context"), { target: { value: "1" } });
+    fireEvent.change(screen.getByTestId("price-rate-1-amount"), { target: { value: "1" } });
+    fireEvent.click(screen.getByTestId("price-submit-append"));
+
+    expect(await screen.findByText(translate("en", "price.duplicateRate"))).toBeInTheDocument();
+    expect(calls("POST", /^\/admin\/provider-models\/1\/prices$/)).toHaveLength(0);
+  });
+
+  it("rejects context_min_tokens outside the safe integer range", async () => {
+    renderEditor(makeModel());
+    await screen.findByTestId("price-base-input_nanos");
+    fireEvent.click(screen.getByTestId("price-rate-add"));
+    fireEvent.change(screen.getByTestId("price-rate-0-amount"), { target: { value: "1" } });
+
+    fireEvent.change(screen.getByTestId("price-rate-0-context"), { target: { value: "9223372036854775808" } });
+    fireEvent.click(screen.getByTestId("price-submit-append"));
+    expect(await screen.findByText(translate("en", "price.invalidContext"))).toBeInTheDocument();
+    expect(calls("POST", /^\/admin\/provider-models\/1\/prices$/)).toHaveLength(0);
+
+    fireEvent.change(screen.getByTestId("price-rate-0-context"), { target: { value: "9007199254740993" } });
+    fireEvent.click(screen.getByTestId("price-submit-append"));
+    expect(calls("POST", /^\/admin\/provider-models\/1\/prices$/)).toHaveLength(0);
+  });
+
+  it("disables deleting snapshots while a correction is in progress", async () => {
+    STATE.prices = [makePrice({ id: 7, usage_count: 0 })];
+    renderEditor(makeModel());
+    const correct = await screen.findByTestId("price-row-correct-7");
+    const del = screen.getByTestId("price-row-delete-7") as HTMLButtonElement;
+    expect(del.disabled).toBe(false);
+
+    fireEvent.click(correct);
+    expect(del.disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: translate("en", "common.cancel") }));
+    expect(del.disabled).toBe(false);
   });
 });

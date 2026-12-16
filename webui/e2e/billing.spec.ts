@@ -254,10 +254,14 @@ test("configures model currency, peak pricing, prices, adjustments and correctio
   const newRow = priceDrawer.locator('[data-testid="price-version"][data-price-id="' + secondPriceID + '"]');
   await expect(oldRow.getByTestId("price-row-base")).toContainText("Output 4");
   await expect(newRow.getByTestId("price-row-base")).toContainText("Output 5");
+  // 未来生效的快照不能标记为「当前生效」。
+  await expect(oldRow.getByText("In effect")).toBeVisible();
+  await expect(newRow.getByText("In effect")).toHaveCount(0);
 
   // 纠错：点旧快照进入纠错模式，effective_at/currency 只读，输出改为半价 2 并确认重算。
   await priceDrawer.getByTestId("price-row-correct-" + firstPriceID).click();
   await expect(priceDrawer.getByTestId("price-submit-correct")).toBeVisible();
+  await expect(priceDrawer.getByTestId("price-row-delete-" + secondPriceID)).toBeDisabled();
   await expect(priceDrawer.getByTestId("price-effective-at")).toHaveJSProperty("readOnly", true);
   await expect(priceDrawer.getByTestId("price-currency-readonly")).toHaveJSProperty("readOnly", true);
   await expect(priceDrawer.getByTestId("price-currency-readonly")).toHaveValue("CNY");
@@ -273,6 +277,7 @@ test("configures model currency, peak pricing, prices, adjustments and correctio
     correctDialog.getByRole("button", { name: "Confirm" }).click(),
   ]);
   const correctBody = correctReq.postDataJSON() as {
+    peak_hours: string;
     base: Record<string, string>;
     rates: unknown[];
     currency?: string;
@@ -289,8 +294,11 @@ test("configures model currency, peak pricing, prices, adjustments and correctio
   expect(correctBody.rates).toEqual([
     { component: "output", period: "peak", context_min_tokens: 0, amount_nanos: "8000000000" },
   ]);
+  expect(correctBody.peak_hours).toBe(firstPrice.peak_hours);
   await expect(
-    page.getByText(/Price corrected: recalculated 1 historical usage rows, skipped 0 upstream-reported rows/),
+    page.getByText(
+      /Price corrected: recalculated 1 historical usage row\(s\), skipped 0 upstream-reported row\(s\)/,
+    ),
   ).toBeVisible();
   await expect(oldRow.getByTestId("price-row-base")).toContainText("Output 2");
   await expect(newRow.getByTestId("price-row-base")).toContainText("Output 5");
