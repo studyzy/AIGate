@@ -55,7 +55,7 @@ func filterByUpstreamLimits(
 }
 
 // validateEmptyStrategyConfig 校验「无配置项」策略的原始配置：空串或空对象合法，
-// 未知字段与非 JSON 值一律拒绝；"null" 反序列化为空 map，按空配置接受。
+// 未知字段、非 JSON 值与非对象（含字面量 "null"）一律拒绝；与 simple-shuffle 口径一致。
 func validateEmptyStrategyConfig(raw string) error {
 	if raw == "" {
 		return nil
@@ -63,6 +63,9 @@ func validateEmptyStrategyConfig(raw string) error {
 	var m map[string]any
 	if err := json.Unmarshal([]byte(raw), &m); err != nil {
 		return fmt.Errorf("invalid config: %w", err)
+	}
+	if m == nil {
+		return errors.New("invalid config: must be a JSON object")
 	}
 	if len(m) > 0 {
 		for k := range m {
