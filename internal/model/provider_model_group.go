@@ -1,0 +1,300 @@
+//
+//
+// Tencent is pleased to support the open source community by making Tencent Cloud AIGate available.
+//
+// Copyright (C) 2026 Tencent.
+// All rights reserved.
+//
+// If you have downloaded a copy of the Tencent Cloud AIGate source code from Tencent,
+// please note that Tencent Cloud AIGate source code is licensed under the Apache 2.0 License,
+// A copy of the Apache 2.0 License is included in this file.
+//
+//
+
+package model
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"gorm.io/gorm"
+)
+
+// ErrProviderModelVariantExists 表示同组已存在相同凭据的变体行。
+var ErrProviderModelVariantExists = errors.New("a variant with this credential already exists in the model group")
+
+// ProviderModelGroupTargetRefsError 表示模型组内存在被 service_model_targets 引用的变体行。
+type ProviderModelGroupTargetRefsError struct{ Count int64 }
+
+func (e *ProviderModelGroupTargetRefsError) Error() string {
+	return fmt.Sprintf("provider model group referenced by %d service model target(s)", e.Count)
+}
+
+// findProviderModelGroupTx 以代表行 ID 定位 (provider, model_id) 同组全部行（id 升序）。
+func findProviderModelGroupTx(tx *gorm.DB, id uint) (ProviderModel, []ProviderModel, error) {
+	var rep ProviderModel
+	if err := tx.First(&rep, id).Error; err != nil {
+		return rep, nil, err
+	}
+	var rows []ProviderModel
+	if err := tx.Where("provider = ? AND model_id = ?", rep.Provider, rep.ModelID).
+		Order("id ASC").Find(&rows).Error; err != nil {
+		return rep, nil, fmt.Errorf("list provider model group: %w", err)
+	}
+	return rep, rows, nil
+}
+
+// ListProviderModelGroup 返回代表行所属组的全部行（按 id 升序）。
+func (s *Store) ListProviderModelGroup(ctx context.Context, id uint) ([]ProviderModel, error) {
+	var rows []ProviderModel
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		_, group, err := findProviderModelGroupTx(tx, id)
+		if err != nil {
+			return err
+		}
+		rows = group
+		return nil
+	})
+	return rows, err
+}
+
+// CreateProviderModelGroup 同一事务内创建组内全部行；zeroPatch 用于回写 GORM default 标签跳过的零值字段。
+func (s *Store) CreateProviderModelGroup(ctx context.Context, rows []ProviderModel, zeroPatch map[string]any) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		for i := range rows {
+			if err := tx.Create(&rows[i]).Error; err != nil {
+				return fmt.Errorf("create provider model: %w", err)
+			}
+		}
+		if len(zeroPatch) > 0 {
+			ids := make([]uint, 0, len(rows))
+			for i := range rows {
+				ids = append(ids, rows[i].ID)
+			}
+			if err := tx.Model(&ProviderModel{}).Where("id IN ?", ids).Updates(zeroPatch).Error; err != nil {
+				return fmt.Errorf("patch provider model group: %w", err)
+			}
+			for i := range rows {
+				if err := tx.First(&rows[i], rows[i].ID).Error; err != nil {
+					return fmt.Errorf("reload provider model: %w", err)
+				}
+			}
+		}
+		return nil
+	})
+}
+
+// UpdateProviderModelGroup 同一事务内把 fields 应用到组内全部行，返回更新后的组内行。
+func (s *Store) UpdateProviderModelGroup(ctx context.Context, id uint, fields map[string]any) ([]ProviderModel, error) {
+	var out []ProviderModel
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		rep, _, err := findProviderModelGroupTx(tx, id)
+		if err != nil {
+			return err
+		}
+		if len(fields) > 0 {
+			if err := tx.Model(&ProviderModel{}).
+				Where("provider = ? AND model_id = ?", rep.Provider, rep.ModelID).
+				Updates(fields).Error; err != nil {
+				return fmt.Errorf("update provider model group: %w", err)
+			}
+		}
+		if err := tx.Where("provider = ? AND model_id = ?", rep.Provider, rep.ModelID).
+			Order("id ASC").Find(&out).Error; err != nil {
+			return fmt.Errorf("reload provider model group: %w", err)
+		}
+		return nil
+	})
+	return out, err
+}
+
+// DeleteProviderModelGroup 事务内删除组内全部变体及价目；任一行被 targets 引用则拒绝（不删任何行）。
+func (s *Store) DeleteProviderModelGroup(ctx context.Context, id uint) ([]uint, error) {
+	var deleted []uint
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		_, rows, err := findProviderModelGroupTx(tx, id)
+		if err != nil {
+			return err
+		}
+		ids := make([]uint, 0, len(rows))
+		for _, r := range rows {
+			ids = append(ids, r.ID)
+		}
+		var refs int64
+		if err := tx.Model(&ServiceModelTarget{}).
+			Where("provider_model_id IN ?", ids).Count(&refs).Error; err != nil {
+			return fmt.Errorf("count group targets: %w", err)
+		}
+		if refs > 0 {
+			return &ProviderModelGroupTargetRefsError{Count: refs}
+		}
+		if err := tx.Where("provider_model_id IN ?", ids).Delete(&AIModelPrice{}).Error; err != nil {
+			return fmt.Errorf("delete group model prices: %w", err)
+		}
+		if err := tx.Where("id IN ?", ids).Delete(&ProviderModel{}).Error; err != nil {
+			return fmt.Errorf("delete group provider models: %w", err)
+		}
+		deleted = ids
+		return nil
+	})
+	return deleted, err
+}
+
+// CreateProviderModelPriceGroup 事务内为组内每行追加同一条价目快照（ProviderModelID 各自对应）。
+func (s *Store) CreateProviderModelPriceGroup(ctx context.Context, id uint, price AIModelPrice) ([]ProviderModel, error) {
+	var out []ProviderModel
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		_, rows, err := findProviderModelGroupTx(tx, id)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			p := price
+			p.ID = 0
+			p.ProviderModelID = row.ID
+			if p.CreatedAt.IsZero() {
+				p.CreatedAt = time.Now().UTC()
+			}
+			if err := tx.Create(&p).Error; err != nil {
+				return fmt.Errorf("create group price: %w", err)
+			}
+		}
+		if err := tx.Where("provider = ? AND model_id = ?", rows[0].Provider, rows[0].ModelID).
+			Order("id ASC").Find(&out).Error; err != nil {
+			return fmt.Errorf("reload provider model group: %w", err)
+		}
+		return nil
+	})
+	return out, err
+}
+
+// DeleteProviderModelPriceGroup 事务内删除组内所有行在 priceID 对应生效时刻的价目快照。
+// priceID 必须属于组内某行，否则返回 gorm.ErrRecordNotFound。
+func (s *Store) DeleteProviderModelPriceGroup(ctx context.Context, id, priceID uint) ([]uint, error) {
+	var groupIDs []uint
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		_, rows, err := findProviderModelGroupTx(tx, id)
+		if err != nil {
+			return err
+		}
+		ids := make([]uint, 0, len(rows))
+		for _, r := range rows {
+			ids = append(ids, r.ID)
+		}
+		var price AIModelPrice
+		if err := tx.First(&price, priceID).Error; err != nil {
+			return err
+		}
+		inGroup := false
+		for _, gid := range ids {
+			if gid == price.ProviderModelID {
+				inGroup = true
+				break
+			}
+		}
+		if !inGroup {
+			return gorm.ErrRecordNotFound
+		}
+		if err := tx.Where("provider_model_id IN ? AND effective_at = ?", ids, price.EffectiveAt).
+			Delete(&AIModelPrice{}).Error; err != nil {
+			return fmt.Errorf("delete group prices: %w", err)
+		}
+		groupIDs = ids
+		return nil
+	})
+	return groupIDs, err
+}
+
+// AddProviderModelVariant 事务内为模型组添加一个凭据变体：复制代表行的模型级字段与当前生效价目。
+// enabled=false / quota_day=0 / use_upstream_cost=false 会在事务内补写（绕过 GORM default 跳过零值）。
+func (s *Store) AddProviderModelVariant(ctx context.Context, representativeID, credentialID uint, url string, enabled bool) (*ProviderModel, error) {
+	var created ProviderModel
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		rep, rows, err := findProviderModelGroupTx(tx, representativeID)
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			if r.CredentialID == credentialID {
+				return ErrProviderModelVariantExists
+			}
+		}
+		if strings.TrimSpace(url) == "" {
+			url = rep.URL
+		}
+		created = rep
+		created.ID = 0
+		created.CredentialID = credentialID
+		created.URL = url
+		created.Enabled = enabled
+		created.CreatedAt = time.Time{}
+		created.UpdatedAt = time.Time{}
+		if err := tx.Create(&created).Error; err != nil {
+			return fmt.Errorf("create provider model variant: %w", err)
+		}
+		patch := map[string]any{}
+		if !enabled {
+			patch["enabled"] = false
+		}
+		if rep.QuotaDay == 0 {
+			patch["quota_day"] = 0
+		}
+		if !rep.UseUpstreamCost {
+			patch["use_upstream_cost"] = false
+		}
+		if len(patch) > 0 {
+			if err := tx.Model(&ProviderModel{}).Where("id = ?", created.ID).Updates(patch).Error; err != nil {
+				return fmt.Errorf("patch provider model variant: %w", err)
+			}
+		}
+		var current AIModelPrice
+		priceErr := tx.Where("provider_model_id = ? AND effective_at <= ?", rep.ID, time.Now()).
+			Order("effective_at DESC").First(&current).Error
+		switch {
+		case priceErr == nil:
+			copied := current
+			copied.ID = 0
+			copied.ProviderModelID = created.ID
+			if err := tx.Create(&copied).Error; err != nil {
+				return fmt.Errorf("copy price to variant: %w", err)
+			}
+		case !errors.Is(priceErr, gorm.ErrRecordNotFound):
+			return fmt.Errorf("load representative price: %w", priceErr)
+		}
+		if err := tx.First(&created, created.ID).Error; err != nil {
+			return fmt.Errorf("reload provider model variant: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &created, nil
+}
+
+// ListProviderModelCurrentPrices 返回 ids 中每个模型在 now 时刻生效的价目（无生效价目的 ID 不在 map 中）。
+func (s *Store) ListProviderModelCurrentPrices(ctx context.Context, ids []uint, now time.Time) (map[uint]AIModelPrice, error) {
+	out := make(map[uint]AIModelPrice)
+	if len(ids) == 0 {
+		return out, nil
+	}
+	var rows []AIModelPrice
+	if err := s.db.WithContext(ctx).
+		Where("provider_model_id IN ? AND effective_at <= ?", ids, now).
+		Order("provider_model_id ASC, effective_at DESC").
+		Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("list current provider model prices: %w", err)
+	}
+	for _, row := range rows {
+		if _, ok := out[row.ProviderModelID]; !ok {
+			out[row.ProviderModelID] = row
+		}
+	}
+	return out, nil
+}
