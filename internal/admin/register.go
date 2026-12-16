@@ -67,7 +67,7 @@ func Register(
 	m.HandleFunc("DELETE /admin/provider-model-groups/{id}", handleDeleteModelGroup(store, src))
 	m.HandleFunc("POST /admin/provider-model-groups/{id}/prices", handleCreateModelGroupPrice(store, src))
 	m.HandleFunc("DELETE /admin/provider-model-groups/{id}/prices/{price_id}", handleDeleteModelGroupPrice(store, src))
-	m.HandleFunc("POST /admin/provider-model-groups/{id}/variants", handleCreateModelGroupVariant(store))
+	m.HandleFunc("POST /admin/provider-model-groups/{id}/variants", handleCreateModelGroupVariant(store, src))
 
 	// 下游模型（service models）：对外模型名 + 路由策略 + 关联边。
 	m.HandleFunc("GET /admin/service-models", handleListServiceModels(store))

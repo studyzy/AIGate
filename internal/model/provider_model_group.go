@@ -65,6 +65,17 @@ func (s *Store) ListProviderModelGroup(ctx context.Context, id uint) ([]Provider
 	return rows, err
 }
 
+// ProviderModelGroupExists 报告 (provider, model_id) 对应的模型组是否已存在。
+func (s *Store) ProviderModelGroupExists(ctx context.Context, provider, modelID string) (bool, error) {
+	var count int64
+	if err := s.db.WithContext(ctx).Model(&ProviderModel{}).
+		Where("provider = ? AND model_id = ?", provider, modelID).
+		Count(&count).Error; err != nil {
+		return false, fmt.Errorf("check provider model group exists: %w", err)
+	}
+	return count > 0, nil
+}
+
 // CreateProviderModelGroup 同一事务内创建组内全部行；zeroPatch 用于回写 GORM default 标签跳过的零值字段。
 func (s *Store) CreateProviderModelGroup(ctx context.Context, rows []ProviderModel, zeroPatch map[string]any) error {
 	if len(rows) == 0 {

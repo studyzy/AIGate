@@ -143,6 +143,15 @@ func handleCreateModelGroup(store *model.Store, src *billing.StoreSource) http.H
 			httpx.WriteError(w, http.StatusBadRequest, msg)
 			return
 		}
+		exists, err := store.ProviderModelGroupExists(r.Context(), base.Provider, base.ModelID)
+		if err != nil {
+			writeInternalError(w, err)
+			return
+		}
+		if exists {
+			httpx.WriteError(w, http.StatusConflict, "a provider model group with this provider and model_id already exists")
+			return
+		}
 		rows := make([]model.ProviderModel, 0, len(credIDs))
 		for _, cid := range credIDs {
 			row := *base
@@ -153,6 +162,9 @@ func handleCreateModelGroup(store *model.Store, src *billing.StoreSource) http.H
 		if err := store.CreateProviderModelGroup(r.Context(), rows, zeroPatch); err != nil {
 			writeInternalError(w, err)
 			return
+		}
+		for i := range rows {
+			invalidateModel(src, rows[i].ID)
 		}
 		out := make([]modelResponse, 0, len(rows))
 		for i := range rows {
@@ -175,8 +187,7 @@ func handleUpdateModelGroup(store *model.Store, src *billing.StoreSource) http.H
 			httpx.WriteError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		before, err := store.GetProviderModel(r.Context(), id)
-		if err != nil {
+		if _, err := store.GetProviderModel(r.Context(), id); err != nil {
 			writeLookupError(w, err, "model")
 			return
 		}
@@ -191,13 +202,22 @@ func handleUpdateModelGroup(store *model.Store, src *billing.StoreSource) http.H
 			httpx.WriteError(w, http.StatusBadRequest, msg)
 			return
 		}
-		if req.ModelType != nil && IsDecisionModelType(*req.ModelType) != IsDecisionModelType(before.ModelType) {
+		fields, msg := modelUpdateFields(&ur)
+		if msg != "" {
+			httpx.WriteError(w, http.StatusBadRequest, msg)
+			return
+		}
+		if req.ModelType != nil {
+			newIsDecision := IsDecisionModelType(*req.ModelType)
 			rows, err := store.ListProviderModelGroup(r.Context(), id)
 			if err != nil {
 				writeLookupError(w, err, "model")
 				return
 			}
 			for _, row := range rows {
+				if IsDecisionModelType(row.ModelType) == newIsDecision {
+					continue
+				}
 				targets, err := store.CountProviderModelTargets(r.Context(), row.ID)
 				if err != nil {
 					writeInternalError(w, err)
@@ -209,11 +229,6 @@ func handleUpdateModelGroup(store *model.Store, src *billing.StoreSource) http.H
 					return
 				}
 			}
-		}
-		fields, msg := modelUpdateFields(&ur)
-		if msg != "" {
-			httpx.WriteError(w, http.StatusBadRequest, msg)
-			return
 		}
 		headers, present, err := resolveCustomHeaders(ur.CustomHTTPHeaders)
 		if err != nil {
@@ -361,7 +376,7 @@ func handleDeleteModelGroupPrice(store *model.Store, src *billing.StoreSource) h
 }
 
 // handleCreateModelGroupVariant 实现 POST /admin/provider-model-groups/{id}/variants。
-func handleCreateModelGroupVariant(store *model.Store) http.HandlerFunc {
+func handleCreateModelGroupVariant(store *model.Store, src *billing.StoreSource) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := httpx.ParseUintID(r, "id")
 		if !ok {
@@ -409,6 +424,7 @@ func handleCreateModelGroupVariant(store *model.Store) http.HandlerFunc {
 			}
 			return
 		}
+		invalidateModel(src, created.ID)
 		out, err := toModelResponsesWithPrice(r, store, []model.ProviderModel{*created})
 		if err != nil {
 			writeInternalError(w, err)
