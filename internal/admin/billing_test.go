@@ -240,6 +240,12 @@ func TestAdminBilling_PriceCRUD(t *testing.T) {
 		assertStatus(t, status, http.StatusNotFound, raw)
 	})
 
+	t.Run("unknown model create is 404", func(t *testing.T) {
+		status, raw := doRequest(t, srv, http.MethodPost,
+			"/admin/provider-models/999999/prices", adminToken, newPriceBody(nil))
+		assertStatus(t, status, http.StatusNotFound, raw)
+	})
+
 	// 写路径全程都在共享实例上，这里只确认实例可用（真正的失效断言在下面的专项测试里）。
 	if _, err := src.Prices(context.Background(), modelID); err != nil {
 		t.Fatalf("shared source prices: %v", err)
@@ -460,6 +466,127 @@ func TestAdminBilling_PriceCorrection(t *testing.T) {
 	if len(prices) != 1 || prices[0].Base.Output != 2_000_000 || len(prices[0].Rates) != 0 {
 		t.Fatalf("prices after correction = %+v, want new base/rates visible immediately", prices)
 	}
+
+	t.Run("required fields must be explicit", func(t *testing.T) {
+		baseBody := func() map[string]any {
+			return map[string]any{
+				"peak_hours": "{}",
+				"base": map[string]any{
+					"input_nanos": "0", "output_nanos": "2000000", "cache_read_nanos": "0", "cache_write_nanos": "0",
+				},
+				"rates": []map[string]any{},
+			}
+		}
+		for _, tc := range []struct {
+			name  string
+			field string
+			null  bool
+		}{
+			{"omitted peak_hours", "peak_hours", false},
+			{"omitted base", "base", false},
+			{"omitted rates", "rates", false},
+			{"null peak_hours", "peak_hours", true},
+			{"null base", "base", true},
+			{"null rates", "rates", true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				body := baseBody()
+				if tc.null {
+					body[tc.field] = nil
+				} else {
+					delete(body, tc.field)
+				}
+				status, raw := doRequest(t, srv, http.MethodPost, correctPath, adminToken, body)
+				assertStatus(t, status, http.StatusBadRequest, raw)
+				if msg := decodeError(t, raw).Error.Message; msg == "" {
+					t.Fatal("400 response must carry an English error message")
+				}
+			})
+		}
+	})
+
+	t.Run("rates round-trip and map fields", func(t *testing.T) {
+		body := map[string]any{
+			"peak_hours": `{"timezone":"Asia/Shanghai","windows":[{"days":[1],"start":"09:00","end":"12:00"}]}`,
+			"base": map[string]any{
+				"input_nanos": "1000000", "output_nanos": "2000000", "cache_read_nanos": "0", "cache_write_nanos": "0",
+			},
+			"rates": []map[string]any{
+				{"component": "output", "period": "peak", "context_min_tokens": 128000, "amount_nanos": "5000000"},
+				{"component": "input", "period": "offpeak", "context_min_tokens": 0, "amount_nanos": "100"},
+			},
+		}
+		status, raw := doRequest(t, srv, http.MethodPost, correctPath, adminToken, body)
+		assertStatus(t, status, http.StatusOK, raw)
+		got := mustDecode[priceCorrectionResp](t, raw)
+		if got.Price.PeakHours != body["peak_hours"] {
+			t.Fatalf("peak_hours = %q, want %q", got.Price.PeakHours, body["peak_hours"])
+		}
+		if len(got.Price.Rates) != 2 {
+			t.Fatalf("rates = %+v, want 2 rows", got.Price.Rates)
+		}
+		wantRates := []struct {
+			component string
+			period    string
+			context   int64
+			amount    int64
+		}{
+			{"input", "offpeak", 0, 100},
+			{"output", "peak", 128000, 5_000_000},
+		}
+		for i, want := range wantRates {
+			r := got.Price.Rates[i]
+			if r.Component != want.component || r.Period != want.period ||
+				r.ContextMinTokens != want.context || r.AmountNanos != want.amount {
+				t.Fatalf("rates[%d] = %+v, want %+v", i, r, want)
+			}
+		}
+		// 原始 JSON 中 amount_nanos 必须是十进制字符串，避免前端精度丢失。
+		rawObj := mustDecode[map[string]any](t, raw)
+		priceObj, ok := rawObj["price"].(map[string]any)
+		if !ok {
+			t.Fatalf("price = %#v, want object", rawObj["price"])
+		}
+		ratesArr, ok := priceObj["rates"].([]any)
+		if !ok || len(ratesArr) != 2 {
+			t.Fatalf("rates = %#v, want 2-element array", priceObj["rates"])
+		}
+		rateObj, ok := ratesArr[1].(map[string]any)
+		if !ok {
+			t.Fatalf("rates[1] = %#v, want object", ratesArr[1])
+		}
+		if amount, ok := rateObj["amount_nanos"].(string); !ok || amount != "5000000" {
+			t.Fatalf("rates[1].amount_nanos = %#v, want JSON string \"5000000\"", rateObj["amount_nanos"])
+		}
+	})
+
+	t.Run("negative base is 400", func(t *testing.T) {
+		status, raw := doRequest(t, srv, http.MethodPost, correctPath, adminToken, map[string]any{
+			"peak_hours": "{}",
+			"base": map[string]any{
+				"input_nanos": "0", "output_nanos": "-1", "cache_read_nanos": "0", "cache_write_nanos": "0",
+			},
+			"rates": []map[string]any{},
+		})
+		assertStatus(t, status, http.StatusBadRequest, raw)
+		if msg := decodeError(t, raw).Error.Message; msg == "" {
+			t.Fatal("400 response must carry an English error message")
+		}
+	})
+
+	t.Run("invalid peak_hours is 400", func(t *testing.T) {
+		status, raw := doRequest(t, srv, http.MethodPost, correctPath, adminToken, map[string]any{
+			"peak_hours": "not json",
+			"base": map[string]any{
+				"input_nanos": "0", "output_nanos": "2000000", "cache_read_nanos": "0", "cache_write_nanos": "0",
+			},
+			"rates": []map[string]any{},
+		})
+		assertStatus(t, status, http.StatusBadRequest, raw)
+		if msg := decodeError(t, raw).Error.Message; msg == "" {
+			t.Fatal("400 response must carry an English error message")
+		}
+	})
 
 	t.Run("immutable fields rejected", func(t *testing.T) {
 		for _, tc := range []struct {

@@ -120,11 +120,12 @@ type priceCreateRequest struct {
 }
 
 // priceCorrectionRequest 是价目纠错请求体：仅 peak_hours、base 与 rates 可变。
-// 三个不可变字段用指针接收，仅为在显式传入时拒绝（400）而非静默忽略。
+// 三个可变字段用指针接收，省略或显式 null 都返回 400——纠错是整份替换，
+// 静默按零值落库会把历史价目改写成零价。不可变字段用指针接收，仅为在显式传入时拒绝（400）而非静默忽略。
 type priceCorrectionRequest struct {
-	PeakHours string             `json:"peak_hours"`
-	Base      priceBase          `json:"base"`
-	Rates     []priceRateRequest `json:"rates"`
+	PeakHours *string             `json:"peak_hours"`
+	Base      *priceBase          `json:"base"`
+	Rates     *[]priceRateRequest `json:"rates"`
 
 	Currency        *string `json:"currency"`
 	EffectiveAt     *string `json:"effective_at"`
@@ -329,16 +330,23 @@ func handleCorrectModelPrice(store *model.Store, src *billing.StoreSource) http.
 				"currency, effective_at and provider_model_id are immutable during correction")
 			return
 		}
-		peakHours, msg := normalizePeakHours(req.PeakHours)
+		if req.PeakHours == nil || req.Base == nil || req.Rates == nil {
+			httpx.WriteError(w, http.StatusBadRequest,
+				"peak_hours, base and rates are required; correction replaces the full price")
+			return
+		}
+		peakHours, msg := normalizePeakHours(*req.PeakHours)
 		if msg != "" {
 			httpx.WriteError(w, http.StatusBadRequest, msg)
 			return
 		}
-		if msg := validatePriceBase(req.Base); msg != "" {
+		base := *req.Base
+		if msg := validatePriceBase(base); msg != "" {
 			httpx.WriteError(w, http.StatusBadRequest, msg)
 			return
 		}
-		rates := priceRatesFromRequest(req.Rates)
+		ratesReq := *req.Rates
+		rates := priceRatesFromRequest(ratesReq)
 		if err := model.ValidatePriceRates(rates); err != nil {
 			if model.IsValidationError(err) {
 				httpx.WriteError(w, http.StatusBadRequest, err.Error())
@@ -355,12 +363,12 @@ func handleCorrectModelPrice(store *model.Store, src *billing.StoreSource) http.
 		res, err := billing.CorrectPrice(r.Context(), store, id, billing.PriceCorrection{
 			PeakHours: peakHours,
 			Base: billing.BasePrice{
-				Input:      req.Base.InputNanos,
-				Output:     req.Base.OutputNanos,
-				CacheRead:  req.Base.CacheReadNanos,
-				CacheWrite: req.Base.CacheWriteNanos,
+				Input:      base.InputNanos,
+				Output:     base.OutputNanos,
+				CacheRead:  base.CacheReadNanos,
+				CacheWrite: base.CacheWriteNanos,
 			},
-			Rates: billingRatesFromRequest(req.Rates),
+			Rates: billingRatesFromRequest(ratesReq),
 		})
 		if err != nil {
 			if model.IsValidationError(err) {
