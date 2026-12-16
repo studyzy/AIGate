@@ -24,6 +24,7 @@ export function CredentialsPage() {
   const [editing, setEditing] = useState<Credential | null>(null);
   const [creating, setCreating] = useState(false);
   const [deleting, setDeleting] = useState<Credential | null>(null);
+  const [deletingBusy, setDeletingBusy] = useState(false);
 
   const credentials = useQuery({
     queryKey: ["credentials"],
@@ -37,13 +38,15 @@ export function CredentialsPage() {
   );
 
   async function remove(target: Credential) {
+    setDeletingBusy(true);
     try {
       await api("/admin/credentials/" + target.id, { method: "DELETE" });
       await client.invalidateQueries({ queryKey: ["credentials"] });
-      toast(t("common.saved"), "success");
+      toast(t("common.deleted"), "success");
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err));
     } finally {
+      setDeletingBusy(false);
       setDeleting(null);
     }
   }
@@ -114,8 +117,9 @@ export function CredentialsPage() {
         open={deleting !== null}
         title={deleting ? t("credential.deleteConfirm", { name: deleting.name }) : ""}
         danger
+        busy={deletingBusy}
         onCancel={() => setDeleting(null)}
-        onConfirm={() => deleting && void remove(deleting)}
+        onConfirm={() => !deletingBusy && deleting && void remove(deleting)}
       />
     </section>
   );

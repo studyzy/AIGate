@@ -115,6 +115,7 @@ export const en = {
   "common.never": "Never",
   "common.required": "Required",
   "common.saved": "Saved",
+  "common.deleted": "Deleted",
   "scope.label": "Scope",
   "scope.global": "Global",
   "scope.group": "Group",

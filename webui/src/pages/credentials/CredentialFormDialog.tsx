@@ -19,9 +19,10 @@ export function CredentialFormDialog({
   const { t } = useI18n();
   const client = useQueryClient();
   const isEdit = credential !== null;
-  const headerSecret = credential?.secrets.find((s) => (s.location || "header") === "header");
+  const headerIndex = credential?.secrets.findIndex((s) => (s.location || "header") === "header") ?? -1;
+  const initialApiKey = credential?.secrets[headerIndex]?.value ?? "";
   const [name, setName] = useState(credential?.name ?? "");
-  const [apiKey, setApiKey] = useState(headerSecret?.value ?? "");
+  const [apiKey, setApiKey] = useState(initialApiKey);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const panelRef = useModalA11y<HTMLDivElement>(true, onClose);
@@ -37,8 +38,17 @@ export function CredentialFormDialog({
       setError(t("credential.apiKeyRequired"));
       return;
     }
-    const secrets: SecretItem[] | undefined =
-      apiKey.trim() === "" ? undefined : [{ key: headerSecret?.key || "api_key", value: apiKey, location: "header" }];
+    let secrets: SecretItem[] | undefined;
+    if (!isEdit) {
+      secrets = apiKey.trim() === "" ? undefined : [{ key: "api_key", value: apiKey, location: "header" }];
+    } else if (apiKey !== initialApiKey && apiKey.trim() !== "") {
+      // 编辑时保留全部现有密钥项，只替换首个 header 密钥的值；其余掩码值由后端 preserveMaskedSecrets 还原。
+      const existing = credential.secrets;
+      secrets =
+        headerIndex >= 0
+          ? existing.map((s, i) => (i === headerIndex ? { ...s, value: apiKey } : s))
+          : [...existing, { key: "api_key", value: apiKey, location: "header" }];
+    }
     const body: Record<string, unknown> = { name: trimmedName };
     if (secrets) body.secrets = secrets;
     setBusy(true);
@@ -79,6 +89,7 @@ export function CredentialFormDialog({
               type="password"
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
+              onFocus={(e) => e.currentTarget.select()}
               placeholder={t("credential.apiKeyPlaceholder")}
               data-testid="credential-api-key"
             />

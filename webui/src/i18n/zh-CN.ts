@@ -116,6 +116,7 @@ export const zhCN: Record<MessageKey, string> = {
   "common.never": "永不过期",
   "common.required": "必填",
   "common.saved": "已保存",
+  "common.deleted": "已删除",
   "scope.label": "作用域",
   "scope.global": "全局",
   "scope.group": "分组",

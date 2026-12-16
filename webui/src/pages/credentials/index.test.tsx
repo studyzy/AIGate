@@ -27,7 +27,10 @@ vi.mock("@/lib/api", () => ({
             id: 1,
             name: "primary",
             description: "",
-            secrets: [{ key: "api_key", value: "sk-***abcd", location: "header" }],
+            secrets: [
+              { key: "api_key", value: "sk-***abcd", location: "header" },
+              { key: "x_extra", value: "hd-***wxyz", location: "header" },
+            ],
             enabled: true,
             model_refs: 1,
             mcp_refs: 2,
@@ -67,7 +70,10 @@ vi.mock("@/lib/api", () => ({
         id: 1,
         name: "renamed",
         description: "",
-        secrets: [{ key: "api_key", value: "sk-***abcd", location: "header" }],
+        secrets: [
+          { key: "api_key", value: "sk-***abcd", location: "header" },
+          { key: "x_extra", value: "hd-***wxyz", location: "header" },
+        ],
         enabled: true,
         model_refs: 1,
         mcp_refs: 2,
@@ -153,7 +159,7 @@ describe("CredentialsPage", () => {
     });
   });
 
-  it("edits a credential while keeping the masked key", async () => {
+  it("renames a credential without sending secrets so existing secrets are preserved", async () => {
     renderPage();
     const row = await screen.findByTestId("credential-row-primary");
 
@@ -168,9 +174,36 @@ describe("CredentialsPage", () => {
     await waitFor(() => {
       expect(api).toHaveBeenCalledWith("/admin/credentials/1", {
         method: "PUT",
+        body: JSON.stringify({ name: "renamed" }),
+      });
+    });
+    const putCall = vi.mocked(api).mock.calls.find(([path, init]) => path === "/admin/credentials/1" && init?.method === "PUT");
+    expect(putCall).toBeTruthy();
+    const sent = JSON.parse(String(putCall![1]!.body)) as Record<string, unknown>;
+    expect("secrets" in sent).toBe(false);
+  });
+
+  it("replaces only the first header secret when the API key changes", async () => {
+    renderPage();
+    const row = await screen.findByTestId("credential-row-primary");
+
+    fireEvent.click(within(row).getByRole("button", { name: "Edit" }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit credential" });
+    const apiKeyInput = within(dialog).getByTestId("credential-api-key") as HTMLInputElement;
+    expect(apiKeyInput.value).toBe("sk-***abcd");
+
+    fireEvent.change(apiKeyInput, { target: { value: "sk-rotated" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(api).toHaveBeenCalledWith("/admin/credentials/1", {
+        method: "PUT",
         body: JSON.stringify({
-          name: "renamed",
-          secrets: [{ key: "api_key", value: "sk-***abcd", location: "header" }],
+          name: "primary",
+          secrets: [
+            { key: "api_key", value: "sk-rotated", location: "header" },
+            { key: "x_extra", value: "hd-***wxyz", location: "header" },
+          ],
         }),
       });
     });
