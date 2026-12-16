@@ -257,7 +257,7 @@ func (s *Store) CountCredentialRefs(ctx context.Context, credID uint) (int64, er
 // 不用数据库唯一索引：容忍存量重名数据，只在创建与改名写入口拦截。
 func (s *Store) CredentialNameExists(ctx context.Context, name string, excludeID uint) (bool, error) {
 	q := s.db.WithContext(ctx).Model(&Credential{}).
-		Where("LOWER(name) = LOWER(?)", strings.TrimSpace(name))
+		Where("LOWER(TRIM(name)) = LOWER(?)", strings.TrimSpace(name))
 	if excludeID > 0 {
 		q = q.Where("id <> ?", excludeID)
 	}

@@ -451,6 +451,25 @@ func TestCredentials_NameUnique(t *testing.T) {
 
 	status, raw = doRequest(t, srv, http.MethodPut, "/admin/credentials/"+itoa(other.ID), adminToken, map[string]any{"name": "other"})
 	assertStatus(t, status, http.StatusOK, raw)
+
+	// 反向顺序：带空白的名称先创建，落库与响应均应 trim，后续无空白同名必须被拦。
+	srv2, store2, _, adminToken2 := credServer(t)
+	spaced := createCredential(t, srv2, adminToken2, "  Spaced Name  ", []map[string]any{headerSecret("api_key", "sk-d")}, nil)
+	if spaced.Name != "Spaced Name" {
+		t.Fatalf("create response name = %q, want %q", spaced.Name, "Spaced Name")
+	}
+	stored, err := store2.GetCredentialByID(context.Background(), spaced.ID)
+	if err != nil {
+		t.Fatalf("GetCredentialByID: %v", err)
+	}
+	if stored.Name != "Spaced Name" {
+		t.Fatalf("stored name = %q, want %q", stored.Name, "Spaced Name")
+	}
+	status, raw = doRequest(t, srv2, http.MethodPost, "/admin/credentials", adminToken2, map[string]any{
+		"name":    "spaced name",
+		"secrets": []map[string]any{headerSecret("api_key", "sk-e")},
+	})
+	assertStatus(t, status, http.StatusBadRequest, raw)
 }
 
 // TestCredentials_EncryptedAtRest_UpdatePaths 覆盖改名/掩码回写/换密钥后原始列仍为密文。

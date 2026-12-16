@@ -60,11 +60,12 @@ func handleCreateCredential(store *model.Store) http.HandlerFunc {
 			httpx.WriteError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		if strings.TrimSpace(req.Name) == "" {
+		name := strings.TrimSpace(req.Name)
+		if name == "" {
 			httpx.WriteError(w, http.StatusBadRequest, "name is required")
 			return
 		}
-		if exists, err := store.CredentialNameExists(r.Context(), req.Name, 0); err != nil {
+		if exists, err := store.CredentialNameExists(r.Context(), name, 0); err != nil {
 			writeInternalError(w, err)
 			return
 		} else if exists {
@@ -77,7 +78,7 @@ func handleCreateCredential(store *model.Store) http.HandlerFunc {
 			return
 		}
 		c := &model.Credential{
-			Name:        req.Name,
+			Name:        name,
 			Description: req.Description,
 			Enabled:     true,
 		}
@@ -181,7 +182,7 @@ func handleUpdateCredential(store *model.Store) http.HandlerFunc {
 					return
 				}
 			}
-			fields["name"] = *req.Name
+			fields["name"] = name
 		}
 		if req.Description != nil {
 			fields["description"] = *req.Description
