@@ -6,7 +6,7 @@ export type ModelGroup = { key: string; modelId: string; rows: ProviderModel[]; 
 export function groupByProvider(models: ProviderModel[]): ProviderGroup[] {
   const groups = new Map<string, ProviderModel[]>();
   for (const model of models) {
-    const key = model.provider.trim();
+    const key = model.provider;
     groups.set(key, [...(groups.get(key) ?? []), model]);
   }
   return [...groups.entries()].map(([key, list]) => ({ key, models: list })).sort((a, b) => a.key.localeCompare(b.key));
@@ -29,13 +29,21 @@ export function uniqueCredentialIds(rows: ProviderModel[]): number[] {
   return [...new Set(rows.map((r) => r.credential_id))];
 }
 
+function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
+  if (Array.isArray(value)) return "[" + value.map(stableStringify).join(",") + "]";
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj).filter((k) => obj[k] !== undefined).sort();
+  return "{" + keys.map((k) => JSON.stringify(k) + ":" + stableStringify(obj[k])).join(",") + "}";
+}
+
 export function modelConfigInconsistent(rows: ProviderModel[]): boolean {
   if (rows.length < 2) return false;
   const sig = (r: ProviderModel) =>
-    JSON.stringify([
+    stableStringify([
       r.model_name, r.model_type, r.billing_mode, r.quota_day, r.currency,
       r.enable_peak_pricing, r.use_upstream_cost, r.context_window, r.max_output_tokens,
-      r.supports_image, r.effort_levels, r.custom_http_headers, r.compat_options,
+      r.supports_image, r.effort_levels, r.custom_http_headers ?? null, r.compat_options ?? {},
     ]);
   const base = sig(rows[0]);
   return rows.some((r) => sig(r) !== base);
@@ -46,7 +54,7 @@ export type PriceStatus = { kind: "ok"; currency: string } | { kind: "missing" }
 function priceSignature(r: ProviderModel): string | null {
   const p = r.current_price;
   if (!p) return null;
-  return JSON.stringify([
+  return stableStringify([
     p.currency, p.effective_at, p.peak_hours, p.peak_input_hit_micros, p.peak_input_miss_micros,
     p.peak_output_micros, p.offpeak_input_hit_micros, p.offpeak_input_miss_micros, p.offpeak_output_micros,
   ]);

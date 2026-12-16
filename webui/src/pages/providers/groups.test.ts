@@ -50,5 +50,37 @@ describe("provider groups", () => {
       row({ id: 1, compat_options: { max_retries: 1 } }),
       row({ id: 2, compat_options: { max_retries: 2 } }),
     ])).toBe(true);
+    expect(priceStatus([
+      priced[0],
+      { ...priced[1], current_price: { ...priced[1].current_price!, peak_output_micros: 3 } },
+    ])).toEqual({ kind: "inconsistent" });
+    expect(priceStatus([
+      priced[0],
+      { ...priced[1], current_price: { ...priced[1].current_price!, currency: "CNY" } },
+    ])).toEqual({ kind: "inconsistent" });
+  });
+
+  it("treats logically equal config as consistent regardless of key order or absent defaults", () => {
+    expect(modelConfigInconsistent([
+      row({ id: 1, compat_options: { max_retries: 1, nested: { a: 1, b: 2 } } }),
+      row({ id: 2, compat_options: { nested: { b: 2, a: 1 }, max_retries: 1 } }),
+    ])).toBe(false);
+    expect(modelConfigInconsistent([
+      row({ id: 1, compat_options: undefined }),
+      row({ id: 2, compat_options: {} }),
+    ])).toBe(false);
+    expect(modelConfigInconsistent([
+      row({ id: 1, custom_http_headers: null }),
+      row({ id: 2, custom_http_headers: undefined }),
+    ])).toBe(false);
+  });
+
+  it("keeps providers with trailing whitespace in separate groups", () => {
+    const groups = groupByProvider([
+      row({ id: 1, provider: "openai" }),
+      row({ id: 2, provider: "openai " }),
+    ]);
+    expect(groups.map((g) => g.key)).toEqual(["openai", "openai "]);
+    expect(groups.every((g) => g.models.length === 1)).toBe(true);
   });
 });
