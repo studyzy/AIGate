@@ -230,17 +230,18 @@ func (h *Handler) runResponsesPreCall(
 	guardrail.StripGuardrailMetadata(reqBody)
 
 	meta := guardrail.Meta{
-		RequestID:      guardrailRequestID(w),
-		Route:          responsesRoute,
-		Event:          guardrail.EventPreCall,
-		InputType:      "request",
-		Stream:         isStream,
-		APIKeyID:       key.ID,
-		UserID:         key.UserID,
-		GroupID:        key.GroupID,
-		Model:          resolved.ModelID,
-		ServiceModelID: resolved.ServiceModelID,
-		Guardrails:     named,
+		RequestID:        guardrailRequestID(w),
+		Route:            responsesRoute,
+		Event:            guardrail.EventPreCall,
+		InputType:        "request",
+		Stream:           isStream,
+		APIKeyID:         key.ID,
+		UserID:           key.UserID,
+		GroupID:          key.GroupID,
+		Model:            resolved.ModelID,
+		ServiceModelName: resolved.ServiceModelName,
+		ServiceModelID:   resolved.ServiceModelID,
+		Guardrails:       named,
 	}
 	surface := guardrail.NewResponsesRequestSurface(reqBody)
 	// logging_only 的请求副本在 pre_call 之后投递（§5.5）：defer 覆盖 block/error

@@ -315,17 +315,18 @@ func (h *Handler) runAnthropicPreCall(
 		return out, true
 	}
 	meta := guardrail.Meta{
-		RequestID:      guardrailRequestID(w),
-		Route:          guardrailAnthropicRoute,
-		Event:          guardrail.EventPreCall,
-		InputType:      "request",
-		Stream:         isStream,
-		APIKeyID:       key.ID,
-		UserID:         key.UserID,
-		GroupID:        key.GroupID,
-		Model:          primary.ModelID,
-		ServiceModelID: primary.ServiceModelID,
-		Guardrails:     namedGuardrailsFromBody(reqBody),
+		RequestID:        guardrailRequestID(w),
+		Route:            guardrailAnthropicRoute,
+		Event:            guardrail.EventPreCall,
+		InputType:        "request",
+		Stream:           isStream,
+		APIKeyID:         key.ID,
+		UserID:           key.UserID,
+		GroupID:          key.GroupID,
+		Model:            primary.ModelID,
+		ServiceModelName: primary.ServiceModelName,
+		ServiceModelID:   primary.ServiceModelID,
+		Guardrails:       namedGuardrailsFromBody(reqBody),
 	}
 	out.meta = meta
 

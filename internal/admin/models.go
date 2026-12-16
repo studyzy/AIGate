@@ -340,7 +340,7 @@ func handleUpdateModel(store *model.Store, src *billing.StoreSource) http.Handle
 	}
 }
 
-func handleDeleteModel(store *model.Store) http.HandlerFunc {
+func handleDeleteModel(store *model.Store, src *billing.StoreSource) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := httpx.ParseUintID(r, "id")
 		if !ok {
@@ -367,6 +367,8 @@ func handleDeleteModel(store *model.Store) http.HandlerFunc {
 			writeInternalError(w, err)
 			return
 		}
+		// 价目快照随模型同事务删除，计价缓存没有自动失效钩子。
+		invalidateModel(src, id)
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}
 }

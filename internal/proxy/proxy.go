@@ -762,11 +762,15 @@ func (h *Handler) writeQuotaExceeded(
 // emitQuotaExceeded 发出 quota.exceeded 事件。
 // 两个配额响应写出口（OpenAI 风格与 Anthropic 风格）互斥调用，事件不会重复发出。
 func emitQuotaExceeded(key *model.APIKey, resolved *model.Resolved, st quota.Status) {
+	modelName := resolved.ServiceModelName
+	if modelName == "" {
+		modelName = resolved.ModelID
+	}
 	event.Emit(event.TypeQuotaExceeded, map[string]any{
 		"api_key_id": key.ID,
 		"user_id":    key.UserID,
 		"group_id":   key.GroupID,
-		"model":      resolved.ModelID,
+		"model":      modelName,
 		"kind":       st.Kind,
 		"limit":      st.Limit,
 		"used":       st.Used,
@@ -880,11 +884,16 @@ func (h *Handler) logUsage(
 
 	h.usage.Submit(entry)
 
+	// webhook 事件按回显口径用下游名，上游 model_id 只留给响应头与回调（裁决 38）。
+	modelName := resolved.ServiceModelName
+	if modelName == "" {
+		modelName = resolved.ModelID
+	}
 	event.Emit(event.TypeRequestCompleted, map[string]any{
 		"api_key_id":  key.ID,
 		"user_id":     key.UserID,
 		"group_id":    key.GroupID,
-		"model":       resolved.ModelID,
+		"model":       modelName,
 		"provider":    resolved.Provider,
 		"status_code": statusCode,
 		"latency_ms":  entry.Latency,

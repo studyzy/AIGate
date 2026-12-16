@@ -391,6 +391,38 @@ func TestAdminBilling_PriceWritesInvalidateCache(t *testing.T) {
 	}
 }
 
+// TestAdminBilling_DeleteModelInvalidatesCache：删除模型（连同价目快照）后，共享实例
+// 必须立刻停止服务它的计价配置与价目缓存，而不是等到进程重启。
+func TestAdminBilling_DeleteModelInvalidatesCache(t *testing.T) {
+	srv, store, src := newTestBillingServer(t)
+	_, adminToken := seedAdmin(t, store)
+	ctx := context.Background()
+	modelID := createBillingModel(t, srv, adminToken, map[string]any{"currency": "CNY"})
+	status, raw := doRequest(t, srv, http.MethodPost,
+		fmt.Sprintf("/admin/provider-models/%d/prices", modelID), adminToken,
+		priceBody(map[string]any{"effective_at": "2020-01-01T00:00:00Z"}))
+	assertStatus(t, status, http.StatusCreated, raw)
+
+	// 预热缓存：此时数据面已知该模型的计价配置与一条价目。
+	if _, err := src.Model(ctx, modelID); err != nil {
+		t.Fatalf("warm model cache: %v", err)
+	}
+	if prices, err := src.Prices(ctx, modelID); err != nil || len(prices) != 1 {
+		t.Fatalf("warm price cache = %v, err=%v, want 1 price", prices, err)
+	}
+
+	status, raw = doRequest(t, srv, http.MethodDelete,
+		fmt.Sprintf("/admin/provider-models/%d", modelID), adminToken, nil)
+	assertStatus(t, status, http.StatusOK, raw)
+
+	if _, err := src.Model(ctx, modelID); err == nil {
+		t.Fatalf("src.Model(%d) still served after delete: billing cache was not invalidated", modelID)
+	}
+	if prices, err := src.Prices(ctx, modelID); err != nil || len(prices) != 0 {
+		t.Fatalf("src.Prices(%d) after delete = %v, err=%v, want empty (cache invalidated)", modelID, prices, err)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // 计费日历
 // ---------------------------------------------------------------------------

@@ -53,7 +53,7 @@ func Register(
 	m.HandleFunc("GET /admin/provider-models", handleListModels(store))
 	m.HandleFunc("GET /admin/provider-models/{id}", handleGetModel(store))
 	m.HandleFunc("PUT /admin/provider-models/{id}", handleUpdateModel(store, src))
-	m.HandleFunc("DELETE /admin/provider-models/{id}", handleDeleteModel(store))
+	m.HandleFunc("DELETE /admin/provider-models/{id}", handleDeleteModel(store, src))
 	m.HandleFunc("POST /admin/provider-models/{id}/connectivity", handleModelConnectivity(store))
 	m.HandleFunc("POST /admin/provider-models/discover", handleDiscoverModels(store))
 

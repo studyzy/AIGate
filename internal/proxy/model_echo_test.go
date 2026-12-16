@@ -26,6 +26,9 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"aigate/internal/callback"
+	"aigate/internal/event"
 )
 
 // TestChatResponseEchoesDownstreamName 覆盖 chat 非流式响应体的 model 回显。
@@ -57,6 +60,35 @@ func TestChatResponseEchoesDownstreamName(t *testing.T) {
 	// 除 model 外逐字一致。
 	if want := withJSONModel(t, okChatBody, "Public-Chat"); body != want {
 		t.Fatalf("body = %q, want %q", body, want)
+	}
+}
+
+// TestRequestCompletedEventEchoesDownstreamName 钉住 webhook 事件的回显口径（设计 §7）：
+// request.completed 的 data.model 是下游名 service_models.name，而记账口径的
+// callback.Facts.ModelResolved 仍报上游 model_id，两条口径刻意不同（裁决 38）。
+func TestRequestCompletedEventEchoesDownstreamName(t *testing.T) {
+	sink := newFallbackEventSink()
+	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody), func(next http.Handler) http.Handler {
+		return callback.Middleware(next, sink)
+	})
+	capture, _ := installEventCapture(t, e, `["request.completed"]`)
+
+	m := mustCreateProviderModel(t, e.store, newProviderModel("up-chat", e.upstream.URL))
+	svc := mustCreateServiceModel(t, e.store, "Public-Chat")
+	mustAddTarget(t, e.store, svc.ID, m.ID, 0)
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+	mustBindServiceModels(t, e.store, key.ID, svc.ID)
+
+	resp := e.postChat(t, token, reqWithModel("Public-Chat"), nil)
+	assertStatus(t, resp, http.StatusOK)
+	_ = readBody(t, resp)
+
+	data := capture.waitEvent(t, event.TypeRequestCompleted)
+	if data["model"] != "Public-Chat" {
+		t.Fatalf("request.completed data.model = %v, want downstream name Public-Chat", data["model"])
+	}
+	if got := sink.wait(t).ModelResolved; got != "up-chat" {
+		t.Fatalf("callback.Facts.ModelResolved = %q, want upstream model_id up-chat", got)
 	}
 }
 

@@ -122,7 +122,7 @@ func (*kind) Validate(cfg json.RawMessage) error {
 
 // config 是 llm_judge 的配置形状（设计 §内置护栏规格 2）。
 //
-// model_id 指**上游** provider model（现表 provider_models，Task 11 改名 provider_models）：
+// model_id 指**上游** provider model（provider_models.id）：
 // 裁判调用是站点级 model_id 直连、不经下游 service_models 名（设计裁决 38）。
 type config struct {
 	ModelID   uint        `json:"model_id"`

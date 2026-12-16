@@ -326,6 +326,15 @@ func emitGuardrailEvent(typ string, f guardrailEventFields) {
 	event.Emit(typ, data)
 }
 
+// guardrailEventModel 返回护栏事件 data.model 的回显口径：下游对外名优先，
+// 为空（未经过下游名的路径）时回退到上游 Model。运行记录与日志仍用 meta.Model。
+func guardrailEventModel(meta guardrail.Meta) string {
+	if meta.ServiceModelName != "" {
+		return meta.ServiceModelName
+	}
+	return meta.Model
+}
+
 // emitGuardrailDecisionEvents 在裁决处发 block / flag / error 三类事件：
 // 每条命中或失败的结果各发一次，载荷取 Meta 与 Result 的元数据。
 func emitGuardrailDecisionEvents(meta guardrail.Meta, dec *guardrail.Decision) {
@@ -355,7 +364,7 @@ func emitGuardrailDecisionEvents(meta guardrail.Meta, dec *guardrail.Decision) {
 		}
 		emitGuardrailEvent(typ, guardrailEventFields{
 			requestID: meta.RequestID, guardrailName: r.GuardrailName, kind: r.Kind,
-			stage: stage, model: meta.Model, categories: r.Categories, errorType: errorType,
+			stage: stage, model: guardrailEventModel(meta), categories: r.Categories, errorType: errorType,
 		})
 	}
 }
@@ -368,7 +377,7 @@ func emitGuardrailEngineError(meta guardrail.Meta, err error) {
 		return
 	}
 	emitGuardrailEvent(event.TypeGuardrailError, guardrailEventFields{
-		requestID: meta.RequestID, stage: string(meta.Event), model: meta.Model,
+		requestID: meta.RequestID, stage: string(meta.Event), model: guardrailEventModel(meta),
 		errorType: guardrailErrorType(err),
 	})
 }
@@ -413,17 +422,18 @@ func guardrailMetaForChat(
 	named []string,
 ) guardrail.Meta {
 	return guardrail.Meta{
-		RequestID:      guardrailRequestID(w),
-		Route:          chatRoute,
-		Event:          guardrail.EventPreCall,
-		InputType:      "request",
-		Stream:         isStreaming,
-		APIKeyID:       key.ID,
-		UserID:         key.UserID,
-		GroupID:        key.GroupID,
-		Model:          resolved.ModelID,
-		ServiceModelID: resolved.ServiceModelID,
-		Guardrails:     named,
+		RequestID:        guardrailRequestID(w),
+		Route:            chatRoute,
+		Event:            guardrail.EventPreCall,
+		InputType:        "request",
+		Stream:           isStreaming,
+		APIKeyID:         key.ID,
+		UserID:           key.UserID,
+		GroupID:          key.GroupID,
+		Model:            resolved.ModelID,
+		ServiceModelName: resolved.ServiceModelName,
+		ServiceModelID:   resolved.ServiceModelID,
+		Guardrails:       named,
 	}
 }
 
@@ -640,7 +650,7 @@ func (h *Handler) runChatPreCall(
 			guardrailName: firstGuardrailName(dec),
 			kind:          firstGuardrailKind(dec),
 			stage:         string(guardrail.EventPreCall),
-			model:         meta.Model,
+			model:         guardrailEventModel(meta),
 			errorType:     errorTypeEvaluateFailed,
 		})
 		writeGuardrailError(w, http.StatusServiceUnavailable, guardrailErrorDetail{
@@ -660,7 +670,7 @@ func (h *Handler) runChatPreCall(
 				"error", err, "request_id", meta.RequestID)
 			emitGuardrailEvent(event.TypeGuardrailError, guardrailEventFields{
 				requestID: meta.RequestID, stage: string(guardrail.EventPreCall),
-				model: meta.Model, errorType: errorTypeRewriteFailed,
+				model: guardrailEventModel(meta), errorType: errorTypeRewriteFailed,
 			})
 			if writeOutcome {
 				setGuardrailOutcomeHeader(w.Header(), guardrail.ActionError)
@@ -675,7 +685,7 @@ func (h *Handler) runChatPreCall(
 			// 同上：绝不能把 nil 当 body 转发（provider 会发出空 body，得到一个无声的 400）。
 			emitGuardrailEvent(event.TypeGuardrailError, guardrailEventFields{
 				requestID: meta.RequestID, stage: string(guardrail.EventPreCall),
-				model: meta.Model, errorType: errorTypeRewriteFailed,
+				model: guardrailEventModel(meta), errorType: errorTypeRewriteFailed,
 			})
 			if writeOutcome {
 				setGuardrailOutcomeHeader(w.Header(), guardrail.ActionError)

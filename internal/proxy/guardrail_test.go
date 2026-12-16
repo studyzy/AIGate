@@ -652,8 +652,8 @@ func (c *guardrailEventCapture) waitEvent(t *testing.T, typ string) map[string]a
 	return nil
 }
 
-// installGuardrailEventCapture 装配进程内默认投递器与订阅三个护栏事件的 mock 接收端。
-func installGuardrailEventCapture(t *testing.T, e *env) *guardrailEventCapture {
+// installEventCapture 装配进程内默认投递器与订阅给定事件类型的 mock 接收端。
+func installEventCapture(t *testing.T, e *env, eventTypes string) (*guardrailEventCapture, *httptest.Server) {
 	t.Helper()
 	capture := &guardrailEventCapture{}
 	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -668,8 +668,8 @@ func installGuardrailEventCapture(t *testing.T, e *env) *guardrailEventCapture {
 	}))
 	t.Cleanup(receiver.Close)
 	if err := e.store.CreateWebhook(ctx(), &model.Webhook{
-		Name: "guardrail-hook", URL: receiver.URL, Secret: "s", Enabled: true,
-		EventTypes: `["guardrail.blocked","guardrail.flagged","guardrail.error"]`,
+		Name: "test-hook", URL: receiver.URL, Secret: "s", Enabled: true,
+		EventTypes: eventTypes,
 	}); err != nil {
 		t.Fatalf("create webhook: %v", err)
 	}
@@ -682,6 +682,14 @@ func installGuardrailEventCapture(t *testing.T, e *env) *guardrailEventCapture {
 		defer cancel()
 		d.Stop(stopCtx)
 	})
+	return capture, receiver
+}
+
+// installGuardrailEventCapture 装配进程内默认投递器与订阅三个护栏事件的 mock 接收端。
+func installGuardrailEventCapture(t *testing.T, e *env) *guardrailEventCapture {
+	t.Helper()
+	capture, _ := installEventCapture(t, e,
+		`["guardrail.blocked","guardrail.flagged","guardrail.error"]`)
 	return capture
 }
 
@@ -760,6 +768,31 @@ func TestGuardrailWebhookEvents(t *testing.T) {
 	}
 	if errData["guardrail"] != "event-failing-g" || errData["stage"] != "pre_call" {
 		t.Fatalf("guardrail.error data = %v", errData)
+	}
+}
+
+// TestGuardrailWebhookEventEchoesDownstreamName：webhook 事件的 data.model 按回显口径
+// 报下游名 service_models.name，而不是上游 model_id（设计 §7 / 裁决 38）。
+func TestGuardrailWebhookEventEchoesDownstreamName(t *testing.T) {
+	e, eng := newGuardrailEnv(t, respondConstantJSON(http.StatusOK, okChatBodyHello))
+	capture := installGuardrailEventCapture(t, e)
+	proxy.CreateKeywordGuardrailForTest(t, e.store, proxy.KeywordGuardrailSpec{
+		Name: "echo-g", Hooks: `["pre_call"]`,
+		Config: `{"words":[{"value":"hi","action":"log"}]}`, BindSite: true,
+	})
+	proxy.ReloadGuardrailEngineForTest(t, eng)
+	m := mustCreateProviderModel(t, e.store, newProviderModel("up-guard", e.upstream.URL))
+	svc := mustCreateServiceModel(t, e.store, "Public-Guard")
+	mustAddTarget(t, e.store, svc.ID, m.ID, 0)
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+	mustBindServiceModels(t, e.store, key.ID, svc.ID)
+
+	resp := e.postChat(t, token, reqWithModel("Public-Guard"), nil)
+	defer resp.Body.Close()
+	assertStatus(t, resp, http.StatusOK)
+	data := capture.waitEvent(t, "guardrail.flagged")
+	if data["model"] != "Public-Guard" {
+		t.Fatalf("guardrail.flagged data.model = %v, want downstream name Public-Guard", data["model"])
 	}
 }
 

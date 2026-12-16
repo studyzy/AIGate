@@ -200,7 +200,7 @@ func (s *Store) DeleteServiceModel(ctx context.Context, id uint) error {
 //
 // **不清理 guardrail_bindings**：scope=model 的 target_id 指下游 service_models.id
 // （裁决 37），与上游模型 ID 是两个独立自增空间；按 ID 删除会误删同 ID 的下游绑定。
-// 下游模型删除时的绑定清理属 DeleteServiceModel（Task 8）。
+// 下游模型删除时的绑定清理属 DeleteServiceModel。
 func (s *Store) DeleteProviderModel(ctx context.Context, id uint) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// 价目快照随模型一起删除，避免留下无人引用、也不会再被计价读取的历史行。
