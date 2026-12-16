@@ -192,6 +192,36 @@ func TestAPIKeyModelRateLimit_DeleteServiceModelCascade(t *testing.T) {
 	}
 }
 
+// TestAPIKeyModelRateLimit_DeleteUserCascade 覆盖删用户时裸 SQL 批量删密钥后的限流行清理。
+func TestAPIKeyModelRateLimit_DeleteUserCascade(t *testing.T) {
+	store, dsn := newTestStoreAt(t)
+	ctx := testCtx()
+	svc := mustCreateServiceModel(t, store, "user-cascade-svc")
+	owner := mustCreateUser(t, store, "user-cascade-owner")
+	keptOwner := mustCreateUser(t, store, "user-cascade-kept-owner")
+	key, _ := mustCreateAPIKey(t, store, owner.ID, svc.ID)
+	keptKey, _ := mustCreateAPIKey(t, store, keptOwner.ID, svc.ID)
+	for _, keyID := range []uint{key.ID, keptKey.ID} {
+		if err := store.ReplaceAPIKeyModelRateLimits(ctx, keyID, []model.APIKeyModelRateLimit{
+			{ServiceModelID: svc.ID, RPMLimit: 3, TPMLimit: 300},
+		}); err != nil {
+			t.Fatalf("ReplaceAPIKeyModelRateLimits(%d): %v", keyID, err)
+		}
+	}
+
+	if err := store.DeleteUser(ctx, owner.ID); err != nil {
+		t.Fatalf("DeleteUser: %v", err)
+	}
+
+	db := openReadDB(t, dsn)
+	if n := countRows(t, db, &model.APIKeyModelRateLimit{}, "api_key_id = ?", key.ID); n != 0 {
+		t.Errorf("删除用户后残留 %d 条限流行", n)
+	}
+	if n := countRows(t, db, &model.APIKeyModelRateLimit{}, "api_key_id = ?", keptKey.ID); n != 1 {
+		t.Errorf("其他用户密钥的限流行数 = %d, want 1", n)
+	}
+}
+
 // TestCreateAPIKeyWithServiceModelsAndRateLimits 覆盖限流行与密钥同事务创建及失败回滚。
 func TestCreateAPIKeyWithServiceModelsAndRateLimits(t *testing.T) {
 	store, dsn := newTestStoreAt(t)
