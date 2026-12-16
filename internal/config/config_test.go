@@ -79,6 +79,7 @@ func TestLoad_InvalidValues(t *testing.T) {
 			[]string{"-response-background-timeout", "30"},
 			"invalid value \"30\" for flag -response-background-timeout",
 		},
+		{"bad redis url", []string{"-redis-url", "://not-a-url"}, "redis-url"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -87,6 +88,47 @@ func TestLoad_InvalidValues(t *testing.T) {
 				t.Fatalf("Load(%v) err = %v, want substring %q", tc.args, err, tc.wantSub)
 			}
 		})
+	}
+}
+
+// TestLoad_RedisURL：默认空（进程内限流）；env 生效；flag 覆盖 env；
+// 合法 redis:// 与 rediss:// 通过启动校验，非法值见 TestLoad_InvalidValues。
+func TestLoad_RedisURL(t *testing.T) {
+	// 显式清空环境变量，避免外部 env 干扰默认值断言。
+	t.Setenv("AIGATE_REDIS_URL", "")
+	cfg, err := config.Load(nil)
+	if err != nil {
+		t.Fatalf("Load(nil) err = %v", err)
+	}
+	if cfg.RedisURL != "" {
+		t.Fatalf("默认 RedisURL = %q，want 空", cfg.RedisURL)
+	}
+
+	t.Setenv("AIGATE_REDIS_URL", "redis://env-host:6379/0")
+	cfg, err = config.Load(nil)
+	if err != nil {
+		t.Fatalf("Load(nil) err = %v", err)
+	}
+	if cfg.RedisURL != "redis://env-host:6379/0" {
+		t.Fatalf("env 未生效：RedisURL = %q", cfg.RedisURL)
+	}
+
+	cfg, err = config.Load([]string{"-redis-url", "redis://flag-host:6379/1"})
+	if err != nil {
+		t.Fatalf("Load(flags) err = %v", err)
+	}
+	if cfg.RedisURL != "redis://flag-host:6379/1" {
+		t.Fatalf("flag 未覆盖 env：RedisURL = %q", cfg.RedisURL)
+	}
+
+	for _, u := range []string{"redis://localhost:6379/0", "rediss://user:pass@redis.example.com:6380/2"} {
+		cfg, err = config.Load([]string{"-redis-url", u})
+		if err != nil {
+			t.Fatalf("合法 Redis URL %q 被拒绝：%v", u, err)
+		}
+		if cfg.RedisURL != u {
+			t.Fatalf("URL %q 未生效：RedisURL = %q", u, cfg.RedisURL)
+		}
 	}
 }
 
