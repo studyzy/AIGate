@@ -64,6 +64,12 @@ func autoServiceModelName(provider, modelID, autoKey string) string {
 	return name
 }
 
+// AutoServiceModelName 返回模型组默认的自动路由实例名（provider/model_id，超长时截断并带 auto_key 后缀）。
+// 供导入 dry-run 在不写库时生成自动路由实例标识。
+func AutoServiceModelName(provider, modelID string) string {
+	return autoServiceModelName(provider, modelID, AutoServiceModelKey(provider, modelID))
+}
+
 // AutoEnsureResult 是一次自动 ensure 的结果（供写路径与导入 details 使用）。
 type AutoEnsureResult struct {
 	ServiceModel   *ServiceModel
@@ -163,6 +169,54 @@ func (s *Store) EnsureAutoServiceModelForGroup(ctx context.Context, provider, mo
 		return err
 	})
 	return out, err
+}
+
+// PreviewAutoEnsure 只读计算 ensure 会做什么（供导入 dry-run 使用），不写库。
+func (s *Store) PreviewAutoEnsure(ctx context.Context, provider, modelID string) (AutoEnsureResult, error) {
+	var out AutoEnsureResult
+	var rows []ProviderModel
+	if err := s.db.WithContext(ctx).Where("provider = ? AND model_id = ?", provider, modelID).
+		Order("id ASC").Find(&rows).Error; err != nil {
+		return out, err
+	}
+	if len(rows) == 0 {
+		return out, gorm.ErrRecordNotFound
+	}
+	key := AutoServiceModelKey(provider, modelID)
+	var svc ServiceModel
+	err := s.db.WithContext(ctx).Where("auto_key = ?", key).First(&svc).Error
+	if err == nil {
+		out.ServiceModel = &svc
+		for _, row := range rows {
+			var n int64
+			if err := s.db.WithContext(ctx).Model(&ServiceModelTarget{}).
+				Where("service_model_id = ? AND provider_model_id = ? AND scope = ? AND scope_id = 0",
+					svc.ID, row.ID, RouterScopeGlobal).Count(&n).Error; err != nil {
+				return out, err
+			}
+			if n == 0 {
+				out.CreatedTargets = append(out.CreatedTargets, row.ID)
+			}
+		}
+		return out, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return out, err
+	}
+	nameKey := NormalizeServiceModelName(autoServiceModelName(provider, modelID, key))
+	var taken int64
+	if err := s.db.WithContext(ctx).Model(&ServiceModel{}).Where("name_key = ?", nameKey).Count(&taken).Error; err != nil {
+		return out, err
+	}
+	if taken > 0 {
+		out.Skipped = true
+		return out, nil
+	}
+	out.Created = true
+	for _, row := range rows {
+		out.CreatedTargets = append(out.CreatedTargets, row.ID)
+	}
+	return out, nil
 }
 
 // BackfillAutoServiceModels 一次性回填存量上游模型组；返回新建的 ServiceModel 数。

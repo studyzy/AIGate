@@ -654,9 +654,10 @@ func TestE2E_Admin_CredentialAndImport(t *testing.T) {
 			if err := json.Unmarshal(body, &real); err != nil {
 				t.Fatalf("failed to parse the real import response: %v, response: %s", err, body)
 			}
-			// 五段载荷共 7 条实体：1 分组 + 1 用户 + 1 凭据 + 2 上游 + 1 下游 + 1 边 + 1 密钥。
-			if real.Summary.Created != 8 || real.Summary.Errors != 0 {
-				t.Fatalf("the real import expected created=8 errors=0, got %+v", real.Summary)
+			// 显式载荷共 8 条实体：1 分组 + 1 用户 + 1 凭据 + 2 上游 + 1 下游 + 1 边 + 1 密钥；
+			// 两个新建上游组各自动创建 1 个路由实例与 1 条候选边（再 4 条）。
+			if real.Summary.Created != 12 || real.Summary.Errors != 0 {
+				t.Fatalf("the real import expected created=12 errors=0, got %+v", real.Summary)
 			}
 			for _, tb := range tables {
 				if got := m3bCount(t, db, tb); got <= before[tb] {

@@ -95,8 +95,13 @@ func importFixture(dryRun bool) map[string]any {
 	}
 }
 
-// importFixtureItems 是 importFixture 的条目总数（用于断言 created/skipped 计数）。
-const importFixtureItems = 7
+// importFixtureItems 是 importFixture 首次导入产生的 created 条目数：
+// 7 条显式条目 + 自动创建的路由实例与候选边各 1 条（mock/m1）。
+const importFixtureItems = 9
+
+// importFixtureBaseItems 是 importFixture 显式声明的条目数；重跑时全部 skipped
+// （自动 ensure 只对本次新建的上游模型组执行，重跑不产生自动创建明细）。
+const importFixtureBaseItems = 7
 
 // runImport 提交导入载荷并解析响应。
 func runImport(t *testing.T, srv *httptest.Server, adminToken string, payload map[string]any) (importResp, []byte) {
@@ -116,6 +121,17 @@ func findDetail(t *testing.T, resp importResp, kind, ref string) importDetailRes
 	}
 	t.Fatalf("kind=%s ref=%s not found in details (details=%+v)", kind, ref, resp.Details)
 	return importDetailResp{}
+}
+
+// findSkippedDetail 查找 kind+ref 的 skipped 明细（自动 ensure 名称冲突以 skipped 告警）。
+func findSkippedDetail(resp importResp, kind, ref string) *importDetailResp {
+	for i := range resp.Details {
+		d := resp.Details[i]
+		if d.Kind == kind && d.Ref == ref && d.Action == "skipped" {
+			return &resp.Details[i]
+		}
+	}
+	return nil
 }
 
 // countDetails 统计某 kind 下某 action 的明细条数。
@@ -201,10 +217,16 @@ func TestImportFiveSegments(t *testing.T) {
 			t.Fatalf("success entry should not carry message: %+v", d)
 		}
 	}
-	// 五段业务实体 + 分组 + 用户各一条明细。
-	for _, kind := range []string{"group", "user", "credential", "provider_model", "service_model", "target", "key"} {
-		if got := countDetails(resp, kind, "created"); got != 1 {
-			t.Fatalf("kind %s created = %d, want 1 (details=%+v)", kind, got, resp.Details)
+	// 五段业务实体 + 分组 + 用户各一条明细；自动 ensure 另建 1 个路由实例与 1 条候选边。
+	for _, tc := range []struct {
+		kind string
+		want int
+	}{
+		{"group", 1}, {"user", 1}, {"credential", 1}, {"provider_model", 1},
+		{"service_model", 2}, {"target", 2}, {"key", 1},
+	} {
+		if got := countDetails(resp, tc.kind, "created"); got != tc.want {
+			t.Fatalf("kind %s created = %d, want %d (details=%+v)", tc.kind, got, tc.want, resp.Details)
 		}
 	}
 
@@ -284,6 +306,177 @@ func TestImportFiveSegments(t *testing.T) {
 	}
 }
 
+// TestImportProviderModelCapabilitiesAndAutoServiceModel 验证导入的能力字段写入上游模型并复制到
+// 自动创建的路由实例；真实导入与 dry_run 的 details 都列出自动创建的 service_model/target，
+// 且 dry_run 不写库。
+func TestImportProviderModelCapabilitiesAndAutoServiceModel(t *testing.T) {
+	srv, store, adminToken := newAdminServer(t)
+	ctx := context.Background()
+	payload := map[string]any{
+		"dry_run": true,
+		"provider_models": []map[string]any{{
+			"provider": "acme", "model_id": "m-auto", "model_name": "Auto",
+			"url": "http://upstream.example/v1", "model_type": "openai-completions",
+			"context_window": 64000, "max_output_tokens": 2048,
+			"supports_image": true, "effort_levels": []string{"high", "low"},
+		}},
+	}
+
+	dry, _ := runImport(t, srv, adminToken, payload)
+	if dry.Summary.Errors != 0 {
+		t.Fatalf("dry run summary = %+v, want no errors", dry.Summary)
+	}
+	if d := findDetail(t, dry, "service_model", "acme/m-auto"); d.Action != "created" {
+		t.Fatalf("dry run service_model detail = %+v, want created", d)
+	}
+	if d := findDetail(t, dry, "target", "acme/m-auto→acme/m-auto"); d.Action != "created" {
+		t.Fatalf("dry run target detail = %+v, want created", d)
+	}
+	models, err := store.ListProviderModels(ctx)
+	if err != nil || len(models) != 0 {
+		t.Fatalf("dry run persisted provider models = %+v, err = %v", models, err)
+	}
+	services, err := store.ListServiceModels(ctx)
+	if err != nil || len(services) != 0 {
+		t.Fatalf("dry run persisted service models = %+v, err = %v", services, err)
+	}
+
+	payload["dry_run"] = false
+	resp, _ := runImport(t, srv, adminToken, payload)
+	if resp.Summary.Errors != 0 {
+		t.Fatalf("summary = %+v, want no errors", resp.Summary)
+	}
+	if d := findDetail(t, resp, "service_model", "acme/m-auto"); d.Action != "created" {
+		t.Fatalf("service_model detail = %+v, want created", d)
+	}
+	if d := findDetail(t, resp, "target", "acme/m-auto→acme/m-auto"); d.Action != "created" {
+		t.Fatalf("target detail = %+v, want created", d)
+	}
+
+	models, err = store.ListProviderModels(ctx)
+	if err != nil || len(models) != 1 {
+		t.Fatalf("provider models = %+v, err = %v", models, err)
+	}
+	pm := models[0]
+	if pm.ContextWindow != 64000 || pm.MaxOutputTokens != 2048 || !pm.SupportsImage || pm.EffortLevels != "low,high" {
+		t.Fatalf("provider model capabilities = %+v", pm)
+	}
+	services, err = store.ListServiceModels(ctx)
+	if err != nil || len(services) != 1 {
+		t.Fatalf("service models = %+v, err = %v", services, err)
+	}
+	svc := services[0]
+	if svc.Name != "acme/m-auto" || svc.RoutingStrategy != model.AutoServiceModelStrategy ||
+		svc.AutoKey == nil || *svc.AutoKey != model.AutoServiceModelKey("acme", "m-auto") ||
+		svc.ContextWindow != 64000 || svc.MaxOutputTokens != 2048 || !svc.SupportsImage ||
+		svc.EffortLevels != "low,high" {
+		t.Fatalf("auto service model = %+v", svc)
+	}
+	targets, err := store.ListServiceModelTargets(ctx, svc.ID)
+	if err != nil || len(targets) != 1 {
+		t.Fatalf("targets = %+v, err = %v", targets, err)
+	}
+	if targets[0].ProviderModelID != pm.ID || !targets[0].AutoCreated ||
+		targets[0].Scope != model.RouterScopeGlobal || targets[0].ScopeID != 0 {
+		t.Fatalf("auto target = %+v", targets[0])
+	}
+}
+
+// TestImportExplicitSameNameServiceModelIsNotHijacked 验证显式导入的同名路由实例优先：
+// 自动 ensure 按名称冲突跳过（记 skipped 而非 error），不接管、不追加自动候选边；
+// dry_run 也按本次已计划的路由实例判定同名冲突。
+func TestImportExplicitSameNameServiceModelIsNotHijacked(t *testing.T) {
+	srv, store, adminToken := newAdminServer(t)
+	ctx := context.Background()
+	payload := map[string]any{
+		"dry_run": true,
+		"provider_models": []map[string]any{{
+			"provider": "acme", "model_id": "m", "model_name": "M",
+			"url": "http://upstream.example/v1", "model_type": "openai-completions",
+		}},
+		"service_models": []map[string]any{{
+			"name": "acme/m", "display_name": "Explicit",
+			"routing_strategy": "decision", "routing_strategy_args": `{"decision_model_id":1}`,
+		}},
+	}
+
+	dry, _ := runImport(t, srv, adminToken, payload)
+	if dry.Summary.Errors != 0 {
+		t.Fatalf("dry run summary = %+v, want no errors", dry.Summary)
+	}
+	if d := findSkippedDetail(dry, "service_model", "acme/m"); d == nil || d.Message == "" {
+		t.Fatalf("dry run details = %+v, want skipped auto service model with message", dry.Details)
+	}
+	services, err := store.ListServiceModels(ctx)
+	if err != nil || len(services) != 0 {
+		t.Fatalf("dry run persisted service models = %+v, err = %v", services, err)
+	}
+
+	payload["dry_run"] = false
+	resp, _ := runImport(t, srv, adminToken, payload)
+	if resp.Summary.Errors != 0 || resp.Summary.Skipped != 1 {
+		t.Fatalf("summary = %+v, want no errors and one skipped", resp.Summary)
+	}
+	if d := findSkippedDetail(resp, "service_model", "acme/m"); d == nil || d.Message == "" {
+		t.Fatalf("details = %+v, want skipped auto service model with message", resp.Details)
+	}
+	services, err = store.ListServiceModels(ctx)
+	if err != nil || len(services) != 1 {
+		t.Fatalf("service models = %+v, err = %v", services, err)
+	}
+	got := services[0]
+	if got.Name != "acme/m" || got.DisplayName != "Explicit" || got.RoutingStrategy != "decision" ||
+		got.RoutingStrategyArgs != `{"decision_model_id":1}` ||
+		got.ContextWindow != 0 || got.MaxOutputTokens != 0 || got.SupportsImage || got.EffortLevels != "" ||
+		got.AutoKey != nil {
+		t.Fatalf("explicit same-name service model changed = %+v", got)
+	}
+	targets, err := store.ListServiceModelTargets(ctx, got.ID)
+	if err != nil || len(targets) != 0 {
+		t.Fatalf("explicit service model targets = %+v, err = %v, want none", targets, err)
+	}
+}
+
+// TestImportProviderModelCapabilityValidation 验证导入的能力声明与模型创建同口径校验：
+// 负的窗口/输出上限与非法 effort 等级逐条报错且不落库。
+func TestImportProviderModelCapabilityValidation(t *testing.T) {
+	srv, store, adminToken := newAdminServer(t)
+	ctx := context.Background()
+	payload := map[string]any{
+		"provider_models": []map[string]any{
+			{"provider": "acme", "model_id": "bad-ctx", "url": "http://upstream.example/v1",
+				"model_type": "openai-completions", "context_window": -1},
+			{"provider": "acme", "model_id": "bad-out", "url": "http://upstream.example/v1",
+				"model_type": "openai-completions", "max_output_tokens": -1},
+			{"provider": "acme", "model_id": "bad-effort", "url": "http://upstream.example/v1",
+				"model_type": "openai-completions", "effort_levels": []string{"extreme"}},
+			{"provider": "acme", "model_id": "ok", "url": "http://upstream.example/v1",
+				"model_type": "openai-completions", "context_window": 0, "max_output_tokens": 0,
+				"supports_image": false, "effort_levels": []string{}},
+		},
+	}
+	resp, _ := runImport(t, srv, adminToken, payload)
+
+	// 合法 ok + 自动路由实例 + 自动候选边共 3 条 created；3 条非法能力声明记 error。
+	if want := (importSummaryResp{Created: 3, Errors: 3}); resp.Summary != want {
+		t.Fatalf("summary = %+v, want %+v (details=%+v)", resp.Summary, want, resp.Details)
+	}
+	for _, tc := range []struct{ ref, message string }{
+		{"acme/bad-ctx", "context_window must not be negative"},
+		{"acme/bad-out", "max_output_tokens must not be negative"},
+		{"acme/bad-effort", "effort_levels contains an unknown level: extreme"},
+	} {
+		d := findDetail(t, resp, "provider_model", tc.ref)
+		if d.Action != "error" || d.Message != tc.message {
+			t.Fatalf("ref %q detail = %+v, want error %q", tc.ref, d, tc.message)
+		}
+	}
+	models, err := store.ListProviderModels(ctx)
+	if err != nil || len(models) != 1 || models[0].ModelID != "ok" {
+		t.Fatalf("provider models = %+v, err = %v, want only ok", models, err)
+	}
+}
+
 // TestImportCredentialsBeforeProviderModels 验证 credentials 段先于 provider_models 处理，
 // 因此上游模型可以在同一个请求里按名字引用刚创建的凭据；引用缺失则逐条报错。
 func TestImportCredentialsBeforeProviderModels(t *testing.T) {
@@ -304,7 +497,8 @@ func TestImportCredentialsBeforeProviderModels(t *testing.T) {
 	}
 	resp, _ := runImport(t, srv, adminToken, payload)
 
-	if want := (importSummaryResp{Created: 2, Errors: 1}); resp.Summary != want {
+	// cred-a + 合法上游 ok + 为 mock/ok 自动创建的路由实例与候选边；bad 无自动创建。
+	if want := (importSummaryResp{Created: 4, Errors: 1}); resp.Summary != want {
 		t.Fatalf("summary = %+v, want %+v (details=%+v)", resp.Summary, want, resp.Details)
 	}
 	bad := findDetail(t, resp, "provider_model", "mock/bad")
@@ -339,7 +533,7 @@ func TestImportIdempotency(t *testing.T) {
 	}
 
 	second, _ := runImport(t, srv, adminToken, importFixture(false))
-	if want := (importSummaryResp{Skipped: importFixtureItems}); second.Summary != want {
+	if want := (importSummaryResp{Skipped: importFixtureBaseItems}); second.Summary != want {
 		t.Fatalf("second import summary = %+v, want %+v", second.Summary, want)
 	}
 	assertCounts(t, second)
@@ -364,7 +558,7 @@ func TestImportIdempotency(t *testing.T) {
 		targets += len(rows)
 	}
 	if len(groups) != 1 || len(users) != 2 || len(credentials) != 1 || len(models) != 1 ||
-		len(services) != 1 || targets != 1 || len(keys) != 1 {
+		len(services) != 2 || targets != 2 || len(keys) != 1 {
 		t.Fatalf(
 			"repeated import produced duplicate data: groups=%d users=%d credentials=%d models=%d services=%d targets=%d keys=%d",
 			len(groups), len(users), len(credentials), len(models), len(services), targets, len(keys),
@@ -403,13 +597,14 @@ func TestImportIdempotencySamePayloadDuplicateTarget(t *testing.T) {
 		{"service_model": "chat-a", "provider": "mock", "model_id": "m2", "priority": 1},
 	}
 	resp2, _ := runImport(t, srv2, adminToken2, payload)
-	// 夹具原有 1 个上游 + 1 条边被替换成 2 个上游 + 2 条边，共多 2 条。
-	if want := (importSummaryResp{Created: importFixtureItems + 2}); resp2.Summary != want {
+	// 夹具原有 1 个上游 + 1 条边被替换成 2 个上游 + 2 条边（显式多 2 条），
+	// 两个新建上游组还各自自动创建 1 个路由实例与 1 条候选边（再多 4 条）。
+	if want := (importSummaryResp{Created: importFixtureItems + 4}); resp2.Summary != want {
 		t.Fatalf("two distinct upstreams summary = %+v, want %+v (details=%+v)",
 			resp2.Summary, want, resp2.Details)
 	}
-	if got := countDetails(resp2, "target", "created"); got != 2 {
-		t.Fatalf("target created = %d, want 2 (details=%+v)", got, resp2.Details)
+	if got := countDetails(resp2, "target", "created"); got != 4 {
+		t.Fatalf("target created = %d, want 4 (details=%+v)", got, resp2.Details)
 	}
 }
 
@@ -626,7 +821,8 @@ func TestImportTargetErrorsRecordAndContinue(t *testing.T) {
 	}
 	resp, _ := runImport(t, srv, adminToken, payload)
 
-	if want := (importSummaryResp{Created: importFixtureItems + 1, Errors: 4}); resp.Summary != want {
+	// 显式创建 8 条（2 个上游 + 1 条合法边）+ 两个新建上游组各自动创建实例与候选边（4 条）。
+	if want := (importSummaryResp{Created: 12, Errors: 4}); resp.Summary != want {
 		t.Fatalf("summary = %+v, want %+v (details=%+v)", resp.Summary, want, resp.Details)
 	}
 	for _, tc := range []struct{ ref, message string }{
@@ -642,10 +838,14 @@ func TestImportTargetErrorsRecordAndContinue(t *testing.T) {
 	}
 
 	services, err := store.ListServiceModels(ctx)
-	if err != nil || len(services) != 1 {
+	if err != nil || len(services) != 3 {
 		t.Fatalf("service models = %+v, err = %v", services, err)
 	}
-	targets, err := store.ListServiceModelTargets(ctx, services[0].ID)
+	chatA := findServiceModel(services, "chat-a")
+	if chatA == nil {
+		t.Fatalf("service models = %+v, want explicit chat-a", services)
+	}
+	targets, err := store.ListServiceModelTargets(ctx, chatA.ID)
 	if err != nil {
 		t.Fatalf("ListServiceModelTargets: %v", err)
 	}
@@ -820,7 +1020,8 @@ func TestImport_AcceptsOpenAIResponsesModelType(t *testing.T) {
 	}
 	resp, _ := runImport(t, srv, adminToken, payload)
 
-	if want := (importSummaryResp{Created: 1}); resp.Summary != want {
+	// openai/gpt-5-responses 自动创建路由实例与候选边，共 3 条 created。
+	if want := (importSummaryResp{Created: 3}); resp.Summary != want {
 		t.Fatalf("summary = %+v, want %+v", resp.Summary, want)
 	}
 	models, err := store.ListProviderModels(ctx)

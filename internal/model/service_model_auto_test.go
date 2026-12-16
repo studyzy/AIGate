@@ -536,3 +536,86 @@ func TestBackfillSkipsManualNameConflict(t *testing.T) {
 		t.Fatalf("manual service got auto targets: %+v", targets)
 	}
 }
+
+// TestPreviewAutoEnsure 固定只读预演与 ensure 同口径：缺组返回未找到；未创建时返回 Created 与组内全部行；
+// 既有自动实例只补缺失边；同名手工实例返回 Skipped，且全程不写库。
+func TestPreviewAutoEnsure(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+
+	if _, err := store.PreviewAutoEnsure(ctx, "prev", "missing"); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("missing group err = %v, want gorm.ErrRecordNotFound", err)
+	}
+
+	rows := []*model.ProviderModel{
+		{Provider: "prev", ModelID: "m", ModelName: "M", URL: "https://up/v1",
+			ModelType: model.ModelTypeOpenAI, QuotaDay: -1, Enabled: true},
+		{Provider: "prev", ModelID: "m", ModelName: "M", URL: "https://up/v1",
+			ModelType: model.ModelTypeOpenAI, QuotaDay: -1, Enabled: true},
+	}
+	for _, row := range rows {
+		if err := store.CreateProviderModel(ctx, row); err != nil {
+			t.Fatalf("create provider model: %v", err)
+		}
+	}
+	res, err := store.PreviewAutoEnsure(ctx, "prev", "m")
+	if err != nil {
+		t.Fatalf("PreviewAutoEnsure: %v", err)
+	}
+	if !res.Created || res.Skipped || res.ServiceModel != nil || len(res.CreatedTargets) != 2 {
+		t.Fatalf("preview new group = %+v, want created with 2 targets", res)
+	}
+	if services, _ := store.ListServiceModels(ctx); len(services) != 0 {
+		t.Fatalf("preview persisted service models: %+v", services)
+	}
+
+	ensured, err := store.EnsureAutoServiceModelForGroup(ctx, "prev", "m")
+	if err != nil || !ensured.Created || ensured.ServiceModel == nil {
+		t.Fatalf("EnsureAutoServiceModelForGroup = (%+v, %v)", ensured, err)
+	}
+	third := &model.ProviderModel{Provider: "prev", ModelID: "m", ModelName: "M", URL: "https://up/v1",
+		ModelType: model.ModelTypeOpenAI, QuotaDay: -1, Enabled: true}
+	if err := store.CreateProviderModel(ctx, third); err != nil {
+		t.Fatalf("create third variant: %v", err)
+	}
+	res, err = store.PreviewAutoEnsure(ctx, "prev", "m")
+	if err != nil {
+		t.Fatalf("PreviewAutoEnsure existing: %v", err)
+	}
+	if res.Created || res.Skipped || res.ServiceModel == nil ||
+		res.ServiceModel.ID != ensured.ServiceModel.ID ||
+		len(res.CreatedTargets) != 1 || res.CreatedTargets[0] != third.ID {
+		t.Fatalf("preview existing group = %+v, want only third target", res)
+	}
+	targets, _ := store.ListServiceModelTargets(ctx, ensured.ServiceModel.ID)
+	if len(targets) != 2 {
+		t.Fatalf("preview persisted targets: %+v", targets)
+	}
+
+	manual := &model.ServiceModel{
+		Name: "manual/m", Enabled: true,
+		RoutingStrategy: "decision", RoutingStrategyArgs: `{"decision_model_id":1}`,
+	}
+	if err := store.CreateServiceModel(ctx, manual); err != nil {
+		t.Fatalf("create manual service model: %v", err)
+	}
+	conflict := &model.ProviderModel{Provider: "manual", ModelID: "m", ModelName: "M", URL: "https://up/v1",
+		ModelType: model.ModelTypeOpenAI, QuotaDay: -1, Enabled: true}
+	if err := store.CreateProviderModel(ctx, conflict); err != nil {
+		t.Fatalf("create conflict provider model: %v", err)
+	}
+	res, err = store.PreviewAutoEnsure(ctx, "manual", "m")
+	if err != nil {
+		t.Fatalf("PreviewAutoEnsure conflict: %v", err)
+	}
+	if !res.Skipped || res.Created || res.ServiceModel != nil || len(res.CreatedTargets) != 0 {
+		t.Fatalf("preview conflict = %+v, want skipped", res)
+	}
+	if got, err := store.GetServiceModelByNameKey(ctx, "manual-m"); err != nil || got.ID != manual.ID {
+		t.Fatalf("manual service changed = %+v err=%v", got, err)
+	}
+	targets, _ = store.ListServiceModelTargets(ctx, manual.ID)
+	if len(targets) != 0 {
+		t.Fatalf("manual service got targets: %+v", targets)
+	}
+}

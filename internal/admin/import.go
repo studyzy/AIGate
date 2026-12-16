@@ -37,6 +37,10 @@ const (
 	importActionCreated = "created"
 	importActionSkipped = "skipped"
 	importActionError   = "error"
+
+	// autoServiceModelSkipMessage 是自动 ensure 遇到同名手工路由实例时的 details 文案
+	// （按 skipped 告警，不计入 errors）。
+	autoServiceModelSkipMessage = "auto service model skipped: name key already taken"
 )
 
 // importRequest 是 `POST /admin/import` 的请求体（五段业务实体 + 分组 + 用户）。
@@ -90,6 +94,11 @@ type importProviderModel struct {
 	ModelType  string `json:"model_type"`
 	QuotaDay   *int   `json:"quota_day"`
 	Enabled    *bool  `json:"enabled"`
+	// 以下四项为可选能力声明（与 POST /admin/provider-models 同一校验口径）；省略表示不配置。
+	ContextWindow   *int      `json:"context_window"`
+	MaxOutputTokens *int      `json:"max_output_tokens"`
+	SupportsImage   *bool     `json:"supports_image"`
+	EffortLevels    *[]string `json:"effort_levels"`
 	// CompatOptions 模型级兼容选项（与 POST /admin/provider-models 同一校验口径）；省略表示不配置。
 	CompatOptions *json.RawMessage `json:"compat_options"`
 }
@@ -164,14 +173,24 @@ type importRun struct {
 	summary importSummary
 	details []importDetail
 
-	groupIDs          map[string]uint     // 分组名 → ID
-	userIDs           map[string]uint     // 用户名 → ID
-	credentialIDs     map[string]uint     // 凭据名 → ID
-	providerModelIDs  map[string]uint     // provider/model_id → ID（上游模型幂等键）
-	providerModelKeys map[uint]string     // ID → provider/model_id（关联边幂等键的反查表）
-	serviceModelIDs   map[string]uint     // name_key → ID（下游名幂等键与引用解析表）
-	targetKeys        map[string]struct{} // 关联边四元组
-	keyHashes         map[string]struct{} // 密钥 token 哈希
+	groupIDs          map[string]uint               // 分组名 → ID
+	userIDs           map[string]uint               // 用户名 → ID
+	credentialIDs     map[string]uint               // 凭据名 → ID
+	providerModelIDs  map[string]uint               // provider/model_id → ID（上游模型幂等键）
+	providerModelKeys map[uint]string               // ID → provider/model_id（关联边幂等键的反查表）
+	serviceModelIDs   map[string]uint               // name_key → ID（下游名幂等键与引用解析表）
+	targetKeys        map[string]struct{}           // 关联边四元组
+	keyHashes         map[string]struct{}           // 密钥 token 哈希
+	autoServiceModels map[string]model.ServiceModel // auto_key → 既有自动路由实例（dry-run 预览）
+	newProviderGroups []importNewProviderGroup      // 本次新建的上游模型组（延迟 ensure）
+}
+
+// importNewProviderGroup 记录本次导入新建的上游模型组：显式 service_models / targets
+// 处理完成后按组 ensure 其自动路由实例与候选边。
+type importNewProviderGroup struct {
+	provider    string
+	modelID     string
+	providerKey string // importProviderModelKey(provider, modelID)
 }
 
 // handleImport 实现 `POST /admin/import`：一次性导入存量（分组/用户/凭据/上下游模型与边/密钥）。
@@ -199,6 +218,7 @@ func handleImport(store *model.Store) http.HandlerFunc {
 		run.importProviderModels(req.ProviderModels)
 		run.importServiceModels(req.ServiceModels)
 		run.importTargets(req.Targets)
+		run.importAutoServiceModels()
 		run.importKeys(req.Keys)
 
 		details := run.details
@@ -228,6 +248,7 @@ func newImportRun(ctx context.Context, store *model.Store, dryRun bool) (*import
 		serviceModelIDs:   map[string]uint{},
 		targetKeys:        map[string]struct{}{},
 		keyHashes:         map[string]struct{}{},
+		autoServiceModels: map[string]model.ServiceModel{},
 	}
 
 	groups, err := store.ListGroups(ctx)
@@ -270,6 +291,9 @@ func newImportRun(ctx context.Context, store *model.Store, dryRun bool) (*import
 	}
 	for i := range serviceModels {
 		run.serviceModelIDs[serviceModels[i].NameKey] = serviceModels[i].ID
+		if serviceModels[i].AutoKey != nil {
+			run.autoServiceModels[*serviceModels[i].AutoKey] = serviceModels[i]
+		}
 		edges, err := store.ListServiceModelTargets(ctx, serviceModels[i].ID)
 		if err != nil {
 			return nil, err
@@ -457,17 +481,13 @@ func (r *importRun) importProviderModels(items []importProviderModel) {
 			r.record(importKindProviderModel, ref, importActionSkipped, "model already exists")
 			continue
 		}
-		if strings.TrimSpace(item.URL) == "" {
-			r.record(importKindProviderModel, ref, importActionError, "url is required")
-			continue
-		}
-		if !validModelType(item.ModelType) {
-			r.record(
-				importKindProviderModel,
-				ref,
-				importActionError,
-				"model_type must be one of: "+modelTypeList(),
-			)
+		// 复用模型创建的纯字段校验（url / model_type / 能力声明 / effort_levels 同口径）。
+		if msg := validateModelCreate(&modelCreateRequest{
+			ModelID: modelID, URL: item.URL, ModelType: item.ModelType,
+			ContextWindow: item.ContextWindow, MaxOutputTokens: item.MaxOutputTokens,
+			EffortLevels: item.EffortLevels,
+		}); msg != "" {
+			r.record(importKindProviderModel, ref, importActionError, msg)
 			continue
 		}
 		compat, _, err := resolveCompatOptions(item.CompatOptions)
@@ -498,8 +518,23 @@ func (r *importRun) importProviderModels(items []importProviderModel) {
 		if item.Enabled != nil {
 			m.Enabled = *item.Enabled
 		}
+		if item.ContextWindow != nil {
+			m.ContextWindow = *item.ContextWindow
+		}
+		if item.MaxOutputTokens != nil {
+			m.MaxOutputTokens = *item.MaxOutputTokens
+		}
+		if item.SupportsImage != nil {
+			m.SupportsImage = *item.SupportsImage
+		}
+		if item.EffortLevels != nil {
+			m.EffortLevels = model.JoinEffortLevels(*item.EffortLevels)
+		}
 		if r.dryRun {
 			r.providerModelIDs[key] = 0
+			r.newProviderGroups = append(r.newProviderGroups, importNewProviderGroup{
+				provider: provider, modelID: modelID, providerKey: key,
+			})
 			r.record(importKindProviderModel, ref, importActionCreated, "")
 			continue
 		}
@@ -517,8 +552,123 @@ func (r *importRun) importProviderModels(items []importProviderModel) {
 			m = updated
 		}
 		r.providerModelIDs[key] = m.ID
+		r.newProviderGroups = append(r.newProviderGroups, importNewProviderGroup{
+			provider: provider, modelID: modelID, providerKey: key,
+		})
 		r.record(importKindProviderModel, ref, importActionCreated, "")
 	}
+}
+
+// importAutoServiceModels 为本次新建的上游模型组延迟 ensure 自动路由实例（在显式
+// service_models / targets 之后执行，显式同名实例优先：冲突按 skipped 告警且不接管、不挂边）。
+func (r *importRun) importAutoServiceModels() {
+	for _, g := range r.newProviderGroups {
+		if r.dryRun {
+			r.previewAutoServiceModel(g)
+			continue
+		}
+		r.ensureAutoServiceModel(g)
+	}
+}
+
+// ensureAutoServiceModel 真实模式：按上游模型组 ensure 并记录自动创建的实例/候选边。
+// 单组失败只记该组 error，不影响其余条目。
+func (r *importRun) ensureAutoServiceModel(g importNewProviderGroup) {
+	autoName := model.AutoServiceModelName(g.provider, g.modelID)
+	res, err := r.store.EnsureAutoServiceModelForGroup(r.ctx, g.provider, g.modelID)
+	if err != nil {
+		r.record(importKindServiceModel, autoName, importActionError, err.Error())
+		return
+	}
+	if res.Skipped {
+		r.record(importKindServiceModel, autoName, importActionSkipped, autoServiceModelSkipMessage)
+		return
+	}
+	svc := res.ServiceModel
+	if svc == nil {
+		r.record(importKindServiceModel, autoName, importActionError, "auto service model result missing")
+		return
+	}
+	r.recordAutoServiceModel(svc, res.Created)
+	nameKey := svc.NameKey
+	if nameKey == "" {
+		nameKey = model.NormalizeServiceModelName(svc.Name)
+	}
+	targetRef := importTargetRef(svc.Name, importModelRef(g.provider, g.modelID), model.RouterScopeGlobal, 0)
+	for range res.CreatedTargets {
+		r.recordAutoTarget(nameKey, g.providerKey, targetRef)
+	}
+}
+
+// previewAutoServiceModel 预演模式：只读计算自动创建明细，叠加本次导入已计划的路由实例
+// 与关联边，不写库。
+func (r *importRun) previewAutoServiceModel(g importNewProviderGroup) {
+	autoName := model.AutoServiceModelName(g.provider, g.modelID)
+	autoKey := model.AutoServiceModelKey(g.provider, g.modelID)
+	res, err := r.store.PreviewAutoEnsure(r.ctx, g.provider, g.modelID)
+	if err != nil && !model.IsNotFound(err) {
+		r.record(importKindServiceModel, autoName, importActionError, err.Error())
+		return
+	}
+	if model.IsNotFound(err) {
+		// 本组上游模型只在本次 dry_run 中计划新建（尚未落库）：按 auto_key / name_key 与
+		// 本次已计划的路由实例补出 ensure 预期（与 ensureAutoServiceModelsTx 同口径）。
+		if sm, ok := r.autoServiceModels[autoKey]; ok {
+			res = model.AutoEnsureResult{ServiceModel: &sm}
+		} else if _, taken := r.serviceModelIDs[model.NormalizeServiceModelName(autoName)]; taken {
+			res = model.AutoEnsureResult{Skipped: true}
+		} else {
+			res = model.AutoEnsureResult{Created: true}
+		}
+	}
+	if res.Skipped {
+		r.record(importKindServiceModel, autoName, importActionSkipped, autoServiceModelSkipMessage)
+		return
+	}
+	svcName := autoName
+	svcNameKey := model.NormalizeServiceModelName(autoName)
+	if res.ServiceModel != nil {
+		svcName = res.ServiceModel.Name
+		svcNameKey = res.ServiceModel.NameKey
+		if svcNameKey == "" {
+			svcNameKey = model.NormalizeServiceModelName(svcName)
+		}
+	}
+	if res.Created {
+		r.record(importKindServiceModel, svcName, importActionCreated, "")
+		r.serviceModelIDs[svcNameKey] = 0
+	} else if res.ServiceModel != nil {
+		r.serviceModelIDs[svcNameKey] = res.ServiceModel.ID
+	}
+	if res.Created || res.ServiceModel != nil {
+		r.recordAutoTarget(
+			svcNameKey, g.providerKey,
+			importTargetRef(svcName, importModelRef(g.provider, g.modelID), model.RouterScopeGlobal, 0),
+		)
+	}
+}
+
+// recordAutoServiceModel 记录自动路由实例的 created 明细并登记引用解析表。
+func (r *importRun) recordAutoServiceModel(svc *model.ServiceModel, created bool) {
+	nameKey := svc.NameKey
+	if nameKey == "" {
+		nameKey = model.NormalizeServiceModelName(svc.Name)
+	}
+	r.serviceModelIDs[nameKey] = svc.ID
+	if created {
+		r.record(importKindServiceModel, svc.Name, importActionCreated, "")
+	}
+}
+
+// recordAutoTarget 记录自动候选边（预演/真实均以 created 计入计划或结果），并更新四元组表。
+// providerModelID 身份统一用模型组的 (provider, model_id)（组内变体共享同一身份）。
+func (r *importRun) recordAutoTarget(nameKey, providerKey, ref string) {
+	key := importTargetKey(nameKey, providerKey, model.RouterScopeGlobal, 0)
+	if _, exists := r.targetKeys[key]; exists {
+		return
+	}
+	r.targetKeys[key] = struct{}{}
+	r.record(importKindTarget, ref, importActionCreated, "")
 }
 
 func (r *importRun) importServiceModels(items []importServiceModel) {
