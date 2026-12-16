@@ -160,14 +160,15 @@ CREATE TABLE IF NOT EXISTS `user_groups` (
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `settings` (
-    `id`                        BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-    `default_token_quota_rules` TEXT            NOT NULL,
-    `global_token_quota_rules`  TEXT            NOT NULL,
-    `global_quota_scope`        VARCHAR(16)     NOT NULL DEFAULT 'site',
-    `user_key_limit`            INT             NOT NULL DEFAULT 5,
+    `id`                             BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `default_token_quota_rules`      TEXT            NOT NULL,
+    `global_token_quota_rules`       TEXT            NOT NULL,
+    `global_quota_scope`             VARCHAR(16)     NOT NULL DEFAULT 'site',
+    `user_key_limit`                 INT             NOT NULL DEFAULT 5,
     -- platform_currency: single settlement currency for monetary quotas and reports
-    `platform_currency`         VARCHAR(3)      NOT NULL DEFAULT 'CNY',
-    `updated_at`                DATETIME(3)     NOT NULL,
+    `platform_currency`              VARCHAR(3)      NOT NULL DEFAULT 'CNY',
+    `auto_service_model_backfill_v1` TINYINT(1)      NOT NULL DEFAULT 0,
+    `updated_at`                     DATETIME(3)     NOT NULL,
     PRIMARY KEY (`id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
@@ -464,10 +465,12 @@ CREATE TABLE IF NOT EXISTS `service_models` (
     `max_output_tokens`     BIGINT          NOT NULL DEFAULT 0,
     `supports_image`        TINYINT(1)      NOT NULL DEFAULT 0,
     `effort_levels`         VARCHAR(128)    NOT NULL DEFAULT '',
+    `auto_key`              CHAR(64)        NULL,
     `created_at`            DATETIME(3)     NOT NULL,
     `updated_at`            DATETIME(3)     NOT NULL,
     PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_service_models_name_key` (`name_key`)
+    UNIQUE KEY `uk_service_models_name_key` (`name_key`),
+    UNIQUE KEY `uk_service_models_auto_key` (`auto_key`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
 -- Service model targets: downstream-to-upstream edges carrying scope and ordering.
@@ -480,6 +483,7 @@ CREATE TABLE IF NOT EXISTS `service_model_targets` (
     `scope_id`          BIGINT UNSIGNED NOT NULL DEFAULT 0,
     `priority`          INT             NOT NULL DEFAULT 0,
     `enabled`           TINYINT(1)      NOT NULL DEFAULT 1,
+    `auto_created`      TINYINT(1)      NOT NULL DEFAULT 0,
     `created_at`        DATETIME(3)     NOT NULL,
     `updated_at`        DATETIME(3)     NOT NULL,
     PRIMARY KEY (`id`),

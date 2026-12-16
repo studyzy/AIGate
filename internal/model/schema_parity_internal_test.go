@@ -199,6 +199,7 @@ func TestInitSQLMatchesModels(t *testing.T) {
 var newTableUniqueKeys = map[string]map[string]map[string]bool{
 	"service_models": {
 		"uk_service_models_name_key": {"name_key": true},
+		"uk_service_models_auto_key": {"auto_key": true},
 	},
 	"api_key_service_models": {
 		"uk_api_key_service_model": {"api_key_id": true, "service_model_id": true},

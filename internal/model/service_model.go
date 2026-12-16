@@ -39,12 +39,15 @@ type ServiceModel struct {
 	RoutingStrategy     string `gorm:"size:32;not null;default:''"`
 	RoutingStrategyArgs string `gorm:"type:text;not null"`
 	// 以下四项是纯能力声明，不参与任何网关判定。
-	ContextWindow   int       `gorm:"not null;default:0"`
-	MaxOutputTokens int       `gorm:"not null;default:0"`
-	SupportsImage   bool      `gorm:"not null;default:false"`
-	EffortLevels    string    `gorm:"size:128;not null;default:''"`
-	CreatedAt       time.Time `gorm:"not null"`
-	UpdatedAt       time.Time `gorm:"not null"`
+	ContextWindow   int    `gorm:"not null;default:0"`
+	MaxOutputTokens int    `gorm:"not null;default:0"`
+	SupportsImage   bool   `gorm:"not null;default:false"`
+	EffortLevels    string `gorm:"size:128;not null;default:''"`
+	// AutoKey 是自动维护的路由实例归属键（sha256(provider+"\x00"+model_id) 的十六进制）；
+	// 手工创建的路由实例为 NULL。唯一索引允许多个 NULL。
+	AutoKey   *string   `gorm:"size:64;uniqueIndex:uk_service_models_auto_key"`
+	CreatedAt time.Time `gorm:"not null"`
+	UpdatedAt time.Time `gorm:"not null"`
 }
 
 // TableName 显式指定表名（与 sql/init.sql 一致）。

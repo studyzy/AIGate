@@ -41,13 +41,15 @@ func (Group) TableName() string { return "user_groups" }
 
 // Setting 全局设置（单行，id=1）。
 type Setting struct {
-	ID                     uint      `gorm:"primaryKey"`
-	DefaultTokenQuotaRules string    `gorm:"type:text;not null"` // 全局默认用户配额规则（M2）
-	GlobalTokenQuotaRules  string    `gorm:"type:text;not null"` // 全站/按组全局配额规则（M2）
-	GlobalQuotaScope       string    `gorm:"size:16;not null;default:'site'"`
-	UserKeyLimit           int       `gorm:"not null;default:5"`            // 普通用户可创建的密钥数上限；0 = 不限
-	PlatformCurrency       string    `gorm:"size:3;not null;default:'CNY'"` // 平台结算币种（ISO 4217），全局唯一
-	UpdatedAt              time.Time `gorm:"not null"`
+	ID                     uint   `gorm:"primaryKey"`
+	DefaultTokenQuotaRules string `gorm:"type:text;not null"` // 全局默认用户配额规则（M2）
+	GlobalTokenQuotaRules  string `gorm:"type:text;not null"` // 全站/按组全局配额规则（M2）
+	GlobalQuotaScope       string `gorm:"size:16;not null;default:'site'"`
+	UserKeyLimit           int    `gorm:"not null;default:5"`            // 普通用户可创建的密钥数上限；0 = 不限
+	PlatformCurrency       string `gorm:"size:3;not null;default:'CNY'"` // 平台结算币种（ISO 4217），全局唯一
+	// AutoServiceModelBackfillV1 是一次性回填标记；内部字段，不进入对外 DTO。
+	AutoServiceModelBackfillV1 bool      `gorm:"not null;default:false"`
+	UpdatedAt                  time.Time `gorm:"not null"`
 }
 
 // 用户密钥数上限默认值（0 表示不限）。

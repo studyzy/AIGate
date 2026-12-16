@@ -36,9 +36,12 @@ type ServiceModelTarget struct {
 	ScopeID         uint   `gorm:"not null;default:0;uniqueIndex:uk_service_model_targets;index:idx_service_model_targets_scope_id"`
 	Priority        int    `gorm:"not null;default:0"`
 	// 不带 default 标签：显式 false 必须原样落库（GORM 会跳过带默认值的零值字段）。
-	Enabled   bool      `gorm:"not null"`
-	CreatedAt time.Time `gorm:"not null"`
-	UpdatedAt time.Time `gorm:"not null"`
+	Enabled bool `gorm:"not null"`
+	// AutoCreated 标记该边由自动创建/维护流程产生；删除上游时只自动清理此类边。
+	// 不带 default 标签：显式 false 必须原样落库。
+	AutoCreated bool      `gorm:"not null"`
+	CreatedAt   time.Time `gorm:"not null"`
+	UpdatedAt   time.Time `gorm:"not null"`
 }
 
 // TableName 显式指定表名（与 sql/init.sql 一致）。
