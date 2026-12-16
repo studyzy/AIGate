@@ -25,7 +25,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"time"
+
+	"aigate/internal/billing"
 )
 
 // 窗口模式。
@@ -47,12 +50,12 @@ const (
 // 配额计量单位。
 const (
 	UnitToken = "token" // 窗口内 token 总量（缺省，即旧规则语义）
-	UnitCost  = "cost"  // 窗口内平台结算币种金额（微元）
+	UnitCost  = "cost"  // 窗口内平台结算币种金额（纳元）
 )
 
-// MaxCostLimit cost 规则的 limit 上界：limit × billing.MicrosPerUnit 必须不溢出 int64，
-// 故取 math.MaxInt64 / 1e6 向下取整（9 000 000 000 000）。
-const MaxCostLimit = 9_000_000_000_000
+// MaxCostLimit cost 规则的 limit 上界：limit × billing.NanosPerUnit 必须不溢出 int64，
+// 故取 math.MaxInt64 / 1e9 向下取整（9_223_372_036）。
+const MaxCostLimit = int(math.MaxInt64 / billing.NanosPerUnit)
 
 // Rule 单条配额规则。
 // Limit < 0（即 -1）表示该规则参与窗口计算但不限制用量。
@@ -146,7 +149,7 @@ func ValidateRules(rules []Rule) error {
 		switch r.Unit {
 		case "", UnitToken:
 		case UnitCost:
-			// limit × billing.MicrosPerUnit 必须不溢出 int64。
+			// limit × billing.NanosPerUnit 必须不溢出 int64。
 			if r.Limit > MaxCostLimit {
 				return fmt.Errorf("cost limit must be <= %d", MaxCostLimit)
 			}

@@ -303,8 +303,8 @@ func priceCandidates(ctx context.Context, candidates []model.Candidate, now time
 			prices, err := deps.Prices.Prices(ctx, c.ProviderModelID)
 			if err != nil {
 				slog.Warn("load router candidate price failed", "error", err, "provider_model_id", c.ProviderModelID)
-			} else if micros, ok := billing.ComparablePrice(prices, now, false); ok {
-				pc.micros, pc.ok = micros, true
+			} else if nanos, ok := billing.ComparablePrice(prices, now); ok {
+				pc.micros, pc.ok = nanos, true
 			}
 		}
 		out = append(out, pc)

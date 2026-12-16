@@ -39,11 +39,11 @@ func (fixedPriceSource) Model(context.Context, uint) (billing.ModelInfo, error) 
 }
 
 func (fixedPriceSource) Prices(_ context.Context, _ uint) ([]billing.DatedPrice, error) {
-	return []billing.DatedPrice{{EffectiveAt: time.Now().Add(-24 * time.Hour), Currency: "CNY",
-		Price: billing.Price{
-			OffpeakInputHitMicros:  500_000,
-			OffpeakInputMissMicros: 1_000_000,
-			OffpeakOutputMicros:    2_000_000,
+	return []billing.DatedPrice{{ID: 1, EffectiveAt: time.Now().Add(-24 * time.Hour), Currency: "CNY",
+		Base: billing.BasePrice{
+			Input:     1_000_000_000,
+			CacheRead: 500_000_000,
+			Output:    2_000_000_000,
 		}}}, nil
 }
 
@@ -129,7 +129,7 @@ func TestProxy_StreamAbortStillBilled(t *testing.T) {
 		t.Fatalf("usage status_code = %d, want 502", row.StatusCode)
 	}
 	// usage 帧未送达：金额按拿到的 token（0）计算，故为 0；有 usage 时的折算由 usagelog_test.go 覆盖。
-	if row.CostVendorMicros != 0 || row.CostPlatformMicros != 0 {
+	if row.CostVendorNanos != 0 || row.CostPlatformNanos != 0 {
 		t.Fatalf("costs = %+v, want 0 (no usage frame arrived before the abort)", row)
 	}
 }

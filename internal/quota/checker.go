@@ -45,7 +45,7 @@ type Status struct {
 	Kind       string // "global" | "model" | "user" | "key"；未超限时为空
 	Used       int64
 	Limit      int
-	Unit       string        // 非空即 UnitCost（token 规则留空以保持旧结果不变）；cost 时 Used 为微元、Limit 为整单位
+	Unit       string        // 非空即 UnitCost（token 规则留空以保持旧结果不变）；cost 时 Used 为纳元、Limit 为整单位
 	Currency   string        // cost 规则的结算币种（由调用侧按平台结算币种填充）
 	RetryAfter time.Duration // 0 = 无法推算，调用方回退默认值（如 3600s）
 }
@@ -60,7 +60,7 @@ func allowed() Status { return Status{} }
 //   - used >= limit → 超限（携带 Used / Limit / RetryAfter；cost 规则另带 Unit=UnitCost）。
 //
 // 计量单位按 rule.EffectiveUnit() 选择：token 规则用 sum（token 总量）；
-// cost 规则用 sumCost（窗口内平台结算币种微元），限额换算为 int64(limit)*billing.MicrosPerUnit。
+// cost 规则用 sumCost（窗口内平台结算币种纳元），限额换算为 int64(limit)*billing.NanosPerUnit。
 // sumCost 为 nil 时 cost 规则同样按用量读取故障 fail-open（记警告），绝不误拒。
 // 结果只带计量单位；cost 规则的结算币种由 CheckRequest 统一补齐（fillCurrency）。
 // kind 写入超限结果的 Kind 字段。
@@ -96,11 +96,11 @@ func checkRules(
 			warnUsageReadFailed(err)
 			return allowed()
 		}
-		// token 规则比较 token 总量；cost 规则的 used 为微元，限额换算为 整单位 × MicrosPerUnit。
+		// token 规则比较 token 总量；cost 规则的 used 为纳元，限额换算为 整单位 × NanosPerUnit。
 		// 上界已由 ValidateRules 保证不溢出；此处仍做饱和兜底，避免直接构造的非法规则溢出为负。
 		limit := int64(rule.Limit)
 		if unit == UnitCost {
-			limit = mulMicrosSaturating(int64(rule.Limit))
+			limit = mulNanosSaturating(int64(rule.Limit))
 		}
 		if used >= limit {
 			return Status{
@@ -118,7 +118,7 @@ func checkRules(
 
 // unitStatus 把规则的生效单位映射为 Status.Unit：token 缺省不填（保持旧结果的零值与
 // 既有断言逐字段相等），仅 cost 显式标注；调用方据 Status.Unit == UnitCost 判断
-// Used 是微元、Limit 是整单位。
+// Used 是纳元、Limit 是整单位。
 func unitStatus(effectiveUnit string) string {
 	if effectiveUnit == UnitCost {
 		return UnitCost
@@ -126,12 +126,12 @@ func unitStatus(effectiveUnit string) string {
 	return ""
 }
 
-// mulMicrosSaturating 返回 units × billing.MicrosPerUnit，溢出时饱和到 math.MaxInt64。
-func mulMicrosSaturating(units int64) int64 {
-	if units > math.MaxInt64/billing.MicrosPerUnit {
+// mulNanosSaturating 返回 units × billing.NanosPerUnit，溢出时饱和到 math.MaxInt64。
+func mulNanosSaturating(units int64) int64 {
+	if units > math.MaxInt64/billing.NanosPerUnit {
 		return math.MaxInt64
 	}
-	return units * billing.MicrosPerUnit
+	return units * billing.NanosPerUnit
 }
 
 // CheckGlobal 检查全站或某个分组在规则窗口内的用量是否超限。
@@ -164,7 +164,7 @@ func CheckGlobal(
 		if scope == scopeGroup {
 			filter.GroupID = groupID
 		}
-		return store.SumUsageCostMicrosInWindow(ctx, filter, from, to)
+		return store.SumUsageCostNanosInWindow(ctx, filter, from, to)
 	}
 	warn := func(err error) {
 		slog.Warn(
@@ -217,7 +217,7 @@ func CheckUser(ctx context.Context, store *model.Store, userID, groupID uint, ru
 	}
 	// cost 口径沿用同一过滤维度：user_id 必加，group_id>0 时再按分组收窄。
 	sumCost := func(ctx context.Context, from time.Time, to *time.Time) (int64, error) {
-		return store.SumUsageCostMicrosInWindow(ctx, model.UsageFilter{UserID: userID, GroupID: groupID}, from, to)
+		return store.SumUsageCostNanosInWindow(ctx, model.UsageFilter{UserID: userID, GroupID: groupID}, from, to)
 	}
 	warn := func(err error) {
 		slog.Warn(
@@ -245,7 +245,7 @@ func CheckKey(ctx context.Context, store *model.Store, apiKeyID uint, rules []Ru
 	}
 	// cost 口径按密钥 id 过滤，与 token 口径一致。
 	sumCost := func(ctx context.Context, from time.Time, to *time.Time) (int64, error) {
-		return store.SumUsageCostMicrosInWindow(ctx, model.UsageFilter{APIKeyID: apiKeyID}, from, to)
+		return store.SumUsageCostNanosInWindow(ctx, model.UsageFilter{APIKeyID: apiKeyID}, from, to)
 	}
 	warn := func(err error) {
 		slog.Warn("key quota usage read failed, allowing request", "error", err, "api_key_id", apiKeyID)
@@ -422,13 +422,14 @@ func retryUntilNextLocalMidnight(now time.Time) time.Duration {
 // RuleUsage 单条规则的用户用量视图（用户面配额展示）。
 //
 // 与 Status 的零值约定不同，这里是直接对外序列化的结构：Unit 一律给出明文
-// （token / cost），不依赖调用方把空串理解为 token。cost 规则时 Used 为微元。
+// （token / cost），不依赖调用方把空串理解为 token。cost 规则时 Used 为纳元，
+// 序列化为字符串（token 规则同样字符串化，避免前端大整数精度丢失）。
 type RuleUsage struct {
 	Index       int    `json:"rule_index"`
 	Mode        string `json:"mode"`
 	Limit       int    `json:"limit"`
 	Unit        string `json:"unit"`
-	Used        int64  `json:"used"`
+	Used        int64  `json:"used,string"`
 	Active      bool   `json:"active"`
 	PeriodStart *int64 `json:"period_start"`
 	PeriodEnd   *int64 `json:"period_end"`
@@ -440,7 +441,7 @@ type RuleUsage struct {
 // 不生效规则（Active=false）Used=0，周期字段回填规则配置的锚点（custom 的 start/end，若有）。
 //
 // 用量口径按 rule.EffectiveUnit() 选择：token 规则累计 token 总量，
-// cost 规则累计平台结算币种金额（微元）；两条口径互不混算。
+// cost 规则累计平台结算币种金额（纳元）；两条口径互不混算。
 func UserRuleUsages(
 	ctx context.Context,
 	store *model.Store,
@@ -473,7 +474,7 @@ func UserRuleUsages(
 			err  error
 		)
 		if unit == UnitCost {
-			used, err = store.SumUsageCostMicrosInWindow(
+			used, err = store.SumUsageCostNanosInWindow(
 				ctx, model.UsageFilter{UserID: userID, GroupID: groupID}, from, to,
 			)
 			if err != nil {

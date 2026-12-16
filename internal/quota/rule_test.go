@@ -299,7 +299,7 @@ func TestRule_EffectiveUnitDefaultsToToken(t *testing.T) {
 	}
 }
 
-// ValidateRules：unit 白名单；cost 规则的 limit 上界保证 limit×1e6 不溢出 int64。
+// ValidateRules：unit 白名单；cost 规则的 limit 上界保证 limit×1e9 不溢出 int64。
 func TestValidateRules_RejectsUnknownUnit(t *testing.T) {
 	if err := quota.ValidateRules([]quota.Rule{{Mode: quota.ModeDay, Limit: 1, Unit: "dollar"}}); err == nil {
 		t.Fatal("unknown unit must be rejected")
@@ -307,13 +307,16 @@ func TestValidateRules_RejectsUnknownUnit(t *testing.T) {
 }
 
 func TestValidateRules_RejectsCostLimitTooLarge(t *testing.T) {
-	if err := quota.ValidateRules([]quota.Rule{{Mode: quota.ModeDay, Limit: 9_000_000_000_001, Unit: quota.UnitCost}}); err == nil {
-		t.Fatal("cost limit above int64 micros must be rejected")
+	if err := quota.ValidateRules([]quota.Rule{{Mode: quota.ModeDay, Limit: quota.MaxCostLimit + 1, Unit: quota.UnitCost}}); err == nil {
+		t.Fatal("cost limit above int64 nanos must be rejected")
+	}
+	if quota.MaxCostLimit != 9_223_372_036 {
+		t.Fatalf("MaxCostLimit = %d, want 9223372036", quota.MaxCostLimit)
 	}
 	// 上界本身合法；token 规则不受该上界约束。
 	ok := []quota.Rule{
-		{Mode: quota.ModeDay, Limit: 9_000_000_000_000, Unit: quota.UnitCost},
-		{Mode: quota.ModeMonth, Limit: 9_000_000_000_001, Unit: quota.UnitToken},
+		{Mode: quota.ModeDay, Limit: quota.MaxCostLimit, Unit: quota.UnitCost},
+		{Mode: quota.ModeMonth, Limit: quota.MaxCostLimit + 1, Unit: quota.UnitToken},
 	}
 	if err := quota.ValidateRules(ok); err != nil {
 		t.Fatalf("ValidateRules(at bound) = %v, want nil", err)

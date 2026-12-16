@@ -156,20 +156,18 @@ func (a *autoEnv) mustCreateChatModel(t *testing.T, modelID string) *model.Provi
 // autoPriceTime 是价目快照的生效时刻：取一个过去的固定时间，确保"当前"必然取到它。
 func autoPriceTime() time.Time { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) }
 
-// addPrice 给模型追加一份价目快照（输入未命中与输出同价，便于比较）。
-func (a *autoEnv) addPrice(t *testing.T, aiModelID uint, priceMicros int64) {
+// addPrice 给模型追加一份价目快照（输入与输出同价，便于比较；单价为每百万 token 的纳元数）。
+func (a *autoEnv) addPrice(t *testing.T, aiModelID uint, priceNanos int64) {
 	t.Helper()
 	p := &model.AIModelPrice{
-		ProviderModelID:        aiModelID,
-		Currency:               "CNY",
-		EffectiveAt:            autoPriceTime(),
-		PeakHours:              "{}",
-		PeakInputMissMicros:    priceMicros,
-		OffpeakInputMissMicros: priceMicros,
-		PeakOutputMicros:       priceMicros,
-		OffpeakOutputMicros:    priceMicros,
+		ProviderModelID: aiModelID,
+		Currency:        "CNY",
+		EffectiveAt:     autoPriceTime(),
+		PeakHours:       "{}",
+		BaseInputNanos:  priceNanos,
+		BaseOutputNanos: priceNanos,
 	}
-	if err := a.store.CreateProviderModelPrice(ctx(), p); err != nil {
+	if err := a.store.CreateProviderModelPrice(ctx(), p, nil); err != nil {
 		t.Fatalf("create model price: %v", err)
 	}
 }

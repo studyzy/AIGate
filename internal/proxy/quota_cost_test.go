@@ -70,13 +70,13 @@ func TestProxy_CostQuotaExceededReturnsUnitAndCurrency(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("update key rules: %v", err)
 	}
-	// 2 元 = 2_000_000 微元，超过 1 元的日限额。
+	// 2 元 = 2_000_000_000 纳元，超过 1 元的日限额。
 	if err := e.store.InsertUsageLog(ctx(), &model.LLMUsageLog{
-		APIKeyID:           key.ID,
-		UserID:             e.user.ID,
-		TotalTokens:        10,
-		CostPlatformMicros: 2_000_000,
-		CreatedAt:          time.Now().UTC(),
+		APIKeyID:          key.ID,
+		UserID:            e.user.ID,
+		TotalTokens:       10,
+		CostPlatformNanos: 2_000_000_000,
+		CreatedAt:         time.Now().UTC(),
 	}); err != nil {
 		t.Fatalf("insert usage: %v", err)
 	}

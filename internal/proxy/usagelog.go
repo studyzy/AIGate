@@ -16,6 +16,7 @@ package proxy
 import (
 	"context"
 	"log/slog"
+	"math"
 	"sync"
 	"sync/atomic"
 
@@ -103,9 +104,25 @@ func (w *UsageWriter) bill(ctx context.Context, entry *model.LLMUsageLog) {
 			"error", err, "provider_model_id", entry.ProviderModelID, "api_key_id", entry.APIKeyID)
 	}
 	// 失败时 Result 可能部分有效：保留引擎已算出的模型币种金额，平台金额按结果取值。
-	entry.CostVendorMicros = res.VendorMicros
-	entry.CostPlatformMicros = res.PlatformMicros
+	entry.CostVendorNanos = res.VendorNanos
+	entry.CostPlatformNanos = res.PlatformNanos
 	entry.Currency = res.ModelCurrency
+	entry.PriceID = res.PriceID
+	entry.PricingPeriod = res.PricingPeriod
+	entry.FXRateMicros = res.FXRateMicros
+	switch {
+	case res.PriceID == 0:
+		entry.PricingSource = ""
+	case res.FromUpstream:
+		entry.PricingSource = model.PricingSourceUpstream
+	default:
+		entry.PricingSource = model.PricingSourceComputed
+	}
+	if res.VendorNanos == math.MaxInt64 || res.PlatformNanos == math.MaxInt64 {
+		slog.Warn("usage billing saturated",
+			"vendor_nanos", res.VendorNanos, "platform_nanos", res.PlatformNanos,
+			"provider_model_id", entry.ProviderModelID, "api_key_id", entry.APIKeyID)
+	}
 }
 
 // Submit 投递一条用量日志；队列满或已关闭时丢弃并计数。

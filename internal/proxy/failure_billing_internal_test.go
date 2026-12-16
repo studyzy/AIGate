@@ -160,7 +160,7 @@ func TestProxy_UpstreamErrorWithUsageIsBilled(t *testing.T) {
 	if row.PromptTokens != 0 || row.CompletionTokens != 0 || row.TotalTokens != 0 {
 		t.Fatalf("tokens = %+v, want 0 (usage could not be read)", row)
 	}
-	if row.CostVendorMicros != 0 || row.CostPlatformMicros != 0 {
+	if row.CostVendorNanos != 0 || row.CostPlatformNanos != 0 {
 		t.Fatalf("costs = %+v, want 0", row)
 	}
 }

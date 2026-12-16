@@ -184,8 +184,8 @@ func (okSource) Model(context.Context, uint) (billing.ModelInfo, error) {
 }
 
 func (okSource) Prices(_ context.Context, _ uint) ([]billing.DatedPrice, error) {
-	return []billing.DatedPrice{{EffectiveAt: time.Now().Add(-time.Hour), Currency: "CNY",
-		Price: billing.Price{OffpeakOutputMicros: 4_000_000}}}, nil
+	return []billing.DatedPrice{{ID: 1, EffectiveAt: time.Now().Add(-time.Hour), Currency: "CNY",
+		Base: billing.BasePrice{Output: 4_000_000_000}}}, nil
 }
 
 func (okSource) Rate(context.Context, string, string) ([]billing.DatedRate, error) { return nil, nil }
@@ -214,23 +214,28 @@ func (missingRateSource) Model(context.Context, uint) (billing.ModelInfo, error)
 }
 
 func (missingRateSource) Prices(context.Context, uint) ([]billing.DatedPrice, error) {
-	return []billing.DatedPrice{{EffectiveAt: time.Now().Add(-time.Hour), Currency: "USD",
-		Price: billing.Price{OffpeakOutputMicros: 4_000_000}}}, nil
+	return []billing.DatedPrice{{ID: 1, EffectiveAt: time.Now().Add(-time.Hour), Currency: "USD",
+		Base: billing.BasePrice{Output: 4_000_000_000}}}, nil
 }
 
 func TestUsageWriter_StoresTwoCostColumns(t *testing.T) {
 	store, dsn := newTestStore(t)
 	w := proxy.NewUsageWriter(store, 8, billing.NewEngine(okSource{}, time.UTC))
 	w.Start()
-	// 1000 输出 token × 4 元/百万 = 0.004 元 = 4000 微元
+	// 1000 输出 token × 4 元/百万 = 0.004 元 = 4_000_000 纳元
 	w.Submit(model.LLMUsageLog{UserID: 1, ProviderModelID: 7, CompletionTokens: 1000, TotalTokens: 1000, CreatedAt: time.Now().UTC()})
 	w.Stop(context.Background())
 	logs, _, err := store.ListUsageLogs(context.Background(), model.UsageFilter{}, 1, 10)
 	if err != nil || len(logs) != 1 {
 		t.Fatalf("logs = %+v err=%v", logs, err)
 	}
-	if logs[0].CostVendorMicros != 4000 || logs[0].CostPlatformMicros != 4000 {
-		t.Fatalf("costs = %+v, want 4000/4000", logs[0])
+	row := logs[0]
+	if row.CostVendorNanos != 4_000_000 || row.CostPlatformNanos != 4_000_000 {
+		t.Fatalf("costs = %+v, want 4000000/4000000", row)
+	}
+	if row.PricingSource != model.PricingSourceComputed || row.PricingPeriod != "" ||
+		row.PriceID != 1 || row.FXRateMicros != billing.SameCurrencyRate {
+		t.Fatalf("pricing metadata = %+v, want computed/price=1/period=''/fx=1e6", row)
 	}
 	// 日聚合与明细同口径累加。
 	var summary model.DailyUsageSummary
@@ -238,8 +243,8 @@ func TestUsageWriter_StoresTwoCostColumns(t *testing.T) {
 	if err := read.First(&summary).Error; err != nil {
 		t.Fatalf("load daily summary: %v", err)
 	}
-	if summary.CostVendorMicros != 4000 || summary.CostPlatformMicros != 4000 || summary.Currency != "CNY" {
-		t.Fatalf("daily summary cost = %+v, want 4000/4000 CNY", summary)
+	if summary.CostVendorNanos != 4_000_000 || summary.CostPlatformNanos != 4_000_000 || summary.Currency != "CNY" {
+		t.Fatalf("daily summary cost = %+v, want 4000000/4000000 CNY", summary)
 	}
 }
 
@@ -253,8 +258,11 @@ func TestUsageWriter_BillingErrorStillWritesRow(t *testing.T) {
 	if err != nil || len(logs) != 1 {
 		t.Fatalf("row must survive billing failure: %+v err=%v", logs, err)
 	}
-	if logs[0].CostVendorMicros != 0 || logs[0].CostPlatformMicros != 0 {
+	if logs[0].CostVendorNanos != 0 || logs[0].CostPlatformNanos != 0 {
 		t.Fatalf("costs must be zero on failure: %+v", logs[0])
+	}
+	if logs[0].PricingSource != "" || logs[0].PriceID != 0 || logs[0].PricingPeriod != "" || logs[0].FXRateMicros != 0 {
+		t.Fatalf("pricing metadata must be zero on failure: %+v", logs[0])
 	}
 }
 
@@ -270,8 +278,12 @@ func TestUsageWriter_MissingRateKeepsVendorCost(t *testing.T) {
 	if err != nil || len(logs) != 1 {
 		t.Fatalf("logs = %+v err=%v", logs, err)
 	}
-	if logs[0].CostVendorMicros != 4000 || logs[0].CostPlatformMicros != 0 {
-		t.Fatalf("costs = %+v, want vendor=4000 platform=0", logs[0])
+	if logs[0].CostVendorNanos != 4_000_000 || logs[0].CostPlatformNanos != 0 {
+		t.Fatalf("costs = %+v, want vendor=4000000 platform=0", logs[0])
+	}
+	if logs[0].PricingSource != model.PricingSourceComputed || logs[0].PriceID != 1 ||
+		logs[0].FXRateMicros != 0 || logs[0].PricingPeriod != "" {
+		t.Fatalf("pricing metadata = %+v, want computed/price=1/fx=0/period=''", logs[0])
 	}
 }
 
@@ -289,8 +301,12 @@ func TestUsageWriter_ReportedCostPreferred(t *testing.T) {
 	if err != nil || len(logs) != 1 {
 		t.Fatalf("logs = %+v err=%v", logs, err)
 	}
-	if logs[0].CostVendorMicros != 500_000 || logs[0].CostPlatformMicros != 500_000 {
-		t.Fatalf("costs = %+v, want 500000/500000 from upstream report", logs[0])
+	if logs[0].CostVendorNanos != 500_000_000 || logs[0].CostPlatformNanos != 500_000_000 {
+		t.Fatalf("costs = %+v, want 500000000/500000000 from upstream report", logs[0])
+	}
+	if logs[0].PricingSource != model.PricingSourceUpstream || logs[0].PricingPeriod != "" ||
+		logs[0].PriceID != 1 || logs[0].FXRateMicros != billing.SameCurrencyRate {
+		t.Fatalf("pricing metadata = %+v, want upstream/price=1/period=''/fx=1e6", logs[0])
 	}
 }
 
@@ -305,8 +321,69 @@ func TestUsageWriter_NilBillerSkipsPricing(t *testing.T) {
 	if err != nil || len(logs) != 1 {
 		t.Fatalf("logs = %+v err=%v", logs, err)
 	}
-	if logs[0].CostVendorMicros != 0 || logs[0].CostPlatformMicros != 0 || logs[0].Currency != "" {
+	if logs[0].CostVendorNanos != 0 || logs[0].CostPlatformNanos != 0 || logs[0].Currency != "" {
 		t.Fatalf("costs = %+v, want all zero without biller", logs[0])
+	}
+	if logs[0].PricingSource != "" || logs[0].PriceID != 0 || logs[0].FXRateMicros != 0 {
+		t.Fatalf("pricing metadata must stay zero without biller: %+v", logs[0])
+	}
+}
+
+// peakSource 启用峰谷定价：工作日 09:00–12:00（UTC）为高峰，其余为空闲。
+type peakSource struct{}
+
+func (peakSource) Model(context.Context, uint) (billing.ModelInfo, error) {
+	return billing.ModelInfo{Currency: "CNY", EnablePeak: true}, nil
+}
+
+func (peakSource) Prices(context.Context, uint) ([]billing.DatedPrice, error) {
+	sched, _ := billing.ParsePeakSchedule(
+		`{"timezone":"UTC","windows":[{"days":[1,2,3,4,5],"start":"09:00","end":"12:00"}]}`)
+	return []billing.DatedPrice{{ID: 9, EffectiveAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Currency: "CNY",
+		Schedule: sched,
+		Base:     billing.BasePrice{Output: 4_000_000_000},
+		Rates: []billing.Rate{{
+			Component: billing.ComponentOutput, Period: "peak", AmountNanos: 8_000_000_000,
+		}}}}, nil
+}
+
+func (peakSource) Rate(context.Context, string, string) ([]billing.DatedRate, error) { return nil, nil }
+
+func (peakSource) Calendar(context.Context, time.Time, time.Time) (billing.Calendar, error) {
+	return billing.NewCalendar(nil), nil
+}
+
+func (peakSource) PlatformCurrency(context.Context) (string, error) { return "CNY", nil }
+
+// TestUsageWriter_PricingPeriodPersisted 覆盖启用峰谷时把实际时段（peak/offpeak）落库。
+func TestUsageWriter_PricingPeriodPersisted(t *testing.T) {
+	store, _ := newTestStore(t)
+	w := proxy.NewUsageWriter(store, 8, billing.NewEngine(peakSource{}, time.UTC))
+	w.Start()
+	// 2026-11-23 周一 10:00 UTC → 高峰；2026-11-21 周六 03:00 UTC → 空闲。
+	peakAt := time.Date(2026, 11, 23, 10, 0, 0, 0, time.UTC)
+	offAt := time.Date(2026, 11, 21, 3, 0, 0, 0, time.UTC)
+	for _, at := range []time.Time{peakAt, offAt} {
+		w.Submit(model.LLMUsageLog{UserID: 1, ProviderModelID: 7, CompletionTokens: 1000, TotalTokens: 1000, CreatedAt: at})
+	}
+	w.Stop(context.Background())
+	logs, _, err := store.ListUsageLogs(context.Background(), model.UsageFilter{}, 1, 10)
+	if err != nil || len(logs) != 2 {
+		t.Fatalf("logs = %+v err=%v", logs, err)
+	}
+	byPeriod := map[string]model.LLMUsageLog{}
+	for _, row := range logs {
+		byPeriod[row.PricingPeriod] = row
+	}
+	peak, ok := byPeriod[model.PricingPeriodPeak]
+	if !ok || peak.CostVendorNanos != 8_000_000 || peak.PriceID != 9 ||
+		peak.PricingSource != model.PricingSourceComputed || peak.FXRateMicros != billing.SameCurrencyRate {
+		t.Fatalf("peak row = %+v, want period=peak cost=8000000 price=9 computed fx=1e6", peak)
+	}
+	offpeak, ok := byPeriod[model.PricingPeriodOffpeak]
+	if !ok || offpeak.CostVendorNanos != 4_000_000 || offpeak.PriceID != 9 ||
+		offpeak.PricingSource != model.PricingSourceComputed || offpeak.FXRateMicros != billing.SameCurrencyRate {
+		t.Fatalf("offpeak row = %+v, want period=offpeak cost=4000000 price=9 computed fx=1e6", offpeak)
 	}
 }
 
