@@ -44,6 +44,27 @@ type DiscoverResult = {
   message?: string;
 };
 
+// createModelGroup 创建模型组：后端拒绝同一组混用无凭据 0 与真实凭据，
+// 混合选择时先按正数凭据建组，再给新建模型组补一条 credential_id=0 的变体。
+async function createModelGroup(fields: Record<string, unknown>, credentialIDs: number[]): Promise<void> {
+  const positiveIDs = credentialIDs.filter((id) => id > 0);
+  const mixed = credentialIDs.includes(0) && positiveIDs.length > 0;
+  const res = await api<{ models?: Array<{ id: number }> }>("/admin/provider-model-groups", {
+    method: "POST",
+    body: JSON.stringify({
+      ...fields,
+      credential_ids: mixed ? positiveIDs : credentialIDs,
+    }),
+  });
+  if (!mixed) return;
+  const repID = res.models?.[0]?.id;
+  if (repID === undefined) throw new Error("created model group returned no models");
+  await api("/admin/provider-model-groups/" + repID + "/variants", {
+    method: "POST",
+    body: JSON.stringify({ credential_id: 0 }),
+  });
+}
+
 export function ProviderDrawer({ group, onClose }: { group: ProviderGroup | null; onClose: () => void }) {
   const { t } = useI18n();
   const toast = useToast();
@@ -284,21 +305,20 @@ export function ProviderDrawer({ group, onClose }: { group: ProviderGroup | null
         }
       }
 
-      const failedOps = await runBatch(ops, (op) => op());
-      const failedCreates = await runBatch(newModels, (fields) =>
-        api("/admin/provider-model-groups", {
-          method: "POST",
-          body: JSON.stringify({ ...fields, credential_ids: credIDs }),
-        }),
-      );
+      const opsResult = await runBatch(ops, (op) => op());
+      const createsResult = await runBatch(newModels, (fields) => createModelGroup(fields, credIDs));
 
       await client.invalidateQueries({ queryKey: ["provider-models"] });
       await client.invalidateQueries({ queryKey: ["credentials"] });
 
-      const failed = failedOps + failedCreates;
+      const failed = opsResult.failed + createsResult.failed;
       const total = ops.length + newModels.length;
       if (failed > 0) {
-        setError(t("provider.batchFailed", { failed, total }));
+        const firstError = opsResult.firstError ?? createsResult.firstError;
+        const message =
+          t("provider.batchFailed", { failed, total }) + (firstError ? `: ${firstError}` : "");
+        setError(message);
+        toast(message);
         return;
       }
       onClose();

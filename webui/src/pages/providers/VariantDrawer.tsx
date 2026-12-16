@@ -11,10 +11,12 @@ import { api } from "@/lib/api";
 export function VariantDrawer({
   model,
   credentials,
+  noCredentialAvailable = true,
   onClose,
 }: {
   model: ProviderModel;
   credentials: Credential[];
+  noCredentialAvailable?: boolean;
   onClose: () => void;
 }) {
   const { t } = useI18n();
@@ -24,6 +26,7 @@ export function VariantDrawer({
   const [enabled, setEnabled] = useState(model.enabled);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const currentInList = credentials.some((c) => c.id === model.credential_id);
 
   async function submit() {
     setError("");
@@ -61,12 +64,17 @@ export function VariantDrawer({
             onChange={(e) => setCredentialID(Number(e.target.value))}
             data-testid="variant-credential"
           >
-            <option value="0">{t("provider.noCredential")}</option>
+            {model.credential_id === 0 || noCredentialAvailable ? (
+              <option value="0">{t("provider.noCredential")}</option>
+            ) : null}
             {credentials.map((c) => (
               <option key={c.id} value={String(c.id)}>
                 {c.name}
               </option>
             ))}
+            {model.credential_id > 0 && !currentInList ? (
+              <option value={String(model.credential_id)}>#{model.credential_id}</option>
+            ) : null}
           </Select>
         </Field>
         <Field label={t("model.url")}>

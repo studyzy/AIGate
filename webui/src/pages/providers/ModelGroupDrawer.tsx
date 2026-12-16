@@ -64,6 +64,12 @@ export function ModelVariants({ group, credentials }: { group: ModelGroup; crede
     ...(usedCreds.has(0) ? [] : [{ id: 0, label: t("provider.noCredential") }]),
   ];
   const selectedAdd = addCred !== null && options.some((o) => o.id === addCred) ? addCred : (options[0]?.id ?? null);
+  const editingOtherCreds = editing
+    ? new Set(group.rows.filter((r) => r.id !== editing.id).map((r) => r.credential_id))
+    : new Set<number>();
+  const editingCredentials = editing
+    ? credentials.filter((c) => c.id === editing.credential_id || !editingOtherCreds.has(c.id))
+    : [];
 
   async function addVariant() {
     if (selectedAdd === null) return;
@@ -115,10 +121,11 @@ export function ModelVariants({ group, credentials }: { group: ModelGroup; crede
 
       <div className="flex items-center gap-2">
         <Select
+          aria-label={t("provider.selectCredential")}
           value={selectedAdd === null ? "" : String(selectedAdd)}
           onChange={(e) => setAddCred(Number(e.target.value))}
           disabled={selectedAdd === null || adding}
-          data-testid={"add-variant-credential-" + group.key}
+          data-testid={"add-variant-credential-" + group.rep.id}
         >
           {options.length === 0 ? <option value="">{t("common.empty")}</option> : null}
           {options.map((o) => (
@@ -133,7 +140,13 @@ export function ModelVariants({ group, credentials }: { group: ModelGroup; crede
       </div>
 
       {editing ? (
-        <VariantDrawer key={editing.id} model={editing} credentials={credentials} onClose={() => setEditing(null)} />
+        <VariantDrawer
+          key={editing.id}
+          model={editing}
+          credentials={editingCredentials}
+          noCredentialAvailable={editing.credential_id === 0 || !editingOtherCreds.has(0)}
+          onClose={() => setEditing(null)}
+        />
       ) : null}
       <ConfirmDialog
         open={deleting !== null}

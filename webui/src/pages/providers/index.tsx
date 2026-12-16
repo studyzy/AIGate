@@ -53,7 +53,7 @@ export function ProvidersPage() {
 
   const groups = useMemo(() => groupByProvider(models.data?.models ?? []), [models.data]);
   const allModelGroups = useMemo(() => groups.flatMap((g) => groupProviderModels(g)), [groups]);
-  const editingProvider = editingProviderKey ? (groups.find((g) => g.key === editingProviderKey) ?? null) : null;
+  const editingProvider = editingProviderKey !== null ? (groups.find((g) => g.key === editingProviderKey) ?? null) : null;
   const editingGroup = editingGroupKey ? (allModelGroups.find((mg) => mg.key === editingGroupKey) ?? null) : null;
   const pricingGroup = pricingGroupKey ? (allModelGroups.find((mg) => mg.key === pricingGroupKey) ?? null) : null;
   const deletingProvider = deletingProviderKey ? (groups.find((g) => g.key === deletingProviderKey) ?? null) : null;
@@ -85,10 +85,12 @@ export function ProvidersPage() {
 
   async function deleteProviderModels(target: ProviderGroup) {
     const ids = target.models.map((m) => m.id);
-    const failed = await runBatch(ids, (id) => api("/admin/provider-models/" + id, { method: "DELETE" }));
+    const { failed, firstError } = await runBatch(ids, (id) => api("/admin/provider-models/" + id, { method: "DELETE" }));
     await client.invalidateQueries({ queryKey: ["provider-models"] });
     setDeletingProviderKey(null);
-    if (failed > 0) toast(t("provider.batchFailed", { failed, total: ids.length }));
+    if (failed > 0) {
+      toast(t("provider.batchFailed", { failed, total: ids.length }) + (firstError ? `: ${firstError}` : ""));
+    }
   }
 
   async function deleteModelGroup(target: ModelGroup) {
@@ -102,11 +104,13 @@ export function ProvidersPage() {
   }
 
   async function setEnabledAll(ids: number[], enabled: boolean) {
-    const failed = await runBatch(ids, (id) =>
+    const { failed, firstError } = await runBatch(ids, (id) =>
       api("/admin/provider-models/" + id, { method: "PUT", body: JSON.stringify({ enabled }) }),
     );
     await client.invalidateQueries({ queryKey: ["provider-models"] });
-    if (failed > 0) toast(t("provider.batchFailed", { failed, total: ids.length }));
+    if (failed > 0) {
+      toast(t("provider.batchFailed", { failed, total: ids.length }) + (firstError ? `: ${firstError}` : ""));
+    }
   }
 
   const loading = models.isLoading || credentials.isLoading;

@@ -60,13 +60,68 @@ const baseModels: ProviderModel[] = [
   row({ id: 12, model_id: "gpt-mini", model_name: "GPT Mini", credential_id: 1 }),
 ];
 
-function installApi(models: ProviderModel[] = baseModels, prices: unknown[] = []) {
+type InstallApiOptions = { failCreateGroup?: string };
+
+function installApi(
+  models: ProviderModel[] = baseModels,
+  prices: unknown[] = [],
+  options: InstallApiOptions = {},
+) {
+  let currentModels = models.slice();
+  let nextCreatedID = 1000;
   vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
-    if (path === "/admin/provider-models" && method === "GET") return Promise.resolve({ models });
+    const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : null;
+    const rejectUnknown = () => Promise.reject(new Error(`unexpected API call: ${method} ${path}`));
+
+    if (path === "/admin/provider-models" && method === "GET") return Promise.resolve({ models: currentModels });
     if (path === "/admin/credentials" && method === "GET") return Promise.resolve({ credentials });
-    if (path === "/admin/provider-models/12/prices" && method === "GET") return Promise.resolve({ prices });
-    return Promise.resolve({});
+    if (path === "/admin/provider-models/discover" && method === "POST") {
+      return Promise.resolve({ ok: true, models: ["discovered-model"] });
+    }
+    if (/^\/admin\/provider-models\/\d+\/prices$/.test(path) && method === "GET") {
+      return Promise.resolve({ prices });
+    }
+    if (/^\/admin\/provider-models\/\d+\/connectivity$/.test(path) && method === "POST") {
+      return Promise.resolve({ ok: true, latency_ms: 12 });
+    }
+    const modelMatch = path.match(/^\/admin\/provider-models\/(\d+)$/);
+    if (modelMatch) {
+      const id = Number(modelMatch[1]);
+      if (method === "PUT" && body) {
+        const patch = body as Partial<ProviderModel>;
+        currentModels = currentModels.map((m) => (m.id === id ? { ...m, ...patch } : m));
+        return Promise.resolve({});
+      }
+      if (method === "DELETE") {
+        currentModels = currentModels.filter((m) => m.id !== id);
+        return Promise.resolve({});
+      }
+    }
+    if (path === "/admin/provider-model-groups" && method === "POST") {
+      if (options.failCreateGroup) return Promise.reject(new Error(options.failCreateGroup));
+      const rawIDs = body?.credential_ids;
+      const credIDs = Array.isArray(rawIDs) ? rawIDs.map(Number) : [];
+      const created = credIDs.map((credID) => ({
+        ...(body ?? {}),
+        id: nextCreatedID++,
+        credential_id: credID,
+      }));
+      return Promise.resolve({ models: created });
+    }
+    if (/^\/admin\/provider-model-groups\/\d+$/.test(path) && (method === "PUT" || method === "DELETE")) {
+      return Promise.resolve({});
+    }
+    if (/^\/admin\/provider-model-groups\/\d+\/variants$/.test(path) && method === "POST") {
+      return Promise.resolve({});
+    }
+    if (/^\/admin\/provider-model-groups\/\d+\/prices$/.test(path) && method === "POST") {
+      return Promise.resolve({});
+    }
+    if (/^\/admin\/provider-model-groups\/\d+\/prices\/\d+$/.test(path) && method === "DELETE") {
+      return Promise.resolve({});
+    }
+    return rejectUnknown();
   });
 }
 
@@ -212,8 +267,8 @@ describe("ProvidersPage", () => {
     expect(screen.getByTestId("variant-row-11")).toBeTruthy();
 
     // 下拉排除组内已用凭据，只留下 cred-three 与无凭据。
-    const addSelect = document.querySelector('[data-testid^="add-variant-credential-"]') as HTMLSelectElement;
-    expect(addSelect).toBeTruthy();
+    const addSelect = screen.getByTestId("add-variant-credential-10") as HTMLSelectElement;
+    expect(addSelect.getAttribute("aria-label")).toBe("Select credential");
     const optionLabels = [...addSelect.options].map((o) => o.textContent);
     expect(optionLabels).toEqual(["cred-three", "No credential (local, no auth)"]);
     fireEvent.change(addSelect, { target: { value: "3" } });
@@ -222,9 +277,16 @@ describe("ProvidersPage", () => {
       expect(apiCalls("/admin/provider-model-groups/10/variants", "POST")).toEqual([{ credential_id: 3 }]);
     });
 
-    // 编辑单条变体只走行级 PUT。
+    // 编辑单条变体只走行级 PUT；凭据下拉排除同组其他行已用的 cred-one，保留当前值。
     fireEvent.click(within(screen.getByTestId("variant-row-11")).getByRole("button", { name: "Edit" }));
     const variantDrawer = await screen.findByRole("dialog", { name: "Edit credential variant" });
+    const variantCredential = within(variantDrawer).getByTestId("variant-credential") as HTMLSelectElement;
+    expect([...variantCredential.options].map((o) => o.textContent)).toEqual([
+      "No credential (local, no auth)",
+      "cred-two",
+      "cred-three",
+    ]);
+    expect(variantCredential.value).toBe("2");
     fireEvent.change(within(variantDrawer).getByTestId("variant-url"), { target: { value: "http://changed/v1" } });
     fireEvent.click(within(variantDrawer).getByRole("button", { name: "Save" }));
     await waitFor(() => {
@@ -282,5 +344,181 @@ describe("ProvidersPage", () => {
     await waitFor(() => {
       expect(apiCalls("/admin/provider-model-groups/12/prices/99", "DELETE")).toEqual([{}]);
     });
+  });
+
+  it("fetches discovered models with credential_id and without api_key", async () => {
+    renderPage();
+    await screen.findByTestId("provider-row-openai");
+
+    fireEvent.click(screen.getByRole("button", { name: "New provider" }));
+    const drawer = await screen.findByRole("dialog", { name: "New provider" });
+    fireEvent.change(within(drawer).getByTestId("provider-input"), { target: { value: "new-prov" } });
+    fireEvent.change(within(drawer).getByLabelText("Endpoint"), { target: { value: "http://new/v1" } });
+
+    // 未选择凭据时拒绝拉取并显示必选错误。
+    fireEvent.click(within(drawer).getByRole("button", { name: "Fetch models" }));
+    await waitFor(() => {
+      const errors = [...drawer.querySelectorAll("p.text-red-600")].map((el) => el.textContent);
+      expect(errors).toContain("Select at least one credential (or No credential)");
+    });
+    expect(apiCalls("/admin/provider-models/discover", "POST")).toHaveLength(0);
+
+    // 选择「无凭据」时显式发送 credential_id: 0。
+    fireEvent.click(within(drawer).getByTestId("provider-credential-none"));
+    fireEvent.click(within(drawer).getByRole("button", { name: "Fetch models" }));
+    await waitFor(() => {
+      expect(apiCalls("/admin/provider-models/discover", "POST")).toEqual([
+        { model_type: "openai-completions", url: "http://new/v1", credential_id: 0 },
+      ]);
+    });
+    await waitFor(() => {
+      const fetchButton = within(drawer).getByRole("button", { name: "Fetch models" }) as HTMLButtonElement;
+      expect(fetchButton.disabled).toBe(false);
+    });
+
+    // 选择真实凭据时只传 credential_id，绝不携带明文 api_key。
+    fireEvent.click(within(drawer).getByTestId("provider-credential-1"));
+    fireEvent.click(within(drawer).getByRole("button", { name: "Fetch models" }));
+    await waitFor(() => {
+      const calls = apiCalls("/admin/provider-models/discover", "POST");
+      expect(calls).toHaveLength(2);
+      expect(calls[1]).toEqual({ model_type: "openai-completions", url: "http://new/v1", credential_id: 1 });
+      expect(calls[1]).not.toHaveProperty("api_key");
+    });
+  });
+
+  it("creates a no-credential provider with credential_ids [0]", async () => {
+    renderPage();
+    await screen.findByTestId("provider-row-openai");
+    fireEvent.click(screen.getByRole("button", { name: "New provider" }));
+    const drawer = await screen.findByRole("dialog", { name: "New provider" });
+    fireEvent.change(within(drawer).getByTestId("provider-input"), { target: { value: "local-prov" } });
+    fireEvent.change(within(drawer).getByLabelText("Endpoint"), { target: { value: "http://local/v1" } });
+    fireEvent.click(within(drawer).getByRole("button", { name: "Add model" }));
+    fireEvent.change(within(drawer).getByTestId("manual-model-id"), { target: { value: "local-model" } });
+    fireEvent.click(within(drawer).getByRole("button", { name: "Add" }));
+    await within(drawer).findByTestId("provider-credential-none");
+    fireEvent.click(within(drawer).getByTestId("provider-credential-none"));
+    fireEvent.click(within(drawer).getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      const calls = apiCalls("/admin/provider-model-groups", "POST");
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toMatchObject({
+        provider: "local-prov",
+        model_id: "local-model",
+        credential_ids: [0],
+      });
+    });
+    expect(
+      vi.mocked(api).mock.calls.filter(([p]) => String(p).includes("/variants")),
+    ).toHaveLength(0);
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "New provider" })).toBeNull();
+    });
+  });
+
+  it("batches provider rename, endpoint, and model type updates when editing", async () => {
+    renderPage();
+    await expandProvider();
+    const providerRow = screen.getByTestId("provider-row-openai");
+    fireEvent.click(within(providerRow).getByRole("button", { name: "Edit" }));
+    const drawer = await screen.findByRole("dialog", { name: "Edit provider" });
+
+    fireEvent.change(within(drawer).getByTestId("provider-input"), { target: { value: "renamed" } });
+    fireEvent.change(within(drawer).getByLabelText("Endpoint"), { target: { value: "http://renamed/v1" } });
+    fireEvent.change(within(drawer).getByLabelText("Model type"), { target: { value: "anthropic-messages" } });
+    fireEvent.click(within(drawer).getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      for (const id of [10, 11, 12]) {
+        expect(apiCalls("/admin/provider-models/" + id, "PUT")).toEqual([
+          { provider: "renamed" },
+          { url: "http://renamed/v1" },
+        ]);
+      }
+      expect(apiCalls("/admin/provider-model-groups/10", "PUT")).toEqual([{ model_type: "anthropic-messages" }]);
+      expect(apiCalls("/admin/provider-model-groups/12", "PUT")).toEqual([{ model_type: "anthropic-messages" }]);
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Edit provider" })).toBeNull();
+    });
+  });
+
+  it("splits mixed no-credential and real credentials when adding a model while editing", async () => {
+    renderPage();
+    await expandProvider();
+    const providerRow = screen.getByTestId("provider-row-openai");
+    fireEvent.click(within(providerRow).getByRole("button", { name: "Edit" }));
+    const drawer = await screen.findByRole("dialog", { name: "Edit provider" });
+
+    await within(drawer).findByTestId("provider-credential-none");
+    fireEvent.click(within(drawer).getByTestId("provider-credential-none"));
+    fireEvent.click(within(drawer).getByRole("button", { name: "Add model" }));
+    fireEvent.change(within(drawer).getByTestId("manual-model-id"), { target: { value: "gpt-new" } });
+    fireEvent.click(within(drawer).getByRole("button", { name: "Add" }));
+    fireEvent.click(within(drawer).getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      const calls = apiCalls("/admin/provider-model-groups", "POST");
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toMatchObject({
+        provider: "openai",
+        model_id: "gpt-new",
+        credential_ids: [1, 2],
+      });
+      expect(calls[0].credential_ids).not.toContain(0);
+    });
+    await waitFor(() => {
+      expect(apiCalls("/admin/provider-model-groups/1000/variants", "POST")).toEqual([{ credential_id: 0 }]);
+    });
+    expect(apiCalls("/admin/provider-model-groups/10/variants", "POST")).toEqual([{ credential_id: 0 }]);
+    expect(apiCalls("/admin/provider-model-groups/12/variants", "POST")).toEqual([{ credential_id: 0 }]);
+  });
+
+  it("shows batch failures via toast and inline error with the first error message", async () => {
+    installApi(baseModels, [], { failCreateGroup: "group create failed" });
+    renderPage();
+    await screen.findByTestId("provider-row-openai");
+    fireEvent.click(screen.getByRole("button", { name: "New provider" }));
+    const drawer = await screen.findByRole("dialog", { name: "New provider" });
+    fireEvent.change(within(drawer).getByTestId("provider-input"), { target: { value: "new-prov" } });
+    fireEvent.change(within(drawer).getByLabelText("Endpoint"), { target: { value: "http://new/v1" } });
+    fireEvent.click(within(drawer).getByRole("button", { name: "Add model" }));
+    fireEvent.change(within(drawer).getByTestId("manual-model-id"), { target: { value: "new-model" } });
+    fireEvent.click(within(drawer).getByRole("button", { name: "Add" }));
+    await within(drawer).findByTestId("provider-credential-1");
+    fireEvent.click(within(drawer).getByTestId("provider-credential-1"));
+    fireEvent.click(within(drawer).getByRole("button", { name: "Save" }));
+
+    const message = "1 of 1 operations failed: group create failed";
+    await waitFor(() => {
+      expect(screen.getAllByText(message).length).toBeGreaterThanOrEqual(2);
+    });
+    expect(within(drawer).getByText(message)).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "New provider" })).not.toBeNull();
+  });
+
+  it("keeps the batch failure toast visible after a successful rename unmounts the drawer", async () => {
+    installApi(baseModels, [], { failCreateGroup: "group create failed" });
+    renderPage();
+    await expandProvider();
+    const providerRow = screen.getByTestId("provider-row-openai");
+    fireEvent.click(within(providerRow).getByRole("button", { name: "Edit" }));
+    const drawer = await screen.findByRole("dialog", { name: "Edit provider" });
+    fireEvent.change(within(drawer).getByTestId("provider-input"), { target: { value: "renamed" } });
+    fireEvent.click(within(drawer).getByRole("button", { name: "Add model" }));
+    fireEvent.change(within(drawer).getByTestId("manual-model-id"), { target: { value: "gpt-new" } });
+    fireEvent.click(within(drawer).getByRole("button", { name: "Add" }));
+    fireEvent.click(within(drawer).getByRole("button", { name: "Save" }));
+
+    const message = "1 of 4 operations failed: group create failed";
+    await waitFor(() => {
+      expect(screen.getAllByText(message).length).toBeGreaterThan(0);
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Edit provider" })).toBeNull();
+    });
+    expect(screen.getByText(message)).toBeTruthy();
   });
 });

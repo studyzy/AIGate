@@ -27,7 +27,6 @@ export const en = {
   "provider.existingModels": "Existing models ({count})",
   "provider.existing": "already added",
   "provider.credentialList": "Credentials",
-  "provider.addCredential": "Add credential",
   "provider.selectCredential": "Select credential",
   "provider.noCredential": "No credential (local, no auth)",
   "provider.selectCredentialRequired": "Select at least one credential (or No credential)",

@@ -28,7 +28,6 @@ export const zhCN: Record<MessageKey, string> = {
   "provider.existingModels": "现有模型（{count}）",
   "provider.existing": "已添加",
   "provider.credentialList": "凭据",
-  "provider.addCredential": "添加凭据",
   "provider.selectCredential": "选择凭据",
   "provider.noCredential": "无凭据（本地内网免认证）",
   "provider.selectCredentialRequired": "请至少选择一个凭据，或选择「无凭据（本地内网免认证）」",
