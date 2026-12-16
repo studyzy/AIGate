@@ -386,3 +386,88 @@ func TestEnsureAutoServiceModelDisplayNameFallback(t *testing.T) {
 		t.Fatalf("display name = %q, want model_id fallback", svc.DisplayName)
 	}
 }
+
+func TestDeleteProviderModelCleansAutoTargetsAndKeepsManualRefusal(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+	rows := []model.ProviderModel{{
+		Provider: "p", ModelID: "m", ModelName: "M", URL: "https://up/v1", CredentialID: 1,
+		ModelType: model.ModelTypeOpenAI, QuotaDay: -1, Enabled: true,
+	}}
+	if err := store.CreateProviderModelGroup(ctx, rows, nil); err != nil {
+		t.Fatalf("create group: %v", err)
+	}
+	svc, _ := store.GetServiceModelByNameKey(ctx, "p-m")
+	if err := store.DeleteProviderModel(ctx, rows[0].ID); err != nil {
+		t.Fatalf("DeleteProviderModel: %v", err)
+	}
+	if _, err := store.GetServiceModel(ctx, svc.ID); err != nil {
+		t.Fatalf("service model should remain: %v", err)
+	}
+	targets, _ := store.ListServiceModelTargets(ctx, svc.ID)
+	if len(targets) != 0 {
+		t.Fatalf("auto targets not cleaned: %+v", targets)
+	}
+
+	pm := mustCreateProviderModel(t, store, "manual-up")
+	other := mustCreateServiceModel(t, store, "manual-svc")
+	manual := &model.ServiceModelTarget{ServiceModelID: other.ID, ProviderModelID: pm.ID,
+		Scope: model.RouterScopeGlobal, Enabled: true}
+	if err := store.CreateServiceModelTarget(ctx, manual); err != nil {
+		t.Fatalf("create manual target: %v", err)
+	}
+	err := store.DeleteProviderModel(ctx, pm.ID)
+	var refErr *model.ProviderModelTargetRefsError
+	if !errors.As(err, &refErr) || refErr.Count != 1 {
+		t.Fatalf("DeleteProviderModel err = %v, want ProviderModelTargetRefsError{1}", err)
+	}
+	if _, gerr := store.GetProviderModel(ctx, pm.ID); gerr != nil {
+		t.Fatalf("provider model should still exist: %v", gerr)
+	}
+}
+
+func TestDeleteProviderModelGroupCleansAutoTargets(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+	rows := []model.ProviderModel{{Provider: "g", ModelID: "m", ModelName: "M", URL: "https://up/v1",
+		CredentialID: 1, ModelType: model.ModelTypeOpenAI, QuotaDay: -1, Enabled: true}}
+	if err := store.CreateProviderModelGroup(ctx, rows, nil); err != nil {
+		t.Fatalf("create group: %v", err)
+	}
+	if _, err := store.DeleteProviderModelGroup(ctx, rows[0].ID); err != nil {
+		t.Fatalf("DeleteProviderModelGroup: %v", err)
+	}
+	svc, _ := store.GetServiceModelByNameKey(ctx, "g-m")
+	targets, _ := store.ListServiceModelTargets(ctx, svc.ID)
+	if len(targets) != 0 {
+		t.Fatalf("auto targets not cleaned: %+v", targets)
+	}
+}
+
+func TestRenameProviderModelSyncsAutoKey(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+	rows := []model.ProviderModel{{Provider: "old", ModelID: "m1", ModelName: "M", URL: "https://up/v1",
+		CredentialID: 1, ModelType: model.ModelTypeOpenAI, QuotaDay: -1, Enabled: true}}
+	if err := store.CreateProviderModelGroup(ctx, rows, nil); err != nil {
+		t.Fatalf("create group: %v", err)
+	}
+	svc, _ := store.GetServiceModelByNameKey(ctx, "old-m1")
+	oldKey := *svc.AutoKey
+	if _, err := store.UpdateProviderModel(ctx, rows[0].ID, map[string]any{"provider": "new", "model_id": "m2"}); err != nil {
+		t.Fatalf("UpdateProviderModel: %v", err)
+	}
+	got, _ := store.GetServiceModel(ctx, svc.ID)
+	if got.AutoKey == nil || *got.AutoKey != model.AutoServiceModelKey("new", "m2") ||
+		*got.AutoKey == oldKey || got.Name != "old/m1" {
+		t.Fatalf("auto key/name after rename = %+v", got)
+	}
+	created, err := store.AddProviderModelVariant(ctx, rows[0].ID, 2, "", true)
+	if err != nil {
+		t.Fatalf("AddProviderModelVariant after rename: %v", err)
+	}
+	targets, _ := store.ListServiceModelTargets(ctx, svc.ID)
+	if len(targets) != 2 || targets[1].ProviderModelID != created.ID {
+		t.Fatalf("targets after rename = %+v", targets)
+	}
+}

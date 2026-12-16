@@ -19,6 +19,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"unicode/utf8"
 
@@ -162,4 +163,69 @@ func (s *Store) EnsureAutoServiceModelForGroup(ctx context.Context, provider, mo
 		return err
 	})
 	return out, err
+}
+
+// ProviderModelTargetRefsError 表示上游模型仍被手工候选边引用，拒绝删除。
+type ProviderModelTargetRefsError struct{ Count int64 }
+
+func (e *ProviderModelTargetRefsError) Error() string {
+	return fmt.Sprintf("provider model is referenced by %d service model target(s)", e.Count)
+}
+
+// CreateProviderModelWithAutoServiceModel 单事务内创建上游行、补零值并 ensure 自动路由实例。
+func (s *Store) CreateProviderModelWithAutoServiceModel(
+	ctx context.Context, m *ProviderModel, zeroPatch map[string]any,
+) error {
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(m).Error; err != nil {
+			return fmt.Errorf("create provider model: %w", err)
+		}
+		if len(zeroPatch) > 0 {
+			if err := tx.Model(&ProviderModel{}).Where("id = ?", m.ID).Updates(zeroPatch).Error; err != nil {
+				return fmt.Errorf("patch provider model: %w", err)
+			}
+			if err := tx.First(m, m.ID).Error; err != nil {
+				return fmt.Errorf("reload provider model: %w", err)
+			}
+		}
+		res, err := ensureAutoServiceModelsTx(tx, []ProviderModel{*m})
+		if err != nil {
+			return err
+		}
+		if res.Skipped {
+			slog.Warn("auto service model skipped: name key already taken",
+				"provider", m.Provider, "model_id", m.ModelID)
+		}
+		return nil
+	})
+}
+
+// syncAutoServiceModelKeyTx 在上游 provider/model_id 重命名时把自动路由实例的归属键迁到新组合。
+// 不改路由实例名、不迁移候选边；新 key 已被占用只告警。
+func syncAutoServiceModelKeyTx(tx *gorm.DB, oldProvider, oldModelID, newProvider, newModelID string) error {
+	oldKey := AutoServiceModelKey(oldProvider, oldModelID)
+	newKey := AutoServiceModelKey(newProvider, newModelID)
+	if oldKey == newKey {
+		return nil
+	}
+	var svc ServiceModel
+	if err := tx.Where("auto_key = ?", oldKey).First(&svc).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		return fmt.Errorf("find auto service model for rename: %w", err)
+	}
+	var clash int64
+	if err := tx.Model(&ServiceModel{}).Where("auto_key = ? AND id <> ?", newKey, svc.ID).Count(&clash).Error; err != nil {
+		return fmt.Errorf("check auto service model key clash: %w", err)
+	}
+	if clash > 0 {
+		slog.Warn("auto service model key not migrated: new key already taken",
+			"service_model_id", svc.ID, "provider", newProvider, "model_id", newModelID)
+		return nil
+	}
+	if err := tx.Model(&ServiceModel{}).Where("id = ?", svc.ID).Update("auto_key", newKey).Error; err != nil {
+		return fmt.Errorf("sync auto service model key: %w", err)
+	}
+	return nil
 }

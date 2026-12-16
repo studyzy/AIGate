@@ -325,6 +325,50 @@ func TestModelGroups_DeleteAndValidation(t *testing.T) {
 	assertStatus(t, status, http.StatusNotFound, raw)
 }
 
+// TestModelGroups_CreateAutoCreatesServiceModelAndDeleteCleansAutoTargets 覆盖模型组创建自动生成路由实例与
+// 自动候选边（routing_strategy=simple-shuffle、target auto_created=true），删除模型组后自动边被清理且请求成功。
+func TestModelGroups_CreateAutoCreatesServiceModelAndDeleteCleansAutoTargets(t *testing.T) {
+	srv, _, adminToken := newAdminServer(t)
+	c1 := createCredential(t, srv, adminToken, "auto-c1", []map[string]any{headerSecret("api_key", "sk-1")}, nil)
+
+	status, raw := doRequest(t, srv, http.MethodPost, "/admin/provider-model-groups", adminToken,
+		createGroupReqForModel("gpt-auto", []uint{c1.ID}))
+	assertStatus(t, status, http.StatusCreated, raw)
+	group := mustDecode[modelGroupResp](t, raw).Models
+
+	status, raw = doRequest(t, srv, http.MethodGet, "/admin/service-models", adminToken, nil)
+	assertStatus(t, status, http.StatusOK, raw)
+	list := mustDecode[serviceModelListResp](t, raw)
+	var svc *serviceModelResp
+	for i := range list.ServiceModels {
+		if list.ServiceModels[i].Name == "openai/gpt-auto" {
+			svc = &list.ServiceModels[i]
+		}
+	}
+	if svc == nil {
+		t.Fatalf("auto service model openai/gpt-auto not created: %+v", list.ServiceModels)
+	}
+	if svc.RoutingStrategy != "simple-shuffle" {
+		t.Fatalf("routing_strategy = %q, want simple-shuffle", svc.RoutingStrategy)
+	}
+
+	targetsPath := "/admin/service-models/" + itoa(svc.ID) + "/targets"
+	status, raw = doRequest(t, srv, http.MethodGet, targetsPath, adminToken, nil)
+	assertStatus(t, status, http.StatusOK, raw)
+	targets := mustDecode[serviceModelTargetsResp](t, raw).Targets
+	if len(targets) != 1 || !targets[0].AutoCreated {
+		t.Fatalf("auto targets = %+v, want one auto_created=true", targets)
+	}
+
+	status, raw = doRequest(t, srv, http.MethodDelete, "/admin/provider-model-groups/"+itoa(group[0].ID), adminToken, nil)
+	assertStatus(t, status, http.StatusOK, raw)
+	status, raw = doRequest(t, srv, http.MethodGet, targetsPath, adminToken, nil)
+	assertStatus(t, status, http.StatusOK, raw)
+	if left := mustDecode[serviceModelTargetsResp](t, raw).Targets; len(left) != 0 {
+		t.Fatalf("auto targets after group delete = %+v, want empty", left)
+	}
+}
+
 // TestModelGroups_CreateRejectsDuplicateGroup 覆盖 POST 仅创建新组：同 (provider, model_id) 已存在返回 409。
 func TestModelGroups_CreateRejectsDuplicateGroup(t *testing.T) {
 	srv, _, adminToken := newAdminServer(t)

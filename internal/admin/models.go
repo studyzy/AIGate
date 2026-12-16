@@ -15,6 +15,7 @@ package admin
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -201,19 +202,11 @@ func handleCreateModel(store *model.Store, src *billing.StoreSource) http.Handle
 		if req.CredentialID != nil {
 			m.CredentialID = *req.CredentialID
 		}
-		if err := store.CreateProviderModel(r.Context(), m); err != nil {
+		// 单事务内创建上游行、补写零值并 ensure 自动路由实例（带 default 标签的零值字段在
+		// INSERT 时会被 GORM 跳过，enabled=false / quota_day=0 / use_upstream_cost=false 需定向更新）。
+		if err := store.CreateProviderModelWithAutoServiceModel(r.Context(), m, patch); err != nil {
 			writeInternalError(w, err)
 			return
-		}
-		// 带 default 标签的零值字段在 INSERT 时会被 GORM 跳过（enabled=false / quota_day=0）：
-		// 显式给出这些零值的请求补一次定向更新，避免落成库默认值（use_upstream_cost=false 同理）。
-		if len(patch) > 0 {
-			updated, err := store.UpdateProviderModel(r.Context(), m.ID, patch)
-			if err != nil {
-				writeInternalError(w, err)
-				return
-			}
-			m = updated
 		}
 		// 新模型的计价配置即刻对数据面生效（没有自动失效钩子）。
 		invalidateModel(src, m.ID)
@@ -364,19 +357,14 @@ func handleDeleteModel(store *model.Store, src *billing.StoreSource) http.Handle
 			writeLookupError(w, err, "model")
 			return
 		}
-		// 引用检查：被下游名的关联边引用的上游删除后，该下游名会在数据面静默变成
-		// 「无可用上游」，必须由管理员先解除引用。
-		targets, err := store.CountProviderModelTargets(r.Context(), id)
-		if err != nil {
-			writeInternalError(w, err)
-			return
-		}
-		if targets > 0 {
-			httpx.WriteError(w, http.StatusConflict,
-				fmt.Sprintf("provider model is referenced by %d service model target(s); detach them before deleting", targets))
-			return
-		}
 		if err := store.DeleteProviderModel(r.Context(), id); err != nil {
+			// 自动候选边由 store 在同一事务内清理；仍被手工边引用时拒绝删除。
+			var refErr *model.ProviderModelTargetRefsError
+			if errors.As(err, &refErr) {
+				httpx.WriteError(w, http.StatusConflict,
+					fmt.Sprintf("provider model is referenced by %d service model target(s); detach them before deleting", refErr.Count))
+				return
+			}
 			writeInternalError(w, err)
 			return
 		}

@@ -138,19 +138,51 @@ func (s *Store) ListProviderModels(ctx context.Context) ([]ProviderModel, error)
 }
 
 // UpdateProviderModel 按字段更新模型并返回更新后的实体。
+//
+// 若本次改动包含上游身份字段 provider/model_id，同一事务内把自动路由实例的归属键
+// （auto_key）迁到新组合；新键已被占用只告警，不改名称与候选边。
 func (s *Store) UpdateProviderModel(ctx context.Context, id uint, fields map[string]any) (*ProviderModel, error) {
-	if len(fields) > 0 {
-		if err := s.db.WithContext(ctx).Model(&ProviderModel{}).Where("id = ?", id).Updates(fields).Error; err != nil {
-			return nil, fmt.Errorf("update provider model: %w", err)
+	var out ProviderModel
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		renamesIdentity := false
+		for _, key := range []string{"provider", "Provider", "model_id", "ModelID"} {
+			if _, ok := fields[key]; ok {
+				renamesIdentity = true
+				break
+			}
 		}
+		var before ProviderModel
+		if renamesIdentity {
+			if err := tx.First(&before, id).Error; err != nil {
+				return err
+			}
+		}
+		if len(fields) > 0 {
+			if err := tx.Model(&ProviderModel{}).Where("id = ?", id).Updates(fields).Error; err != nil {
+				return fmt.Errorf("update provider model: %w", err)
+			}
+		}
+		if err := tx.First(&out, id).Error; err != nil {
+			return err
+		}
+		if renamesIdentity {
+			if err := syncAutoServiceModelKeyTx(tx, before.Provider, before.ModelID, out.Provider, out.ModelID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	return s.GetProviderModel(ctx, id)
+	return &out, nil
 }
 
-// CountProviderModelTargets 返回引用该上游模型的关联边数量（删除前的引用保护）。
+// CountProviderModelTargets 返回引用该上游模型的全部关联边数量（含自动边）。
 //
-// 只要有一条 service_model_targets 指向它就必须拒绝删除：被引用的上游是某个下游名的
-// 路由候选，删掉会让该下游名在数据面静默变成「无可用上游」。
+// 用于跨族（chat ↔ 决策）变更前的引用保护：只要还有任一边指向它，改动模型族会让
+// 候选协议不符。删除上游的引用保护不走这里，而是由 DeleteProviderModel 在同一事务内
+// 先清理自动边、再用剩余手工边返回 ProviderModelTargetRefsError。
 func (s *Store) CountProviderModelTargets(ctx context.Context, id uint) (int64, error) {
 	var n int64
 	if err := s.db.WithContext(ctx).Model(&ServiceModelTarget{}).
@@ -169,8 +201,8 @@ var ErrServiceModelNotFound = errors.New("service model not found")
 //
 // 为什么级联而不是拒绝：这些行都是「从属于该下游名」的附属数据（候选边、可见性、限流、
 // 护栏作用域），下游名消失后它们没有任何独立意义，留着只会变成幽灵引用。
-// 反过来，上游模型（provider model）被删除时必须拒绝（见 CountProviderModelTargets），
-// 因为上游是独立实体、可能同时服务多个下游名。
+// 反过来，上游模型（provider model）仍被手工候选边引用时删除必须拒绝（见
+// DeleteProviderModel / ProviderModelTargetRefsError），因为上游是独立实体、可能同时服务多个下游名。
 //
 // 历史用量行（llm_usage_logs / daily_usage_summaries）刻意保留：它们是账，不随配置删除。
 func (s *Store) DeleteServiceModel(ctx context.Context, id uint) error {
@@ -209,14 +241,26 @@ func (s *Store) DeleteServiceModel(ctx context.Context, id uint) error {
 // 历史记录，前后 JSON 自包含）。直接删除单份价目的 DeleteProviderModelPrice 在存在
 // 被引用用量时仍返回 ErrPriceInUse。
 //
-// 被关联边（service_model_targets）引用的上游不允许删除：调用方先用
-// CountProviderModelTargets 拒绝（409），这属于引用保护而不是级联。
+// 仍被手工候选边（auto_created=false）引用的上游不允许删除：同一事务先清理自动边，
+// 再统计剩余手工边并返回 ProviderModelTargetRefsError（admin 映射 409）；拒绝时事务回滚，
+// 自动边也不会被改动。这属于引用保护而不是级联。
 //
 // **不清理 guardrail_bindings**：scope=model 的 target_id 指下游 service_models.id
 // （裁决 37），与上游模型 ID 是两个独立自增空间；按 ID 删除会误删同 ID 的下游绑定。
 // 下游模型删除时的绑定清理属 DeleteServiceModel。
 func (s *Store) DeleteProviderModel(ctx context.Context, id uint) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("provider_model_id = ? AND auto_created = ?", id, true).
+			Delete(&ServiceModelTarget{}).Error; err != nil {
+			return fmt.Errorf("delete auto service model targets: %w", err)
+		}
+		var refs int64
+		if err := tx.Model(&ServiceModelTarget{}).Where("provider_model_id = ?", id).Count(&refs).Error; err != nil {
+			return fmt.Errorf("count provider model targets: %w", err)
+		}
+		if refs > 0 {
+			return &ProviderModelTargetRefsError{Count: refs}
+		}
 		if err := tx.Where("price_id IN (SELECT id FROM ai_model_prices WHERE provider_model_id = ?)", id).
 			Delete(&AIModelPriceRate{}).Error; err != nil {
 			return fmt.Errorf("delete model price rates: %w", err)

@@ -73,20 +73,13 @@ func TestAPIKey_ExpiryFieldsAndMarkIfFirst(t *testing.T) {
 }
 
 // TestDeleteProviderModel_RemovesPriceSnapshots 覆盖删除上游模型的剩余语义：
-// 价目快照与费率行随模型在同一事务内删除，密钥的下游模型绑定与关联边都不受影响
-// （旧绑定池与 primary 提升已随 Task 12 删除；引用保护由 CountProviderModelTargets 承担）。
+// 价目快照与费率行随模型在同一事务内删除，其他模型的价目不受影响
+// （手工候选边的引用保护见 TestDeleteProviderModelCleansAutoTargetsAndKeepsManualRefusal）。
 func TestDeleteProviderModel_RemovesPriceSnapshots(t *testing.T) {
 	store, dsn := newTestStoreAt(t)
 	ctx := testCtx()
 	m := mustCreateProviderModel(t, store, "model-with-price")
 	other := mustCreateProviderModel(t, store, "model-kept")
-	svc := mustCreateServiceModel(t, store, "Price-Downstream")
-
-	if err := store.CreateServiceModelTarget(ctx, &model.ServiceModelTarget{
-		ServiceModelID: svc.ID, ProviderModelID: m.ID, Enabled: true,
-	}); err != nil {
-		t.Fatalf("create target: %v", err)
-	}
 
 	at := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	priceIDs := make(map[uint]uint, 2)

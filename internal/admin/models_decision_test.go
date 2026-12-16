@@ -133,10 +133,14 @@ func TestCreateModel_AliasTypeRejected(t *testing.T) {
 // 掩盖了该守卫在生产上恒为 0 的事实。
 func TestUpdateModel_CrossFamilyRejectedWhenReferenced(t *testing.T) {
 	withStrategies(t)
-	srv, _, token := newAdminServer(t)
+	srv, store, token := newAdminServer(t)
 
 	upstreamID := createModel(t, srv, token, "jev-crossfamily", model.ModelTypeSystemOne)
 	svc := createServiceModel(t, srv, token, "Cross-Family", upstreamID)
+	autoSvc, err := store.GetServiceModelByNameKey(context.Background(), "mock-jev-crossfamily")
+	if err != nil {
+		t.Fatalf("get auto service model: %v", err)
+	}
 
 	status, body := doRequest(t, srv, http.MethodPut, "/admin/provider-models/"+itoa(upstreamID), token,
 		map[string]any{"model_type": "openai-completions"})
@@ -153,7 +157,8 @@ func TestUpdateModel_CrossFamilyRejectedWhenReferenced(t *testing.T) {
 		t.Fatalf("model_type changed by the rejected update: %q", got.ModelType)
 	}
 
-	// 解除关联（删边）后放行。
+	// 解除关联（删边）后放行。生产写路径创建上游时会同时自动生成路由实例与自动候选边，
+	// 手工边解除后还需删除自动实例（连同其自动边）才能解除引用。
 	status, body = doRequest(t, srv, http.MethodGet,
 		"/admin/service-models/"+itoa(svc.ID)+"/targets", token, nil)
 	assertStatus(t, status, http.StatusOK, body)
@@ -166,6 +171,9 @@ func TestUpdateModel_CrossFamilyRejectedWhenReferenced(t *testing.T) {
 	if status != http.StatusNoContent {
 		t.Fatalf("delete target = %d body=%s", status, body)
 	}
+	status, body = doRequest(t, srv, http.MethodDelete,
+		"/admin/service-models/"+itoa(autoSvc.ID), token, nil)
+	assertStatus(t, status, http.StatusNoContent, body)
 
 	status, body = doRequest(t, srv, http.MethodPut, "/admin/provider-models/"+itoa(upstreamID), token,
 		map[string]any{"model_type": "openai-completions"})

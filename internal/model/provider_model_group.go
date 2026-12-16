@@ -167,8 +167,8 @@ func (s *Store) UpdateProviderModelGroup(ctx context.Context, id uint, fields ma
 	return out, err
 }
 
-// DeleteProviderModelGroup 事务内删除组内全部变体及其价目快照与费率行；任一行被 targets
-// 引用则拒绝（不删任何行）。
+// DeleteProviderModelGroup 事务内删除组内全部变体及其价目快照与费率行；先清理自动候选边，
+// 任一行仍被手工 targets 引用则拒绝（不删任何行）。
 //
 // 级联删除是明确契约：即使历史 llm_usage_logs.price_id 引用了组内价目，也会连同快照与
 // 费率行一起删除；用量明细行与 append-only 的 ai_model_price_corrections 审计行保留。
@@ -183,6 +183,10 @@ func (s *Store) DeleteProviderModelGroup(ctx context.Context, id uint) ([]uint, 
 		ids := make([]uint, 0, len(rows))
 		for _, r := range rows {
 			ids = append(ids, r.ID)
+		}
+		if err := tx.Where("provider_model_id IN ? AND auto_created = ?", ids, true).
+			Delete(&ServiceModelTarget{}).Error; err != nil {
+			return fmt.Errorf("delete auto group targets: %w", err)
 		}
 		var refs int64
 		if err := tx.Model(&ServiceModelTarget{}).
