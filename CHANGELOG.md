@@ -5,6 +5,34 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-12-16
+
+### Added
+
+- **Credentials page and reference counts.** The console adds a credentials page (list with name,
+  masked API Key, model/MCP reference counts and status, name search, create/edit/delete).
+  Credential responses now include read-only `model_refs` and `mcp_refs` (row counts referencing
+  provider models and MCP servers); credential names are unique after trimming and
+  case-insensitive comparison on create and rename (`400 credential name already exists`).
+- **Provider model group endpoints.** `POST /admin/provider-model-groups`,
+  `PUT`/`DELETE /admin/provider-model-groups/{id}`,
+  `POST /admin/provider-model-groups/{id}/prices`,
+  `DELETE /admin/provider-model-groups/{id}/prices/{price_id}`, and
+  `POST /admin/provider-model-groups/{id}/variants` manage `(provider, model_id)` groups and their
+  credential variants transactionally: group updates sync model-level fields across variants,
+  price writes/deletes apply to every variant, variant creation copies the representative's
+  model-level fields and current effective price, and deleting a group is refused with 409 while
+  any variant is a service-model target. `GET /admin/provider-models` now populates
+  `current_price`.
+- **Provider page aggregation and multi-credential UI.** The providers page aggregates model
+  entries by `(provider, model_id)`, expands them into credential variants, allows selecting
+  existing/new/no credentials, edits model-level display name/capabilities/prices once with
+  transactional sync to all variants, maintains each variant's credential/URL/enabled state and
+  connectivity test, and shows credential names in service-model upstream candidates.
+- **Anonymous model discovery.** `POST /admin/provider-models/discover` allows `credential_id=0`
+  with an empty `api_key` to query the upstream `/models` anonymously without sending an
+  `Authorization` header; `api_key` is retained for compatibility.
+
 ## [0.3.0] - 2026-12-16
 
 ### ⚠️ Breaking

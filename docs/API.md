@@ -828,7 +828,7 @@ Model objects returned by the API:
 | `max_output_tokens` | integer | Largest output the model can produce; `0` = unconfigured. Declared capability, surfaced in `GET /v1/models` — it never caps a request (only the key's `max_tokens` does). |
 | `supports_image` | bool | Declares that the model accepts image input. Shown only — image requests are not rejected yet. |
 | `effort_levels` | array of string | Accepted `reasoning_effort` levels, normalised to ascending ladder order (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`). `[]` = unconfigured. Declared capability, shown only. |
-| `current_price` | object \| null | The currently effective price snapshot (the newest one whose `effective_at` is not in the future); `null` when the model has no price yet. Same shape as a price row (see §3.10). |
+| `current_price` | object \| null | The currently effective price snapshot (the newest one whose `effective_at` is not in the future); `null` when the model has no price yet. Same shape as a price row (see §3.10). Filled by single-model reads and by list/group responses, including `GET /admin/provider-models`. |
 | `created_at` / `updated_at` | string | RFC 3339 timestamps. |
 
 `api_key` is **never** present in any response: provider model rows store no key. The upstream key is
@@ -892,7 +892,7 @@ Response `200 OK`:
 {"models": [ /* model objects */ ]}
 ```
 
-The array is `[]` when no models exist.
+The array is `[]` when no models exist. Each object's `current_price` is populated (the currently effective snapshot, or `null`), matching single-model reads.
 
 #### GET /admin/provider-models/{id}
 
@@ -1006,10 +1006,10 @@ Request body:
 |-------|------|---------|
 | `model_type` | string, required | `openai-completions`, `anthropic-messages` or `gemini-generate-content`. |
 | `url` | string, required | Same semantics as `provider_models.url`: `openai-completions` is a base ending in `/v1`, `anthropic-messages` is the host. |
-| `api_key` | string, optional | Used directly — for a key that has not been stored yet. |
-| `credential_id` | number, optional | Resolve the credential's first header secret instead of passing a key. |
+| `api_key` | string, optional | Used directly — for a key that has not been stored yet. Retained for compatibility. |
+| `credential_id` | number, optional | Resolve the credential's first header secret instead of passing a key. `0` means no credential. |
 
-Exactly one key source is required: `api_key` wins when both are present.
+Both key sources are optional. `api_key` wins when both are present. When `api_key` is empty and `credential_id` is `0` (or omitted), the request is sent anonymously to the upstream `/models` endpoint without an `Authorization` header.
 
 The result follows the connectivity convention — always HTTP `200`, with success or failure in the body:
 
@@ -1031,8 +1031,168 @@ Outbound requests use the data-plane SSRF protection: private/loopback targets a
 | Status | Condition |
 |--------|-----------|
 | 200 | Discovery completed (whether `ok` is true or false). |
-| 400 | Invalid `model_type`/`url`, or neither key source given, or the credential has no header secret. |
-| 404 | `credential_id` not found. |
+| 400 | Invalid `model_type`/`url`, or a positive `credential_id` whose credential has no header secret. |
+| 404 | Positive `credential_id` not found. |
+
+#### Model groups
+
+A **model group** is the set of `provider_models` rows sharing `(provider, model_id)`: one
+logical upstream model with one or more credential/URL variants. Every variant is still an
+ordinary provider-model row; any row ID in the group can be used as `{id}` below — the server
+resolves the whole group through that row's `(provider, model_id)`.
+
+**Field ownership:**
+
+- **Model-level (group-shared) fields** — `model_name`, `model_type`, `billing_mode`,
+  `custom_http_headers`, `compat_options`, `quota_day`, `currency`,
+  `enable_peak_pricing`, `use_upstream_cost`, `context_window`,
+  `max_output_tokens`, `supports_image`, `effort_levels` — are configured once for
+  the group and written to every variant row in the same transaction.
+- **Variant-level fields** — `credential_id`, `url`, `enabled` — belong to each row. They are
+  maintained through variant creation or `PUT /admin/provider-models/{id}` and are not changed by
+  the group update endpoint.
+- `provider` and `model_id` identify the group and cannot be changed through the group update
+  endpoint (the request body does not include them).
+
+All group mutations run in a single transaction: either every variant is changed or none is.
+Deleting a group removes all variants and their price snapshots atomically and is refused while
+any variant is referenced by a service-model target edge. Group price writes/deletes apply to
+every variant atomically; concurrent variant additions are serialized on the group so the
+duplicate-credential check cannot be bypassed.
+
+##### POST /admin/provider-model-groups
+
+Creates one variant per deduplicated entry in `credential_ids`. The request body uses the same
+fields as `POST /admin/provider-models`, except `credential_ids` replaces `credential_id`; all
+other fields apply to every created row. `provider`, `model_id`, `url`, `model_type` and
+`credential_ids` are required.
+
+`credential_ids` must be a non-empty array. Duplicate IDs are removed keeping first-seen order;
+`0` (no credential) must not be mixed with positive IDs; each positive ID must reference an
+existing credential (`400 credential <id> not found`).
+
+Response `201 Created`:
+
+```json
+{"models": [ /* one model object per deduplicated credential_id, in that order */ ]}
+```
+
+| Status | Condition |
+|--------|-----------|
+| 201 | Created. |
+| 400 | Invalid JSON; missing/invalid required fields; empty `credential_ids`; mixing `0` with a real credential; unknown credential. |
+| 401 / 403 | Authentication / authorisation failure. |
+| 500 | Database error. |
+
+##### PUT /admin/provider-model-groups/{id}
+
+Applies model-level fields from the request body to every variant in the group in one
+transaction and returns the updated group. The request body accepts the same fields as `PUT /admin/provider-models/{id}` minus `provider`, `model_id`, `url`, `credential_id` and
+`enabled` (the identity fields and variant-level fields are omitted and not modified).
+Changing `model_type` across the chat/decision family is rejected with `400` while any variant is a
+target of a service model.
+
+Response `200 OK`:
+
+```json
+{"models": [ /* updated model objects with current_price filled */ ]}
+```
+
+| Status | Condition |
+|--------|-----------|
+| 200 | Updated. |
+| 400 | Invalid JSON; invalid id; invalid field values; malformed `custom_http_headers`/`compat_options`; cross-family `model_type` change while targeted. |
+| 401 / 403 | Authentication / authorisation failure. |
+| 404 | Model/group not found. |
+| 500 | Database error. |
+
+##### DELETE /admin/provider-model-groups/{id}
+
+Deletes every variant in the group and all of their price snapshots in one transaction. If any
+variant is referenced by a service-model target, nothing is deleted and the request fails with
+`409 provider model is referenced by N service model target(s); detach them before deleting`.
+
+Response `200 OK`:
+
+```json
+{"ok": true}
+```
+
+| Status | Condition |
+|--------|-----------|
+| 200 | Deleted. |
+| 400 | Invalid id. |
+| 401 / 403 | Authentication / authorisation failure. |
+| 404 | Model/group not found. |
+| 409 | Referenced by one or more service-model targets. |
+| 500 | Database error. |
+
+##### POST /admin/provider-model-groups/{id}/prices
+
+Appends the same price snapshot to every variant in the group in one transaction. The request
+body is identical to `POST /admin/provider-models/{id}/prices` (integer micros, `peak_hours`
+rules, etc.). Duplicate `effective_at` on any variant returns `409 a price for model <id> already exists at <RFC3339>`.
+
+Response `201 Created`:
+
+```json
+{"models": [ /* group model objects with current_price filled */ ]}
+```
+
+| Status | Condition |
+|--------|-----------|
+| 201 | Appended to every variant. |
+| 400 | Invalid JSON; invalid id; invalid price fields. |
+| 401 / 403 | Authentication / authorisation failure. |
+| 404 | Model/group not found. |
+| 409 | A price already exists at that `effective_at`. |
+| 500 | Database error. |
+
+##### DELETE /admin/provider-model-groups/{id}/prices/{price_id}
+
+Deletes the price snapshots at `price_id`'s `effective_at` from every variant in the group in one
+transaction. `price_id` must belong to one of the group's rows; otherwise `404 price not found`.
+
+Response `200 OK`:
+
+```json
+{"ok": true}
+```
+
+| Status | Condition |
+|--------|-----------|
+| 200 | Deleted across the group. |
+| 400 | Invalid id or `price_id`. |
+| 401 / 403 | Authentication / authorisation failure. |
+| 404 | Model/group not found, or price not in this group. |
+| 500 | Database error. |
+
+##### POST /admin/provider-model-groups/{id}/variants
+
+Adds a credential variant to the group in one transaction. The new row copies all model-level
+fields from the addressed row, copies the representative row's current effective price snapshot
+(if any), and defaults `url` to the representative's `url` when omitted/blank.
+
+| Field | Type | Required | Default | Notes |
+|-------|------|----------|---------|-------|
+| `credential_id` | integer | **yes** | — | Must reference an existing credential; `0` means no credential. Must not duplicate another variant's `credential_id` in the group. |
+| `url` | string | no | representative's `url` | Blank/whitespace copies the representative's `url`. |
+| `enabled` | bool | no | `true` | |
+
+Response `201 Created`:
+
+```json
+{"model": { /* the created variant, with current_price filled */ }}
+```
+
+| Status | Condition |
+|--------|-----------|
+| 201 | Variant created. |
+| 400 | Invalid JSON; invalid id; missing `credential_id`; unknown credential. |
+| 401 / 403 | Authentication / authorisation failure. |
+| 404 | Model/group not found. |
+| 409 | `a variant with this credential already exists in the model group`. |
+| 500 | Database error. |
 
 ### 3.2 Credentials
 
@@ -1043,10 +1203,12 @@ Credential objects returned by the API:
 | Field | Type | Notes |
 |-------|------|-------|
 | `id` | integer | Server-assigned. |
-| `name` | string | |
+| `name` | string | Unique after trimming and case-insensitive comparison. |
 | `description` | string | |
 | `secrets` | array | Secret items; `value` is always a mask. |
 | `enabled` | bool | Disabled credentials fall back to the model's `api_key`. |
+| `model_refs` | integer | Read-only. Number of `provider_models` rows that reference this credential. |
+| `mcp_refs` | integer | Read-only. Number of `mcp_servers` rows that reference this credential. |
 | `created_at` / `updated_at` | string | RFC 3339 timestamps. |
 
 Secret item objects:
@@ -1061,7 +1223,7 @@ Secret item objects:
 
 | Field | Type | Required | Default | Notes |
 |-------|------|----------|---------|-------|
-| `name` | string | **yes** | — | Must be non-empty after trimming. |
+| `name` | string | **yes** | — | Must be non-empty after trimming. Unique after trimming and case-insensitive comparison; duplicate yields `400 credential name already exists`. |
 | `description` | string | no | `""` | |
 | `secrets` | array | no | none | Each item needs a non-empty `key`; `location` must be `header`. |
 | `enabled` | bool | no | `true` | |
@@ -1082,7 +1244,7 @@ Response `201 Created` — a credential object with masked `secrets`.
 | Status | Condition |
 |--------|-----------|
 | 201 | Created. |
-| 400 | Invalid JSON; empty `name`; a secret with an empty `key` or a `location` other than `header`. |
+| 400 | Invalid JSON; empty `name`; duplicate `name` (`credential name already exists`); a secret with an empty `key` or a `location` other than `header`. |
 | 500 | Database error. |
 
 #### GET /admin/credentials
@@ -1101,7 +1263,7 @@ Partial update.
 
 | Field | Type | Notes |
 |-------|------|-------|
-| `name` | string | Rejected with `400` if empty. |
+| `name` | string | Rejected with `400` if empty. When the trimmed name differs from the current name it must be unique after trimming and case-insensitive comparison, excluding this credential itself; duplicate yields `400 credential name already exists`. |
 | `description` | string | |
 | `secrets` | array | When present, **replaces** all secrets. Omit the field to leave them untouched. |
 | `enabled` | bool | |
@@ -1110,7 +1272,7 @@ Response `200 OK` — the updated credential object.
 
 #### DELETE /admin/credentials/{id}
 
-Deletes the credential. If any model still references it, the request is rejected with `409` and a message naming the reference count:
+Deletes the credential. If any model or MCP server still references it, the request is rejected with `409` and a message naming the reference count (`credential is referenced by N model(s); detach them before deleting` or `credential is referenced by N mcp server(s); detach them before deleting`):
 
 ```json
 {
@@ -1128,7 +1290,7 @@ Detach the models (set their `credential_id` to `0` or another credential) first
 |--------|-----------|
 | 200 | Deleted (`{"ok": true}`). |
 | 404 | Credential not found. |
-| 409 | Still referenced by one or more models. |
+| 409 | Still referenced by one or more models or MCP servers. |
 
 ### 3.3 Keys
 
