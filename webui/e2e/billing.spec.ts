@@ -1,12 +1,14 @@
 import { expect, test } from "@playwright/test";
 
-import { login, providerModelID, seed } from "./helpers";
+import { ADMIN_TOKEN, login, seed } from "./helpers";
 
-// 计费配置的用户路径：模型币种/峰谷开关 → 价目抽屉（六档单价 + 峰谷时段）→ 日历 → 汇率。
+// 计费配置的用户路径：模型币种/峰谷开关 → 价目抽屉（基础 4 价 + 扩展费率 + 峰谷时段）→
+// 调价（追加快照不回溯）→ 纠错（修正并重算历史）→ 被引用快照禁用删除 → 日历 → 汇率。
 
-test("configures model currency, peak pricing and price rows", async ({ page, request }) => {
+test("configures model currency, peak pricing, prices, adjustments and corrections", async ({ page, request }) => {
+  const headers = { Authorization: "Bearer " + ADMIN_TOKEN };
   const suffix = String(Date.now());
-  const { modelName, upstreamModelKey } = await seed(request, suffix);
+  const { modelName, modelID, modelKey, token } = await seed(request, suffix);
   await login(page);
 
   await page.goto("/ui/providers");
@@ -84,10 +86,13 @@ test("configures model currency, peak pricing and price rows", async ({ page, re
   await priceDrawer.getByTestId("price-currency-select").selectOption("CNY");
   await priceDrawer.getByTestId("price-peak-pricing").check();
   await priceDrawer.getByTestId("price-upstream-cost").uncheck();
-  await priceDrawer.getByRole("button", { name: "Save settings" }).click();
-  // 峰谷开关打开后，六个单价框才出现（峰三列 + 谷三列）。
-  await expect(priceDrawer.getByTestId("price-offpeak_output_micros")).toBeVisible();
-  await expect(priceDrawer.getByTestId("price-peak_output_micros")).toBeVisible();
+  const [settingsResp] = await Promise.all([
+    page.waitForResponse(
+      (res) => res.url().endsWith("/admin/provider-models/" + modelID) && res.request().method() === "PUT",
+    ),
+    priceDrawer.getByRole("button", { name: "Save settings" }).click(),
+  ]);
+  expect(settingsResp.ok()).toBeTruthy();
 
   // 开关是模型级配置，重开抽屉后必须保持。
   await page.keyboard.press("Escape");
@@ -97,48 +102,97 @@ test("configures model currency, peak pricing and price rows", async ({ page, re
   await expect(priceDrawer.getByTestId("price-peak-pricing")).toBeChecked();
   await expect(priceDrawer.getByTestId("price-upstream-cost")).not.toBeChecked();
 
-  // 单价按币种单位录入，提交时换算为整数微元。
-  await priceDrawer.getByTestId("price-peak_input_hit_micros").fill("1");
-  await priceDrawer.getByTestId("price-peak_input_miss_micros").fill("2");
-  await priceDrawer.getByTestId("price-peak_output_micros").fill("8");
-  await priceDrawer.getByTestId("price-offpeak_input_hit_micros").fill("0.5");
-  await priceDrawer.getByTestId("price-offpeak_input_miss_micros").fill("1");
-  await priceDrawer.getByTestId("price-offpeak_output_micros").fill("4");
+  // 基础 4 价按币种单位录入，提交时换算成纳元十进制字符串。
+  await expect(priceDrawer.getByTestId("price-base-input_nanos")).toBeVisible();
+  await priceDrawer.getByTestId("price-base-input_nanos").fill("0.075");
+  await priceDrawer.getByTestId("price-base-output_nanos").fill("4");
+  await priceDrawer.getByTestId("price-base-cache_read_nanos").fill("0.015");
+  await priceDrawer.getByTestId("price-base-cache_write_nanos").fill("0.05");
 
-  // 两个高峰窗口：工作日 09:00–12:00 与 14:00–18:00。
+  // 峰谷时段：时区 + 一个工作日窗口。
   await priceDrawer.getByTestId("peak-timezone").selectOption("Asia/Shanghai");
-  for (const index of [0, 1]) {
-    await priceDrawer.getByRole("button", { name: "Add window" }).click();
-    const win = priceDrawer.getByTestId("peak-window-" + index);
-    await win.getByRole("checkbox", { name: "Mon" }).check();
-    await win.getByRole("checkbox", { name: "Fri" }).check();
-    await win.getByLabel("Start").fill(index === 0 ? "09:00" : "14:00");
-    await win.getByLabel("End").fill(index === 0 ? "12:00" : "18:00");
-  }
+  await priceDrawer.getByRole("button", { name: "Add window" }).click();
+  const peakWindow = priceDrawer.getByTestId("peak-window-0");
+  await peakWindow.getByRole("checkbox", { name: "Mon" }).check();
+  await peakWindow.getByRole("checkbox", { name: "Fri" }).check();
+  await peakWindow.getByLabel("Start").fill("09:00");
+  await peakWindow.getByLabel("End").fill("12:00");
 
-  await priceDrawer.getByRole("button", { name: "Add price" }).click();
+  // 扩展费率：output / peak / 上下文下限 0 / 金额 8。
+  await priceDrawer.getByTestId("price-rate-add").click();
+  await priceDrawer.getByTestId("price-rate-0-component").selectOption("output");
+  await priceDrawer.getByTestId("price-rate-0-period").selectOption("peak");
+  await priceDrawer.getByTestId("price-rate-0-context").fill("0");
+  await priceDrawer.getByTestId("price-rate-0-amount").fill("8");
+
+  const [appendReq] = await Promise.all([
+    page.waitForRequest(
+      (req) => req.url().endsWith("/admin/provider-models/" + modelID + "/prices") && req.method() === "POST",
+    ),
+    priceDrawer.getByTestId("price-submit-append").click(),
+  ]);
+  const appendBody = appendReq.postDataJSON() as {
+    currency: string;
+    effective_at: string;
+    peak_hours: string;
+    base: Record<string, string>;
+    rates: { component: string; period: string; context_min_tokens: number; amount_nanos: string }[];
+  };
+  expect(appendBody.currency).toBe("CNY");
+  expect(appendBody.base).toEqual({
+    input_nanos: "75000000",
+    output_nanos: "4000000000",
+    cache_read_nanos: "15000000",
+    cache_write_nanos: "50000000",
+  });
+  expect(appendBody.rates).toEqual([
+    { component: "output", period: "peak", context_min_tokens: 0, amount_nanos: "8000000000" },
+  ]);
+  expect(typeof appendBody.base.input_nanos).toBe("string");
+  expect(typeof appendBody.rates[0].amount_nanos).toBe("string");
+  const schedule = JSON.parse(appendBody.peak_hours);
+  expect(schedule.timezone).toBe("Asia/Shanghai");
+  expect(schedule.windows).toHaveLength(1);
+
   await expect(priceDrawer.getByTestId("price-version")).toHaveCount(1);
-  await expect(priceDrawer.getByText("In effect")).toBeVisible();
-  // 微元回显：8 元/百万 token → 8（不是 8000000）。
-  await expect(priceDrawer.getByTestId("price-version").first()).toContainText("Output 8");
+  const firstVersion = priceDrawer.getByTestId("price-version").first();
+  await expect(firstVersion.getByTestId("price-row-base")).toContainText("Input 0.075");
+  await expect(firstVersion.getByTestId("price-row-base")).toContainText("Output 4");
+  await expect(firstVersion.getByTestId("price-row-rates")).toContainText("Output");
+  await expect(firstVersion.getByTestId("price-row-rates")).toContainText("Peak");
+  await expect(firstVersion.getByTestId("price-row-rates")).toContainText("8");
 
-  // 服务端落库的形状：六列微元 + peak_hours JSON。
-  const prices = await request.get("/admin/provider-models/" + (await providerModelID(request, upstreamModelKey)) + "/prices", {
-    headers: { Authorization: "Bearer e2e-admin" },
+  // 服务端落库的形状：base/rates 的金额都是纳元字符串。
+  const pricesResp = await request.get("/admin/provider-models/" + modelID + "/prices", { headers });
+  expect(pricesResp.ok()).toBeTruthy();
+  const firstPriceBody = await pricesResp.json();
+  expect(firstPriceBody.prices).toHaveLength(1);
+  const firstPrice = firstPriceBody.prices[0] as {
+    id: number;
+    currency: string;
+    base: Record<string, string>;
+    rates: { component: string; period: string; context_min_tokens: number; amount_nanos: string }[];
+    peak_hours: string;
+  };
+  expect(firstPrice.currency).toBe("CNY");
+  expect(firstPrice.base).toEqual({
+    input_nanos: "75000000",
+    output_nanos: "4000000000",
+    cache_read_nanos: "15000000",
+    cache_write_nanos: "50000000",
   });
-  expect(prices.ok()).toBeTruthy();
-  const body = await prices.json();
-  expect(body.prices).toHaveLength(1);
-  const row = body.prices[0];
-  expect(row.currency).toBe("CNY");
-  expect(row.peak_output_micros).toBe(8_000_000);
-  expect(row.peak_input_hit_micros).toBe(1_000_000);
-  expect(row.offpeak_input_hit_micros).toBe(500_000);
-  expect(row.offpeak_output_micros).toBe(4_000_000);
+  expect(firstPrice.rates).toHaveLength(1);
+  expect(firstPrice.rates[0]).toMatchObject({
+    component: "output",
+    period: "peak",
+    context_min_tokens: 0,
+    amount_nanos: "8000000000",
+  });
+  expect(JSON.parse(firstPrice.peak_hours).timezone).toBe("Asia/Shanghai");
+  const firstPriceID = firstPrice.id;
+
   // 模型级能力字段与开关走 /admin/provider-models，不从价目行读。
-  const modelResp = await request.get("/admin/provider-models/" + (await providerModelID(request, upstreamModelKey)), {
-    headers: { Authorization: "Bearer e2e-admin" },
-  });
+  const modelResp = await request.get("/admin/provider-models/" + modelID, { headers });
   expect(modelResp.ok()).toBeTruthy();
   const model = await modelResp.json();
   expect(model.context_window).toBe(128000);
@@ -149,11 +203,117 @@ test("configures model currency, peak pricing and price rows", async ({ page, re
   expect(model.enable_peak_pricing).toBe(true);
   expect(model.use_upstream_cost).toBe(false);
 
-  const schedule = JSON.parse(row.peak_hours);
-  expect(schedule.timezone).toBe("Asia/Shanghai");
-  expect(schedule.windows).toHaveLength(2);
-  // 新增窗口默认勾周一至周五（即 Go 的 1..5），改时刻即可复用工作日口径。
-  expect(schedule.windows[1]).toEqual({ days: [1, 2, 3, 4, 5], start: "14:00", end: "18:00" });
+  // 产生一条引用第一份快照的用量，供后续纠错重算与被引用删除校验。
+  const chat = await request.post("/v1/chat/completions", {
+    headers: { Authorization: "Bearer " + token },
+    data: { model: modelKey, messages: [{ role: "user", content: "ping" }] },
+  });
+  expect(chat.ok()).toBeTruthy();
+  await expect
+    .poll(async () => {
+      const res = await request.get("/admin/provider-models/" + modelID + "/prices", { headers });
+      if (!res.ok()) return 0;
+      const body = await res.json();
+      const row = (body.prices as { id: number; usage_count: number }[]).find((p) => p.id === firstPriceID);
+      return row?.usage_count ?? 0;
+    })
+    .toBeGreaterThan(0);
+
+  // 调价：追加一条未来生效的新快照（输出 4 → 5），旧快照不受影响。
+  await priceDrawer.getByTestId("price-base-output_nanos").fill("5");
+  await priceDrawer.getByTestId("price-effective-at").fill("2099-01-01T00:00");
+  const [appendAgainReq] = await Promise.all([
+    page.waitForRequest(
+      (req) => req.url().endsWith("/admin/provider-models/" + modelID + "/prices") && req.method() === "POST",
+    ),
+    priceDrawer.getByTestId("price-submit-append").click(),
+  ]);
+  const appendAgainBody = appendAgainReq.postDataJSON() as { base: Record<string, string> };
+  expect(appendAgainBody.base.output_nanos).toBe("5000000000");
+  await expect(priceDrawer.getByTestId("price-version")).toHaveCount(2);
+
+  const twoPricesResp = await request.get("/admin/provider-models/" + modelID + "/prices", { headers });
+  expect(twoPricesResp.ok()).toBeTruthy();
+  const twoPrices = ((await twoPricesResp.json()).prices ?? []) as {
+    id: number;
+    base: Record<string, string>;
+    rates: { amount_nanos: string }[];
+  }[];
+  expect(twoPrices).toHaveLength(2);
+  const oldPrice = twoPrices.find((p) => p.id === firstPriceID);
+  const newPrice = twoPrices.find((p) => p.id !== firstPriceID);
+  expect(oldPrice).toBeTruthy();
+  expect(newPrice).toBeTruthy();
+  expect(oldPrice!.base.output_nanos).toBe("4000000000");
+  expect(oldPrice!.base.input_nanos).toBe("75000000");
+  expect(oldPrice!.rates[0].amount_nanos).toBe("8000000000");
+  expect(newPrice!.base.output_nanos).toBe("5000000000");
+  const secondPriceID = newPrice!.id;
+
+  const oldRow = priceDrawer.locator('[data-testid="price-version"][data-price-id="' + firstPriceID + '"]');
+  const newRow = priceDrawer.locator('[data-testid="price-version"][data-price-id="' + secondPriceID + '"]');
+  await expect(oldRow.getByTestId("price-row-base")).toContainText("Output 4");
+  await expect(newRow.getByTestId("price-row-base")).toContainText("Output 5");
+
+  // 纠错：点旧快照进入纠错模式，effective_at/currency 只读，输出改为半价 2 并确认重算。
+  await priceDrawer.getByTestId("price-row-correct-" + firstPriceID).click();
+  await expect(priceDrawer.getByTestId("price-submit-correct")).toBeVisible();
+  await expect(priceDrawer.getByTestId("price-effective-at")).toHaveJSProperty("readOnly", true);
+  await expect(priceDrawer.getByTestId("price-currency-readonly")).toHaveJSProperty("readOnly", true);
+  await expect(priceDrawer.getByTestId("price-currency-readonly")).toHaveValue("CNY");
+  await expect(priceDrawer.getByTestId("price-base-output_nanos")).toHaveValue("4");
+  await priceDrawer.getByTestId("price-base-output_nanos").fill("2");
+  await priceDrawer.getByTestId("price-submit-correct").click();
+  const correctDialog = page.getByRole("alertdialog");
+  await expect(correctDialog).toContainText("All historical computed usage matched to it will be recalculated");
+  const [correctReq] = await Promise.all([
+    page.waitForRequest(
+      (req) => req.url().endsWith("/admin/model-prices/" + firstPriceID + "/correct") && req.method() === "POST",
+    ),
+    correctDialog.getByRole("button", { name: "Confirm" }).click(),
+  ]);
+  const correctBody = correctReq.postDataJSON() as {
+    base: Record<string, string>;
+    rates: unknown[];
+    currency?: string;
+    effective_at?: string;
+  };
+  expect(correctBody.currency).toBeUndefined();
+  expect(correctBody.effective_at).toBeUndefined();
+  expect(correctBody.base).toEqual({
+    input_nanos: "75000000",
+    output_nanos: "2000000000",
+    cache_read_nanos: "15000000",
+    cache_write_nanos: "50000000",
+  });
+  expect(correctBody.rates).toEqual([
+    { component: "output", period: "peak", context_min_tokens: 0, amount_nanos: "8000000000" },
+  ]);
+  await expect(
+    page.getByText(/Price corrected: recalculated 1 historical usage rows, skipped 0 upstream-reported rows/),
+  ).toBeVisible();
+  await expect(oldRow.getByTestId("price-row-base")).toContainText("Output 2");
+  await expect(newRow.getByTestId("price-row-base")).toContainText("Output 5");
+
+  const correctedResp = await request.get("/admin/provider-models/" + modelID + "/prices", { headers });
+  expect(correctedResp.ok()).toBeTruthy();
+  const correctedPrices = ((await correctedResp.json()).prices ?? []) as {
+    id: number;
+    base: Record<string, string>;
+  }[];
+  const correctedOld = correctedPrices.find((p) => p.id === firstPriceID);
+  const untouchedNew = correctedPrices.find((p) => p.id === secondPriceID);
+  expect(correctedOld!.base.output_nanos).toBe("2000000000");
+  expect(untouchedNew!.base.output_nanos).toBe("5000000000");
+
+  // 被用量引用的旧快照删除按钮禁用并说明原因；未产生用量的新快照仍可删除。
+  const deleteOld = priceDrawer.getByTestId("price-row-delete-" + firstPriceID);
+  await expect(deleteOld).toBeDisabled();
+  await expect(deleteOld).toHaveAttribute("title", /referenced by usage/);
+  await expect(priceDrawer.getByTestId("price-row-delete-" + secondPriceID)).toBeEnabled();
+  // 服务端口径：直接删除被引用快照返回 409。
+  const deleteResp = await request.delete("/admin/model-prices/" + firstPriceID, { headers });
+  expect(deleteResp.status()).toBe(409);
 });
 
 test("edits billing calendar and currency rates", async ({ page, request }) => {
