@@ -39,6 +39,8 @@ test("guides an empty install to a working key", async ({ page, request }) => {
   const serviceDialog = page.getByRole("dialog", { name: "New model service" });
   await serviceDialog.getByTestId("service-model-name").fill("e2e-chat");
   await serviceDialog.getByTestId("service-model-display-name").fill("E2E chat");
+  // 新建默认策略是 simple-shuffle；这个用例要走 decision 的决策模型字段。
+  await serviceDialog.getByTestId("service-model-strategy").selectOption("decision");
   await serviceDialog.getByTestId("strategy-field-decision_model_id").fill(String(upstreamID));
   await serviceDialog.getByRole("button", { name: "Save" }).click();
   await expect(serviceDialog).toHaveCount(0);

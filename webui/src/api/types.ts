@@ -480,10 +480,10 @@ export interface BuildInfo {
 /** 关联边作用域：越具体越优先（key > user > group > global）。 */
 export type RouterScope = "global" | "group" | "user" | "key";
 
-/** 策略配置字段；type 决定控件类型（string/int/bool/enum/model）。 */
+/** 策略配置字段；type 决定控件类型（string/int/bool/enum/model/json）。 */
 export interface RouterStrategyField {
   key: string;
-  type: "string" | "int" | "bool" | "enum" | "model";
+  type: "string" | "int" | "bool" | "enum" | "model" | "json";
   title: string;
   description?: string;
   default?: unknown;
@@ -551,6 +551,8 @@ export interface ServiceModelTarget {
   scope_id: number;
   priority: number;
   enabled: boolean;
+  /** 由自动创建流程生成的候选边；手工建的边为 false，且权重只存在于 routing_strategy_args。 */
+  auto_created: boolean;
   created_at: string;
   updated_at: string;
 }

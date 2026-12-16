@@ -23,6 +23,10 @@ test("creates a model service from the strategy form, adds a target and previews
   // 策略下拉来自 GET /admin/service-models/strategies，字段由 Describe() 下发。
   const strategy = dialog.getByTestId("service-model-strategy");
   await expect(strategy.locator("option")).not.toHaveCount(0);
+  // 策略目录按名字排序（cost-based 在首位），但新建默认仍是 simple-shuffle。
+  await expect(strategy).toHaveValue("simple-shuffle");
+  // 本用例验证 decision 表单的字段渲染与落库，显式切换过去。
+  await strategy.selectOption("decision");
   await expect(strategy).toHaveValue("decision");
 
   await dialog.getByTestId("service-model-name").fill(serviceName);

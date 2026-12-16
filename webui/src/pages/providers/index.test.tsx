@@ -6,7 +6,7 @@ const ORIGINAL_NODE_ENV = vi.hoisted(() => {
   return original;
 });
 
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -84,6 +84,9 @@ function installApi(
 
     if (path === "/admin/provider-models" && method === "GET") return Promise.resolve({ models: currentModels });
     if (path === "/admin/credentials" && method === "GET") return Promise.resolve({ credentials });
+    if (path === "/admin/service-models" && method === "GET") {
+      return Promise.resolve({ service_models: [] });
+    }
     if (path === "/admin/provider-models/discover" && method === "POST") {
       return Promise.resolve({ ok: true, models: ["discovered-model"] });
     }
@@ -171,6 +174,30 @@ function renderPage() {
     <QueryClientProvider client={client}>
       <ToastProvider>
         <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+          <ProvidersPage />
+        </MemoryRouter>
+      </ToastProvider>
+    </QueryClientProvider>,
+  );
+}
+
+// ServiceModelsProbe 只代表另一个正在观察 ["service-models"] 的页面（模型服务页）：
+// 供应商保存后必须失效这份缓存，探针才会重新拉取。
+function ServiceModelsProbe() {
+  useQuery({
+    queryKey: ["service-models"],
+    queryFn: () => api<{ service_models: unknown[] }>("/admin/service-models"),
+  });
+  return null;
+}
+
+function renderPageWithServiceModelsProbe() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={client}>
+      <ToastProvider>
+        <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+          <ServiceModelsProbe />
           <ProvidersPage />
         </MemoryRouter>
       </ToastProvider>
@@ -344,6 +371,29 @@ describe("ProvidersPage", () => {
     });
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "New provider" })).toBeNull();
+    });
+  });
+
+  it("invalidates the service-model list after a provider is saved", async () => {
+    renderPageWithServiceModelsProbe();
+    await screen.findByTestId("provider-row-openai");
+    await waitFor(() => {
+      expect(apiCalls("/admin/service-models", "GET")).toHaveLength(1);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "New provider" }));
+    const drawer = await screen.findByRole("dialog", { name: "New provider" });
+    fireEvent.change(within(drawer).getByTestId("provider-input"), { target: { value: "new-prov" } });
+    fireEvent.change(within(drawer).getByLabelText("Endpoint"), { target: { value: "http://new/v1" } });
+    fireEvent.click(within(drawer).getByRole("button", { name: "Add model" }));
+    fireEvent.change(within(drawer).getByTestId("manual-model-id"), { target: { value: "new-model" } });
+    fireEvent.click(within(drawer).getByRole("button", { name: "Add" }));
+    await within(drawer).findByTestId("provider-credential-1");
+    fireEvent.click(within(drawer).getByTestId("provider-credential-1"));
+    fireEvent.click(within(drawer).getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(apiCalls("/admin/service-models", "GET")).toHaveLength(2);
     });
   });
 

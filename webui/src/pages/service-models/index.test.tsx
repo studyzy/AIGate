@@ -35,6 +35,8 @@ const SERVICE_MODEL: ServiceModel = {
   updated_at: "",
 };
 
+let SERVICE_MODELS: ServiceModel[] = [];
+
 const UPSTREAM: ProviderModel = {
   id: 9,
   provider: "openai",
@@ -61,8 +63,15 @@ const UPSTREAM: ProviderModel = {
   updated_at: "",
 };
 
-// decision 策略的描述表：decision_model_id 是 required 的 model 字段。
+// 策略按名字排序下发（cost-based 在前，simple-shuffle 不在首位）：
+// 默认策略必须显式选中 simple-shuffle，而不是无脑取第一个。
 const STRATEGIES: RouterStrategy[] = [
+  {
+    name: "cost-based",
+    title: "Cost-based routing",
+    description: "",
+    fields: [],
+  },
   {
     name: "decision",
     title: "Decision model routing",
@@ -71,6 +80,15 @@ const STRATEGIES: RouterStrategy[] = [
       { key: "decision_model_id", type: "model", title: "Decision model", required: true },
       { key: "max_candidates", type: "int", title: "Max candidates", default: 8 },
       { key: "short_circuit_enabled", type: "bool", title: "Short circuit", default: true },
+    ],
+  },
+  {
+    name: "simple-shuffle",
+    title: "Weighted shuffle",
+    description: "",
+    fields: [
+      { key: "weights", type: "json", title: "Weights", default: {} },
+      { key: "default_weight", type: "int", title: "Default weight", default: 1, min: 1, max: 10000 },
     ],
   },
 ];
@@ -82,7 +100,7 @@ vi.mock("@/lib/api", () => ({
   api: vi.fn((path: string, init?: { method?: string; body?: string }) => {
     const url = String(path).split("?")[0];
     if (url === "/admin/service-models" && !init?.method) {
-      return Promise.resolve({ service_models: [SERVICE_MODEL] });
+      return Promise.resolve({ service_models: SERVICE_MODELS });
     }
     if (url === "/admin/service-models/strategies") return Promise.resolve({ strategies: STRATEGIES });
     if (url === "/admin/provider-models") return Promise.resolve({ models: UPSTREAMS });
@@ -143,6 +161,7 @@ describe("service model page", () => {
   beforeEach(() => {
     setLang("en");
     vi.mocked(api).mockClear();
+    SERVICE_MODELS = [SERVICE_MODEL];
     UPSTREAMS = [UPSTREAM];
     TARGETS = [
       {
@@ -153,6 +172,7 @@ describe("service model page", () => {
         scope_id: 0,
         priority: 0,
         enabled: true,
+        auto_created: false,
         created_at: "",
         updated_at: "",
       },
@@ -162,6 +182,7 @@ describe("service model page", () => {
   it("blocks saving until every required strategy field is filled", async () => {
     renderPage();
     const dialog = await openNewDrawer();
+    fireEvent.change(within(dialog).getByTestId("service-model-strategy"), { target: { value: "decision" } });
 
     const name = within(dialog).getByTestId("service-model-name");
     fireEvent.change(name, { target: { value: "gpt-4o-mini" } });
@@ -179,6 +200,7 @@ describe("service model page", () => {
   it("accepts 128K shorthand for the declared capability limits", async () => {
     renderPage();
     const dialog = await openNewDrawer();
+    fireEvent.change(within(dialog).getByTestId("service-model-strategy"), { target: { value: "decision" } });
 
     const context = within(dialog).getByTestId("service-model-context-window") as HTMLInputElement;
     // 受控输入保留用户键入的原文，简写才有机会敲完。
@@ -203,6 +225,7 @@ describe("service model page", () => {
   it("rejects an invalid token value and keeps Save disabled", async () => {
     renderPage();
     const dialog = await openNewDrawer();
+    fireEvent.change(within(dialog).getByTestId("service-model-strategy"), { target: { value: "decision" } });
 
     fireEvent.change(within(dialog).getByTestId("service-model-name"), { target: { value: "svc" } });
     fireEvent.change(within(dialog).getByTestId("strategy-field-decision_model_id"), { target: { value: "9" } });
@@ -213,6 +236,87 @@ describe("service model page", () => {
     expect(within(dialog).getByText(/Enter a non-negative integer/)).toBeTruthy();
     expect(save.disabled).toBe(true);
   });
+
+  it("defaults a new model service to simple-shuffle and submits json fields as objects", async () => {
+    renderPage();
+    const dialog = await openNewDrawer();
+
+    // 策略数组按名字排序，cost-based 在首位；默认必须仍是 simple-shuffle。
+    const strategy = within(dialog).getByTestId("service-model-strategy") as HTMLSelectElement;
+    expect(strategy.value).toBe("simple-shuffle");
+
+    const weights = within(dialog).getByTestId("strategy-field-weights") as HTMLTextAreaElement;
+    expect(weights.tagName).toBe("TEXTAREA");
+    expect(weights.value).toBe("{}");
+
+    fireEvent.change(within(dialog).getByTestId("service-model-name"), { target: { value: "svc-shuffle" } });
+    fireEvent.change(weights, { target: { value: '{"12":3}' } });
+    fireEvent.change(within(dialog).getByTestId("strategy-field-default_weight"), { target: { value: "2" } });
+    fireEvent.click(within(dialog).getByTestId("service-model-save"));
+
+    await waitFor(() => {
+      const call = vi
+        .mocked(api)
+        .mock.calls.find(([path, init]) => path === "/admin/service-models" && init?.method === "POST");
+      expect(call).toBeTruthy();
+      const body = JSON.parse(String(call?.[1]?.body)) as {
+        routing_strategy: string;
+        routing_strategy_args: string;
+      };
+      expect(body.routing_strategy).toBe("simple-shuffle");
+      expect(JSON.parse(body.routing_strategy_args)).toEqual({ weights: { "12": 3 }, default_weight: 2 });
+    });
+  });
+
+  it("parses saved json strategy fields into the textarea and PUTs them back as objects", async () => {
+    SERVICE_MODELS = [
+      {
+        ...SERVICE_MODEL,
+        routing_strategy: "simple-shuffle",
+        routing_strategy_args: '{"weights":{"12":3},"default_weight":2}',
+      },
+    ];
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit model service" });
+
+    const weights = within(dialog).getByTestId("strategy-field-weights") as HTMLTextAreaElement;
+    expect(weights.value).toBe('{"12":3}');
+    expect((within(dialog).getByTestId("strategy-field-default_weight") as HTMLInputElement).value).toBe("2");
+
+    fireEvent.change(weights, { target: { value: '{"12":5}' } });
+    fireEvent.change(within(dialog).getByTestId("strategy-field-default_weight"), { target: { value: "3" } });
+    fireEvent.click(within(dialog).getByTestId("service-model-save"));
+
+    await waitFor(() => {
+      const call = vi
+        .mocked(api)
+        .mock.calls.find(([path, init]) => path === "/admin/service-models/5" && init?.method === "PUT");
+      expect(call).toBeTruthy();
+      const body = JSON.parse(String(call?.[1]?.body)) as { routing_strategy_args: string };
+      expect(JSON.parse(body.routing_strategy_args)).toEqual({ weights: { "12": 5 }, default_weight: 3 });
+    });
+  });
+
+  it.each(["{not json", "[1,2]", "42"])(
+    "shows a validation error and does not submit json strategy field %s",
+    async (raw) => {
+      renderPage();
+      const dialog = await openNewDrawer();
+      fireEvent.change(within(dialog).getByTestId("service-model-name"), { target: { value: "svc-bad-json" } });
+      fireEvent.change(within(dialog).getByTestId("strategy-field-weights"), { target: { value: raw } });
+      fireEvent.click(within(dialog).getByTestId("service-model-save"));
+
+      await waitFor(() => {
+        expect(within(dialog).getByText("Strategy arguments must be a valid JSON object")).toBeTruthy();
+      });
+      expect(
+        vi
+          .mocked(api)
+          .mock.calls.filter(([path, init]) => path === "/admin/service-models" && init?.method === "POST"),
+      ).toHaveLength(0);
+    },
+  );
 
   it("shows the credential name on upstream candidates and target rows", async () => {
     renderPage();
@@ -226,6 +330,43 @@ describe("service model page", () => {
         "GPT-4o snapshot · cred-one",
       );
     });
+  });
+
+  it("marks auto-created targets and creates targets without a weight", async () => {
+    TARGETS = [{ ...TARGETS[0], id: 24, auto_created: true }];
+    renderPage();
+    const dialog = await openTargets();
+
+    await waitFor(() => {
+      expect(within(dialog).getByTestId("target-auto-24").textContent).toBe("Auto");
+    });
+    // 目标边没有权重输入或列：权重只存在于下游模型的 routing_strategy_args。
+    expect(within(dialog).queryByText(/weight/i)).toBeNull();
+    expect(dialog.querySelector('[data-testid*="weight"]')).toBeNull();
+
+    const select = (await within(dialog).findByTestId("new-target-provider")) as HTMLSelectElement;
+    await waitFor(() => expect(select.querySelector('option[value="9"]')).toBeTruthy());
+    fireEvent.change(select, { target: { value: "9" } });
+    fireEvent.click(within(dialog).getByTestId("new-target-add"));
+
+    await waitFor(() => {
+      const calls = vi
+        .mocked(api)
+        .mock.calls.filter(
+          ([path, init]) => String(path) === "/admin/service-models/5/targets" && init?.method === "POST",
+        );
+      expect(calls).toHaveLength(1);
+      const body = JSON.parse(String(calls[0][1]?.body)) as Record<string, unknown>;
+      expect(body).toEqual({ provider_model_id: 9, scope: "global", scope_id: 0, priority: 0, enabled: true });
+      expect(body).not.toHaveProperty("weight");
+    });
+  });
+
+  it("does not badge a manually created target", async () => {
+    renderPage();
+    const dialog = await openTargets();
+    await within(dialog).findByTestId("target-provider-9");
+    expect(within(dialog).queryByTestId("target-auto-21")).toBeNull();
   });
 
   it("labels an upstream without a credential as local/no-auth", async () => {

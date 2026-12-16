@@ -38,11 +38,23 @@ const SCOPE_LABEL = {
 // EFFORT_OPTIONS 是 reasoning_effort 的可选等级（升序）；与后端 model.effortLevelLadder 同口径。
 const EFFORT_OPTIONS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
-/** defaultConfig 用策略下发的字段默认值拼出一个初始配置。 */
+// DEFAULT_STRATEGY 是新建下游名时的首选策略。策略目录按名字排序下发，
+// 不能无脑取数组第一项，否则新增策略名排在 simple-shuffle 之前就会悄悄改掉默认值。
+const DEFAULT_STRATEGY = "simple-shuffle";
+
+function defaultStrategy(strategies: RouterStrategy[]): RouterStrategy | undefined {
+  return strategies.find((s) => s.name === DEFAULT_STRATEGY) ?? strategies[0];
+}
+
+/**
+ * defaultConfig 用策略下发的字段默认值拼出一个初始配置。
+ * json 字段用 JSON 文本承接（文本域是受控输入），保存时再解析回对象。
+ */
 function defaultConfig(strategy?: RouterStrategy): Record<string, unknown> {
   const cfg: Record<string, unknown> = {};
   for (const f of strategy?.fields ?? []) {
-    if (f.default !== undefined) cfg[f.key] = f.default;
+    if (f.type === "json") cfg[f.key] = JSON.stringify(f.default ?? {});
+    else if (f.default !== undefined) cfg[f.key] = f.default;
     else if (f.type === "bool") cfg[f.key] = false;
     else if (f.type === "int") cfg[f.key] = 0;
     else cfg[f.key] = "";
@@ -58,6 +70,37 @@ function parseConfig(raw: string): Record<string, unknown> {
   } catch {
     return {};
   }
+}
+
+/** formConfig 把库里的策略参数整理成表单态：json 字段转成 JSON 文本。 */
+function formConfig(raw: string, strategy?: RouterStrategy): Record<string, unknown> {
+  const cfg = parseConfig(raw);
+  for (const f of strategy?.fields ?? []) {
+    if (f.type === "json") cfg[f.key] = JSON.stringify(cfg[f.key] ?? f.default ?? {});
+  }
+  return cfg;
+}
+
+/**
+ * strategyArgs 把表单态策略参数序列化回请求体。
+ * json 字段必须是合法 JSON 对象（null / 数组 / 标量都拒绝），非法时抛错交给调用方提示。
+ */
+function strategyArgs(strategy: RouterStrategy | undefined, config: Record<string, unknown>): Record<string, unknown> {
+  const out = { ...config };
+  for (const f of strategy?.fields ?? []) {
+    if (f.type !== "json") continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(String(config[f.key] ?? ""));
+    } catch {
+      throw new Error("invalid json strategy field");
+    }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      throw new Error("invalid json strategy field");
+    }
+    out[f.key] = parsed;
+  }
+  return out;
 }
 
 /**
@@ -84,14 +127,14 @@ function parsePriority(raw: string): number | null {
 }
 
 function emptyForm(strategies: RouterStrategy[]): ServiceModelInput {
-  const first = strategies[0];
+  const strategy = defaultStrategy(strategies);
   return {
     name: "",
     display_name: "",
     description: "",
     enabled: true,
-    routing_strategy: first?.name ?? "",
-    routing_strategy_args: JSON.stringify(defaultConfig(first)),
+    routing_strategy: strategy?.name ?? "",
+    routing_strategy_args: JSON.stringify(defaultConfig(strategy)),
     context_window: 0,
     max_output_tokens: 0,
     supports_image: false,
@@ -329,7 +372,12 @@ function ServiceModelDrawer({
     model ? formFrom(model) : emptyForm(strategies),
   );
   const [config, setConfig] = useState<Record<string, unknown>>(() =>
-    model ? parseConfig(model.routing_strategy_args) : defaultConfig(strategies[0]),
+    model
+      ? formConfig(
+          model.routing_strategy_args,
+          strategies.find((s) => s.name === model.routing_strategy),
+        )
+      : defaultConfig(defaultStrategy(strategies)),
   );
   // 两个 token 上限用字符串草稿承接：受控输入不能直接回写解析结果，
   // 否则输入 "128K" 会在敲到 "K" 之前就被改写成 "128"，简写根本打不进去。
@@ -380,10 +428,17 @@ function ServiceModelDrawer({
   }
 
   async function save() {
+    let args: Record<string, unknown>;
+    try {
+      args = strategyArgs(activeStrategy, config);
+    } catch {
+      setError(t("serviceModels.strategyJsonInvalid"));
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
-      const body: ServiceModelInput = { ...form, routing_strategy_args: JSON.stringify(config) };
+      const body: ServiceModelInput = { ...form, routing_strategy_args: JSON.stringify(args) };
       if (model) {
         await api("/admin/service-models/" + model.id, { method: "PUT", body: JSON.stringify(body) });
       } else {
@@ -580,7 +635,7 @@ function CapabilityFields({
   );
 }
 
-/** StrategyFieldInput 按字段类型渲染控件（当前支持 string/int/bool/enum/model）。 */
+/** StrategyFieldInput 按字段类型渲染控件（当前支持 string/int/bool/enum/model/json）。 */
 function StrategyFieldInput({
   field,
   value,
@@ -624,6 +679,20 @@ function StrategyFieldInput({
           max={field.max}
           value={Number(value ?? 0)}
           onChange={(e) => onChange(Number(e.target.value))}
+          data-testid={"strategy-field-" + field.key}
+        />
+      </Field>
+    );
+  }
+
+  if (field.type === "json") {
+    // json 字段保存策略的复合配置（如 simple-shuffle 的 weights），用文本域承接原始 JSON。
+    return (
+      <Field label={field.title} hint={field.description}>
+        <textarea
+          className="h-28 w-full rounded-md border border-line-strong px-3 py-2 font-mono text-xs outline-none focus-visible:border-blue-500 focus-visible:ring-2 focus-visible:ring-blue-500/40"
+          value={String(value ?? "")}
+          onChange={(e) => onChange(e.target.value)}
           data-testid={"strategy-field-" + field.key}
         />
       </Field>
@@ -862,6 +931,11 @@ function TargetsDrawer({ model, onClose }: { model: ServiceModel; onClose: () =>
             {providerNames.get(row.provider_model_id) ?? "—"}
             {credential ? " · " + credential : ""}
             <span className="ml-1 font-mono text-xs text-slate-500">#{row.provider_model_id}</span>
+            {row.auto_created ? (
+              <span className="ml-2 align-middle" data-testid={"target-auto-" + row.id}>
+                <Badge tone="amber">{t("serviceModels.autoCreated")}</Badge>
+              </span>
+            ) : null}
           </span>
         );
       },

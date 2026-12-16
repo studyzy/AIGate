@@ -324,6 +324,8 @@ export function ProviderDrawer({ group, onClose }: { group: ProviderGroup | null
 
       await client.invalidateQueries({ queryKey: ["provider-models"] });
       await client.invalidateQueries({ queryKey: ["credentials"] });
+      // 上游模型变动手工建的下游候选边（候选上游清单）会变，模型服务页缓存一并失效。
+      await client.invalidateQueries({ queryKey: ["service-models"] });
 
       const failed = opsResult.failed + createsResult.failed;
       const total = ops.length + newModels.length;

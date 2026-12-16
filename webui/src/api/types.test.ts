@@ -90,10 +90,12 @@ describe("TestServiceModelTypes", () => {
       scope_id: 0,
       priority: 0,
       enabled: true,
+      auto_created: false,
       created_at: "",
       updated_at: "",
     };
     expect(target.provider_model_id).toBe(9);
+    expect(target.auto_created).toBe(false);
 
     const input: ServiceModelTargetInput = { provider_model_id: 9, scope: "key", scope_id: 4, priority: 1 };
     expect(input.scope).toBe("key");
