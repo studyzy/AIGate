@@ -58,6 +58,15 @@ func TestProviderModelGroup_CreateUpdateDelete(t *testing.T) {
 	if rows[0].ID == 0 || rows[1].ID == 0 || rows[0].ID == rows[1].ID {
 		t.Fatalf("ids not backfilled: %d %d", rows[0].ID, rows[1].ID)
 	}
+	// 创建组会自动 ensure 自动路由实例与自动候选边；本用例只验证组/价目生命周期，
+	// 先移除自动实例，让组删除走无引用路径（自动边清理不在本用例范围）。
+	autoSvc, err := store.GetServiceModelByNameKey(ctx, "p-m")
+	if err != nil {
+		t.Fatalf("GetServiceModelByNameKey: %v", err)
+	}
+	if err := store.DeleteServiceModel(ctx, autoSvc.ID); err != nil {
+		t.Fatalf("DeleteServiceModel: %v", err)
+	}
 	group, err := store.ListProviderModelGroup(ctx, rows[0].ID)
 	if err != nil || len(group) != 2 {
 		t.Fatalf("ListProviderModelGroup = %v len=%d", err, len(group))
@@ -222,6 +231,14 @@ func TestProviderModelGroup_DeleteRefusesReferenced(t *testing.T) {
 	if err != nil {
 		t.Fatalf("add variant: %v", err)
 	}
+	// 变体创建会自动 ensure 自动实例与自动边；移除自动实例，只保留手工引用断言计数。
+	autoSvc, err := store.GetServiceModelByNameKey(ctx, "p-m")
+	if err != nil {
+		t.Fatalf("GetServiceModelByNameKey: %v", err)
+	}
+	if err := store.DeleteServiceModel(ctx, autoSvc.ID); err != nil {
+		t.Fatalf("DeleteServiceModel: %v", err)
+	}
 	svc := &model.ServiceModel{Name: "svc", NameKey: "svc", RoutingStrategy: "decision", Enabled: true}
 	if err := store.CreateServiceModel(ctx, svc); err != nil {
 		t.Fatalf("create service model: %v", err)
@@ -363,6 +380,14 @@ func TestProviderModelGroup_DeleteCascadesPricesWithReferencingUsage(t *testing.
 	}
 	if err := store.CreateProviderModelGroup(ctx, rows, nil); err != nil {
 		t.Fatalf("CreateProviderModelGroup: %v", err)
+	}
+	// 创建组会自动 ensure 自动实例与自动边；先移除自动实例，验证组删除的价目级联。
+	autoSvc, err := store.GetServiceModelByNameKey(ctx, "p-m")
+	if err != nil {
+		t.Fatalf("GetServiceModelByNameKey: %v", err)
+	}
+	if err := store.DeleteServiceModel(ctx, autoSvc.ID); err != nil {
+		t.Fatalf("DeleteServiceModel: %v", err)
 	}
 	priced, err := store.CreateProviderModelPriceGroup(ctx, rows[0].ID, model.AIModelPrice{
 		Currency: "CNY", EffectiveAt: time.Now().UTC(), PeakHours: "{}", BaseOutputNanos: 123,

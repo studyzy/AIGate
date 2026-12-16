@@ -1,0 +1,388 @@
+//
+//
+// Tencent is pleased to support the open source community by making Tencent Cloud AIGate available.
+//
+// Copyright (C) 2026 Tencent.
+// All rights reserved.
+//
+// If you have downloaded a copy of the Tencent Cloud AIGate source code from Tencent,
+// please note that Tencent Cloud AIGate source code is licensed under the Apache 2.0 License,
+// A copy of the Apache 2.0 License is included in this file.
+//
+//
+
+package model_test
+
+import (
+	"errors"
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	"gorm.io/gorm"
+
+	"aigate/internal/model"
+)
+
+func TestCreateProviderModelGroupAutoCreatesServiceModel(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+	rows := []model.ProviderModel{
+		{Provider: "openai", ModelID: "gpt-5", ModelName: "GPT 5", URL: "https://up/v1", CredentialID: 1,
+			ModelType: model.ModelTypeOpenAI, QuotaDay: -1, Enabled: true, ContextWindow: 128000,
+			MaxOutputTokens: 8192, SupportsImage: true, EffortLevels: "low,high"},
+		{Provider: "openai", ModelID: "gpt-5", ModelName: "GPT 5", URL: "https://up/v1", CredentialID: 2,
+			ModelType: model.ModelTypeOpenAI, QuotaDay: -1, Enabled: true, ContextWindow: 128000,
+			MaxOutputTokens: 8192, SupportsImage: true, EffortLevels: "low,high"},
+	}
+	if err := store.CreateProviderModelGroup(ctx, rows, nil); err != nil {
+		t.Fatalf("CreateProviderModelGroup: %v", err)
+	}
+	svc, err := store.GetServiceModelByNameKey(ctx, "openai-gpt-5")
+	if err != nil {
+		t.Fatalf("GetServiceModelByNameKey: %v", err)
+	}
+	if svc.Name != "openai/gpt-5" || svc.DisplayName != "GPT 5" || !svc.Enabled ||
+		svc.RoutingStrategy != model.AutoServiceModelStrategy || svc.RoutingStrategyArgs != "{}" ||
+		svc.ContextWindow != 128000 || svc.MaxOutputTokens != 8192 || !svc.SupportsImage || svc.EffortLevels != "low,high" ||
+		svc.AutoKey == nil || *svc.AutoKey != model.AutoServiceModelKey("openai", "gpt-5") {
+		t.Fatalf("auto service model = %+v", svc)
+	}
+	targets, err := store.ListServiceModelTargets(ctx, svc.ID)
+	if err != nil || len(targets) != 2 {
+		t.Fatalf("targets = %+v err=%v", targets, err)
+	}
+	for _, tg := range targets {
+		if tg.Scope != model.RouterScopeGlobal || tg.ScopeID != 0 || tg.Priority != 0 ||
+			!tg.Enabled || !tg.AutoCreated {
+			t.Fatalf("auto target = %+v", tg)
+		}
+	}
+}
+
+func TestAddProviderModelVariantAppendsAutoTarget(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+	rows := []model.ProviderModel{{
+		Provider: "p", ModelID: "m", ModelName: "M", URL: "https://up/v1", CredentialID: 1,
+		ModelType: model.ModelTypeOpenAI, QuotaDay: -1, Enabled: true,
+	}}
+	if err := store.CreateProviderModelGroup(ctx, rows, nil); err != nil {
+		t.Fatalf("create group: %v", err)
+	}
+	created, err := store.AddProviderModelVariant(ctx, rows[0].ID, 2, "", true)
+	if err != nil {
+		t.Fatalf("AddProviderModelVariant: %v", err)
+	}
+	svc, err := store.GetServiceModelByNameKey(ctx, "p-m")
+	if err != nil {
+		t.Fatalf("get service: %v", err)
+	}
+	targets, _ := store.ListServiceModelTargets(ctx, svc.ID)
+	if len(targets) != 2 || targets[1].ProviderModelID != created.ID || !targets[1].AutoCreated {
+		t.Fatalf("targets = %+v", targets)
+	}
+}
+
+func TestEnsureSkipsExistingManualSameNameServiceModel(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+	existing := &model.ServiceModel{Name: "p/m", DisplayName: "Custom", Enabled: false,
+		RoutingStrategy: "decision", RoutingStrategyArgs: `{"decision_model_id":1}`, ContextWindow: 1}
+	if err := store.CreateServiceModel(ctx, existing); err != nil {
+		t.Fatalf("create service: %v", err)
+	}
+	rows := []model.ProviderModel{{
+		Provider: "p", ModelID: "m", ModelName: "M", URL: "https://up/v1", CredentialID: 1,
+		ModelType: model.ModelTypeOpenAI, QuotaDay: -1, Enabled: true,
+	}}
+	if err := store.CreateProviderModelGroup(ctx, rows, nil); err != nil {
+		t.Fatalf("create group: %v", err)
+	}
+	got, err := store.GetServiceModel(ctx, existing.ID)
+	if err != nil || got.DisplayName != "Custom" || got.Enabled || got.RoutingStrategy != "decision" ||
+		got.ContextWindow != 1 || got.AutoKey != nil {
+		t.Fatalf("existing manual service changed = %+v err=%v", got, err)
+	}
+	targets, _ := store.ListServiceModelTargets(ctx, existing.ID)
+	if len(targets) != 0 {
+		t.Fatalf("manual service must not receive auto targets: %+v", targets)
+	}
+	// 不能创建同名自动实例。
+	if _, err := store.GetServiceModelByNameKey(ctx, "p-m"); err != nil {
+		t.Fatalf("manual service disappeared: %v", err)
+	}
+}
+
+func TestAutoServiceModelNameTruncatesLongNames(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+	longModelID := strings.Repeat("m", 200)
+	rows := []model.ProviderModel{{
+		Provider: strings.Repeat("p", 60), ModelID: longModelID, ModelName: "Long",
+		URL: "https://up/v1", CredentialID: 1, ModelType: model.ModelTypeOpenAI, QuotaDay: -1, Enabled: true,
+	}}
+	if err := store.CreateProviderModelGroup(ctx, rows, nil); err != nil {
+		t.Fatalf("create group: %v", err)
+	}
+	list, err := store.ListServiceModels(ctx)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("list = %+v err=%v", list, err)
+	}
+	if len([]rune(list[0].Name)) > 191 || len([]rune(list[0].NameKey)) > 191 {
+		t.Fatalf("name/key too long: name=%d key=%d", len([]rune(list[0].Name)), len([]rune(list[0].NameKey)))
+	}
+	if !strings.HasSuffix(list[0].Name, "-"+model.AutoServiceModelKey(rows[0].Provider, longModelID)[:12]) {
+		t.Fatalf("name = %q, want hash suffix", list[0].Name)
+	}
+}
+
+func TestEnsureAfterAdminRenameStillMaintainsByAutoKey(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+	rows := []model.ProviderModel{{
+		Provider: "p", ModelID: "m", ModelName: "M", URL: "https://up/v1", CredentialID: 1,
+		ModelType: model.ModelTypeOpenAI, QuotaDay: -1, Enabled: true,
+	}}
+	if err := store.CreateProviderModelGroup(ctx, rows, nil); err != nil {
+		t.Fatalf("create group: %v", err)
+	}
+	svc, _ := store.GetServiceModelByNameKey(ctx, "p-m")
+	if _, err := store.UpdateServiceModel(ctx, svc.ID, map[string]any{"name": "renamed-by-admin"}); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	created, err := store.AddProviderModelVariant(ctx, rows[0].ID, 2, "", true)
+	if err != nil {
+		t.Fatalf("AddProviderModelVariant: %v", err)
+	}
+	targets, _ := store.ListServiceModelTargets(ctx, svc.ID)
+	if len(targets) != 2 || targets[1].ProviderModelID != created.ID {
+		t.Fatalf("targets after rename = %+v", targets)
+	}
+	if n, _ := store.ListServiceModels(ctx); len(n) != 1 {
+		t.Fatalf("auto service models = %+v, want 1", n)
+	}
+}
+
+// TestAutoServiceModelKeyTrimsAndMatchesSha256 固定 auto_key 口径：trim 后的 provider 与 model_id
+// 以 NUL 分隔取 sha256 十六进制。
+func TestAutoServiceModelKeyTrimsAndMatchesSha256(t *testing.T) {
+	const want = "77a2d7eefddf0a244a51bae6b5f9edf2cbb2c711decbd88cc76d42ca180c4f46"
+	if got := model.AutoServiceModelKey("openai", "gpt-5"); got != want {
+		t.Fatalf("AutoServiceModelKey = %q, want %q", got, want)
+	}
+	if got := model.AutoServiceModelKey(" openai ", "\tgpt-5 "); got != want {
+		t.Fatalf("AutoServiceModelKey with spaces = %q, want %q", got, want)
+	}
+}
+
+// TestEnsureAutoServiceModelForGroupIsIdempotent 覆盖导出 ensure 的幂等性：首次新建并挂边，
+// 再次执行不重复建实例/边；不存在的组返回 gorm.ErrRecordNotFound。
+func TestEnsureAutoServiceModelForGroupIsIdempotent(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+	pm := newTestProviderModel("m1")
+	pm.Provider = "grp"
+	if err := store.CreateProviderModel(ctx, pm); err != nil {
+		t.Fatalf("CreateProviderModel: %v", err)
+	}
+	res, err := store.EnsureAutoServiceModelForGroup(ctx, "grp", "m1")
+	if err != nil {
+		t.Fatalf("EnsureAutoServiceModelForGroup: %v", err)
+	}
+	if !res.Created || res.Skipped || res.ServiceModel == nil ||
+		res.ServiceModel.AutoKey == nil || *res.ServiceModel.AutoKey != model.AutoServiceModelKey("grp", "m1") {
+		t.Fatalf("first ensure = %+v", res)
+	}
+	if len(res.CreatedTargets) != 1 || res.CreatedTargets[0] != pm.ID {
+		t.Fatalf("created targets = %v, want [%d]", res.CreatedTargets, pm.ID)
+	}
+
+	again, err := store.EnsureAutoServiceModelForGroup(ctx, "grp", "m1")
+	if err != nil {
+		t.Fatalf("second EnsureAutoServiceModelForGroup: %v", err)
+	}
+	if again.Created || again.Skipped || len(again.CreatedTargets) != 0 || again.ServiceModel == nil ||
+		again.ServiceModel.ID != res.ServiceModel.ID {
+		t.Fatalf("second ensure = %+v", again)
+	}
+	svc, err := store.GetServiceModelByNameKey(ctx, "grp-m1")
+	if err != nil {
+		t.Fatalf("get service: %v", err)
+	}
+	targets, err := store.ListServiceModelTargets(ctx, svc.ID)
+	if err != nil || len(targets) != 1 {
+		t.Fatalf("targets = %+v err=%v, want 1", targets, err)
+	}
+
+	if _, err := store.EnsureAutoServiceModelForGroup(ctx, "grp", "missing"); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("missing group err = %v, want gorm.ErrRecordNotFound", err)
+	}
+}
+
+// TestEnsurePreservesAutoServiceModelEdits 覆盖已存在的自动实例（按 auto_key 找到）不被覆盖：
+// 名称、策略、参数、能力声明、启用状态均保留，只追加缺失的自动边。
+func TestEnsurePreservesAutoServiceModelEdits(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+	rows := []model.ProviderModel{{
+		Provider: "p", ModelID: "m", ModelName: "M", URL: "https://up/v1", CredentialID: 1,
+		ModelType: model.ModelTypeOpenAI, QuotaDay: -1, Enabled: true,
+	}}
+	if err := store.CreateProviderModelGroup(ctx, rows, nil); err != nil {
+		t.Fatalf("create group: %v", err)
+	}
+	svc, err := store.GetServiceModelByNameKey(ctx, "p-m")
+	if err != nil {
+		t.Fatalf("get auto service: %v", err)
+	}
+	fields := map[string]any{
+		"name":                  "admin-renamed",
+		"display_name":          "Admin",
+		"enabled":               false,
+		"routing_strategy":      "decision",
+		"routing_strategy_args": `{"decision_model_id":1}`,
+		"context_window":        7,
+		"max_output_tokens":     8,
+		"supports_image":        true,
+		"effort_levels":         "low,high",
+	}
+	if _, err := store.UpdateServiceModel(ctx, svc.ID, fields); err != nil {
+		t.Fatalf("update auto service: %v", err)
+	}
+	created, err := store.AddProviderModelVariant(ctx, rows[0].ID, 2, "", true)
+	if err != nil {
+		t.Fatalf("AddProviderModelVariant: %v", err)
+	}
+	got, err := store.GetServiceModel(ctx, svc.ID)
+	if err != nil {
+		t.Fatalf("get service after ensure: %v", err)
+	}
+	if got.Name != "admin-renamed" || got.NameKey != "admin-renamed" || got.DisplayName != "Admin" ||
+		got.Enabled || got.RoutingStrategy != "decision" ||
+		got.RoutingStrategyArgs != `{"decision_model_id":1}` ||
+		got.ContextWindow != 7 || got.MaxOutputTokens != 8 || !got.SupportsImage ||
+		got.EffortLevels != "low,high" || got.AutoKey == nil || *got.AutoKey != model.AutoServiceModelKey("p", "m") {
+		t.Fatalf("auto service fields overwritten = %+v", got)
+	}
+	targets, err := store.ListServiceModelTargets(ctx, svc.ID)
+	if err != nil || len(targets) != 2 || targets[1].ProviderModelID != created.ID || !targets[1].AutoCreated {
+		t.Fatalf("targets = %+v err=%v", targets, err)
+	}
+	if n, _ := store.ListServiceModels(ctx); len(n) != 1 {
+		t.Fatalf("service models = %+v, want 1", n)
+	}
+}
+
+// TestEnsureAppendsOnlyMissingAutoEdges 覆盖已有四元组边（即使不是自动边）不被重复插入或改写，
+// 只补挂缺失的自动边。
+func TestEnsureAppendsOnlyMissingAutoEdges(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+	rows := []model.ProviderModel{
+		{Provider: "p", ModelID: "m", ModelName: "M", URL: "https://up/v1", CredentialID: 1,
+			ModelType: model.ModelTypeOpenAI, QuotaDay: -1, Enabled: true},
+		{Provider: "p", ModelID: "m", ModelName: "M", URL: "https://up/v1", CredentialID: 2,
+			ModelType: model.ModelTypeOpenAI, QuotaDay: -1, Enabled: true},
+	}
+	if err := store.CreateProviderModelGroup(ctx, rows, nil); err != nil {
+		t.Fatalf("create group: %v", err)
+	}
+	svc, err := store.GetServiceModelByNameKey(ctx, "p-m")
+	if err != nil {
+		t.Fatalf("get auto service: %v", err)
+	}
+	targets, err := store.ListServiceModelTargets(ctx, svc.ID)
+	if err != nil || len(targets) != 2 {
+		t.Fatalf("initial targets = %+v err=%v", targets, err)
+	}
+	var secondTargetID uint
+	for _, tg := range targets {
+		if tg.ProviderModelID == rows[1].ID {
+			secondTargetID = tg.ID
+		}
+	}
+	if secondTargetID == 0 {
+		t.Fatalf("target for second row not found: %+v", targets)
+	}
+	if err := store.DeleteServiceModelTarget(ctx, secondTargetID); err != nil {
+		t.Fatalf("delete auto target: %v", err)
+	}
+	manual := &model.ServiceModelTarget{
+		ServiceModelID: svc.ID, ProviderModelID: rows[1].ID,
+		Scope: model.RouterScopeGlobal, Priority: 5, Enabled: false, AutoCreated: false,
+	}
+	if err := store.CreateServiceModelTarget(ctx, manual); err != nil {
+		t.Fatalf("create manual edge: %v", err)
+	}
+	created, err := store.AddProviderModelVariant(ctx, rows[0].ID, 3, "", true)
+	if err != nil {
+		t.Fatalf("AddProviderModelVariant: %v", err)
+	}
+	targets, err = store.ListServiceModelTargets(ctx, svc.ID)
+	if err != nil || len(targets) != 3 {
+		t.Fatalf("targets after ensure = %+v err=%v, want 3", targets, err)
+	}
+	for _, tg := range targets {
+		switch tg.ProviderModelID {
+		case rows[1].ID:
+			if tg.AutoCreated || tg.Enabled || tg.Priority != 5 {
+				t.Fatalf("existing edge overwritten = %+v", tg)
+			}
+		case created.ID:
+			if !tg.AutoCreated || !tg.Enabled || tg.Priority != 0 || tg.Scope != model.RouterScopeGlobal || tg.ScopeID != 0 {
+				t.Fatalf("new auto edge = %+v", tg)
+			}
+		}
+	}
+}
+
+// TestAutoServiceModelNameTruncatesLongUnicodeNames 覆盖按 rune 截断（非字节）且保留合法 UTF-8。
+func TestAutoServiceModelNameTruncatesLongUnicodeNames(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+	modelID := strings.Repeat("模", 200)
+	rows := []model.ProviderModel{{
+		Provider: "上游", ModelID: modelID, ModelName: "Unicode",
+		URL: "https://up/v1", CredentialID: 1, ModelType: model.ModelTypeOpenAI, QuotaDay: -1, Enabled: true,
+	}}
+	if err := store.CreateProviderModelGroup(ctx, rows, nil); err != nil {
+		t.Fatalf("create group: %v", err)
+	}
+	list, err := store.ListServiceModels(ctx)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("list = %+v err=%v", list, err)
+	}
+	if !utf8.ValidString(list[0].Name) {
+		t.Fatalf("name is not valid UTF-8: %q", list[0].Name)
+	}
+	if n := len([]rune(list[0].Name)); n != 191 {
+		t.Fatalf("name runes = %d, want 191: %q", n, list[0].Name)
+	}
+	if n := len([]rune(list[0].NameKey)); n > 191 {
+		t.Fatalf("name_key runes = %d, want <= 191", n)
+	}
+	if !strings.HasSuffix(list[0].Name, "-"+model.AutoServiceModelKey("上游", modelID)[:12]) {
+		t.Fatalf("name = %q, want hash suffix", list[0].Name)
+	}
+}
+
+// TestEnsureAutoServiceModelDisplayNameFallback 覆盖模型名为空时回退到 model_id。
+func TestEnsureAutoServiceModelDisplayNameFallback(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+	rows := []model.ProviderModel{{
+		Provider: "p", ModelID: "m", ModelName: "", URL: "https://up/v1", CredentialID: 1,
+		ModelType: model.ModelTypeOpenAI, QuotaDay: -1, Enabled: true,
+	}}
+	if err := store.CreateProviderModelGroup(ctx, rows, nil); err != nil {
+		t.Fatalf("create group: %v", err)
+	}
+	svc, err := store.GetServiceModelByNameKey(ctx, "p-m")
+	if err != nil {
+		t.Fatalf("get auto service: %v", err)
+	}
+	if svc.DisplayName != "m" {
+		t.Fatalf("display name = %q, want model_id fallback", svc.DisplayName)
+	}
+}

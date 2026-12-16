@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -115,6 +116,14 @@ func (s *Store) CreateProviderModelGroup(ctx context.Context, rows []ProviderMod
 						return fmt.Errorf("reload provider model: %w", err)
 					}
 				}
+			}
+			res, err := ensureAutoServiceModelsTx(tx, rows)
+			if err != nil {
+				return err
+			}
+			if res.Skipped {
+				slog.Warn("auto service model skipped: name key already taken",
+					"provider", provider, "model_id", modelID)
 			}
 			return nil
 		})
@@ -429,6 +438,17 @@ func (s *Store) AddProviderModelVariant(ctx context.Context, representativeID, c
 			}
 			if err := tx.First(&created, created.ID).Error; err != nil {
 				return fmt.Errorf("reload provider model variant: %w", err)
+			}
+			var groupRows []ProviderModel
+			if err := tx.Where("provider = ? AND model_id = ?", rep.Provider, rep.ModelID).
+				Order("id ASC").Find(&groupRows).Error; err != nil {
+				return fmt.Errorf("reload provider model group for auto service model: %w", err)
+			}
+			if res, err := ensureAutoServiceModelsTx(tx, groupRows); err != nil {
+				return err
+			} else if res.Skipped {
+				slog.Warn("auto service model skipped: name key already taken",
+					"provider", rep.Provider, "model_id", rep.ModelID)
 			}
 			return nil
 		})

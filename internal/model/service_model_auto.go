@@ -1,0 +1,165 @@
+//
+//
+// Tencent is pleased to support the open source community by making Tencent Cloud AIGate available.
+//
+// Copyright (C) 2026 Tencent.
+// All rights reserved.
+//
+// If you have downloaded a copy of the Tencent Cloud AIGate source code from Tencent,
+// please note that Tencent Cloud AIGate source code is licensed under the Apache 2.0 License,
+// A copy of the Apache 2.0 License is included in this file.
+//
+//
+
+package model
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+	"unicode/utf8"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+const (
+	// AutoServiceModelStrategy 是自动创建的路由实例使用的默认策略。
+	AutoServiceModelStrategy = "simple-shuffle"
+	// AutoServiceModelStrategyArgs 是自动创建的路由实例的默认策略参数（JSON）。
+	AutoServiceModelStrategyArgs = "{}"
+	serviceModelNameMaxRunes     = 191
+)
+
+// AutoServiceModelKey 返回模型组到自动路由实例的归属键：sha256(trim(provider) + "\x00" + trim(model_id)) 的十六进制。
+func AutoServiceModelKey(provider, modelID string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(provider) + "\x00" + strings.TrimSpace(modelID)))
+	return hex.EncodeToString(sum[:])
+}
+
+// autoServiceModelName 计算自动路由实例的默认名（provider/model_id）；
+// 超长时按 rune 截断并追加 auto_key 前 12 位哈希后缀，保证名称与 name_key 均不超过 191 rune。
+func autoServiceModelName(provider, modelID, autoKey string) string {
+	base := strings.TrimSpace(provider) + "/" + strings.TrimSpace(modelID)
+	if utf8.RuneCountInString(base) <= serviceModelNameMaxRunes &&
+		utf8.RuneCountInString(NormalizeServiceModelName(base)) <= serviceModelNameMaxRunes {
+		return base
+	}
+	suffix := "-" + autoKey[:12]
+	r := []rune(base)
+	limit := serviceModelNameMaxRunes - len(suffix)
+	if len(r) > limit {
+		r = r[:limit]
+	}
+	name := string(r) + suffix
+	// 截断后仍需按归一化口径校验（个别字符归一化后可能变长）。
+	for utf8.RuneCountInString(NormalizeServiceModelName(name)) > serviceModelNameMaxRunes && len(r) > 0 {
+		r = r[:len(r)-1]
+		name = string(r) + suffix
+	}
+	return name
+}
+
+// AutoEnsureResult 是一次自动 ensure 的结果（供写路径与导入 details 使用）。
+type AutoEnsureResult struct {
+	ServiceModel   *ServiceModel
+	Created        bool   // 本次新建了 ServiceModel
+	Skipped        bool   // 名称冲突，未创建/未修改任何路由实例
+	CreatedTargets []uint // 本次新建的自动候选边对应的 provider_model_id
+}
+
+// ensureAutoServiceModelsTx 幂等确保模型组对应的自动路由实例与自动候选边存在。
+// 归属只认 auto_key；同名手工实例不会被接管或挂边。
+func ensureAutoServiceModelsTx(tx *gorm.DB, rows []ProviderModel) (AutoEnsureResult, error) {
+	var out AutoEnsureResult
+	if len(rows) == 0 {
+		return out, nil
+	}
+	first := rows[0]
+	provider, modelID := strings.TrimSpace(first.Provider), strings.TrimSpace(first.ModelID)
+	key := AutoServiceModelKey(provider, modelID)
+
+	var svc ServiceModel
+	err := tx.Where("auto_key = ?", key).First(&svc).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		name := autoServiceModelName(provider, modelID, key)
+		nameKey := NormalizeServiceModelName(name)
+		var taken int64
+		if err := tx.Model(&ServiceModel{}).Where("name_key = ?", nameKey).Count(&taken).Error; err != nil {
+			return out, fmt.Errorf("check auto service model name: %w", err)
+		}
+		if taken > 0 {
+			out.Skipped = true
+			return out, nil
+		}
+		display := strings.TrimSpace(first.ModelName)
+		if display == "" {
+			display = first.ModelID
+		}
+		svc = ServiceModel{
+			Name: name, NameKey: nameKey, DisplayName: display, Enabled: true,
+			RoutingStrategy: AutoServiceModelStrategy, RoutingStrategyArgs: AutoServiceModelStrategyArgs,
+			ContextWindow: first.ContextWindow, MaxOutputTokens: first.MaxOutputTokens,
+			SupportsImage: first.SupportsImage, EffortLevels: first.EffortLevels,
+			AutoKey: &key,
+		}
+		res := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&svc)
+		if res.Error != nil {
+			return out, fmt.Errorf("create auto service model: %w", res.Error)
+		}
+		if svc.ID == 0 || res.RowsAffected == 0 {
+			// 并发下可能被别的请求创建；回读 auto_key。
+			var reloaded ServiceModel
+			if rerr := tx.Where("auto_key = ?", key).First(&reloaded).Error; rerr != nil {
+				if errors.Is(rerr, gorm.ErrRecordNotFound) {
+					out.Skipped = true // name_key 被并发占用
+					return out, nil
+				}
+				return out, fmt.Errorf("reload auto service model: %w", rerr)
+			}
+			svc = reloaded
+		} else {
+			out.Created = true
+		}
+	} else if err != nil {
+		return out, fmt.Errorf("find auto service model: %w", err)
+	}
+
+	for _, row := range rows {
+		target := ServiceModelTarget{
+			ServiceModelID: svc.ID, ProviderModelID: row.ID,
+			Scope: RouterScopeGlobal, ScopeID: 0, Priority: 0, Enabled: true, AutoCreated: true,
+		}
+		res := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&target)
+		if res.Error != nil {
+			return out, fmt.Errorf("create auto service model target: %w", res.Error)
+		}
+		if res.RowsAffected > 0 {
+			out.CreatedTargets = append(out.CreatedTargets, row.ID)
+		}
+	}
+	out.ServiceModel = &svc
+	return out, nil
+}
+
+// EnsureAutoServiceModelForGroup 供导入等调用方按模型组 ensure（回查组内全部行后执行）。
+func (s *Store) EnsureAutoServiceModelForGroup(ctx context.Context, provider, modelID string) (AutoEnsureResult, error) {
+	var out AutoEnsureResult
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var rows []ProviderModel
+		if err := tx.Where("provider = ? AND model_id = ?", provider, modelID).
+			Order("id ASC").Find(&rows).Error; err != nil {
+			return fmt.Errorf("load provider model group: %w", err)
+		}
+		if len(rows) == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		var err error
+		out, err = ensureAutoServiceModelsTx(tx, rows)
+		return err
+	})
+	return out, err
+}
