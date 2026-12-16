@@ -160,7 +160,7 @@ export function RunList() {
         ) : detail.isLoading ? (
           <Spinner label={t("common.loading")} />
         ) : (
-          <pre className="overflow-auto whitespace-pre-wrap break-all rounded-md bg-slate-900 p-3 text-xs text-slate-100">
+          <pre className="overflow-auto whitespace-pre-wrap break-all rounded-md bg-code p-3 text-xs text-[rgb(var(--code-fg))]">
             {JSON.stringify(detail.data?.detail ?? {}, null, 2)}
           </pre>
         )}

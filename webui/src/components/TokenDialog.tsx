@@ -34,7 +34,7 @@ export function TokenDialog({ token, onClose }: { token: string; onClose: () => 
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-scrim/40">
       <div
         ref={panelRef}
         role="dialog"
@@ -45,7 +45,7 @@ export function TokenDialog({ token, onClose }: { token: string; onClose: () => 
       >
         <h2 className="text-base font-semibold">{t("key.oneTimeTitle")}</h2>
         <p className="mt-1 text-sm text-slate-600">{t("key.oneTimeHint")}</p>
-        <pre ref={preRef} className="mt-3 overflow-x-auto rounded-lg bg-slate-900 p-3 text-xs text-emerald-300" data-testid="token-value">
+        <pre ref={preRef} className="mt-3 overflow-x-auto rounded-lg bg-code p-3 text-xs text-emerald-300" data-testid="token-value">
           {token}
         </pre>
         <div className="mt-4 flex justify-end gap-2">

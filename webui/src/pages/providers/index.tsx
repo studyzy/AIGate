@@ -176,7 +176,7 @@ export function ProvidersPage() {
                     onClick={() => toggleExpanded(group.key)}
                     className="flex min-w-0 items-center gap-3 rounded-md text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500"
                   >
-                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-slate-900 text-[11px] font-semibold text-white">
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-on-accent text-[11px] font-semibold text-white">
                       {providerInitials(group.key || "?")}
                     </span>
                     <span className="min-w-0">

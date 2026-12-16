@@ -172,7 +172,7 @@ export function AppLayout() {
           </aside>
           <div
             aria-hidden="true"
-            className="flex-1 bg-slate-900/30"
+            className="flex-1 bg-scrim/30"
             onClick={closeMobile}
           />
         </div>

@@ -23,6 +23,7 @@ export default {
         white: v("c-white"),
         scrim: v("scrim"),
         code: v("code-bg"),
+        "on-accent": v("c-on-accent"),
       },
     },
   },

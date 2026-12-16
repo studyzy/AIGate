@@ -60,7 +60,7 @@ export function LoginPage() {
         <button
           type="submit"
           disabled={busy || token.trim() === ""}
-          className="mt-5 w-full rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-white disabled:opacity-50"
+          className="mt-5 w-full rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-[rgb(var(--c-on-accent))] disabled:opacity-50"
         >
           {t("login.submit")}
         </button>

@@ -24,7 +24,7 @@ export function Drawer({
 
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-40 flex justify-end bg-slate-900/30">
+    <div className="fixed inset-0 z-40 flex justify-end bg-scrim/30">
       <div
         ref={panelRef}
         role="dialog"
@@ -70,7 +70,7 @@ export function ConfirmDialog({
   const panelRef = useModalA11y<HTMLDivElement>(open, onCancel);
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/30">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-scrim/30">
       <div
         ref={panelRef}
         role="alertdialog"

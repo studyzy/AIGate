@@ -87,7 +87,7 @@ function BodyBlock({ title, text }: { title: string; text: string }) {
         <span className="text-xs font-medium text-slate-500">{title}</span>
         <CopyButton text={text} />
       </div>
-      <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-all rounded-md bg-slate-900 p-3 text-xs text-slate-100">
+      <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-all rounded-md bg-code p-3 text-xs text-[rgb(var(--code-fg))]">
         {pretty(text) || "—"}
       </pre>
     </div>
