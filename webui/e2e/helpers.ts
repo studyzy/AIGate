@@ -16,7 +16,7 @@ export async function createCredentialInDialog(page: Page, name: string) {
   await dialog.getByLabel("Name").fill(name);
   await dialog.getByLabel("API key").fill("sk-mock");
   await dialog.getByRole("button", { name: "Create" }).click();
-  await expect(page.getByRole("checkbox", { name })).toBeChecked();
+  await expect(page.getByRole("checkbox", { name, exact: true })).toBeChecked();
 }
 
 /**

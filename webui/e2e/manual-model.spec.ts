@@ -112,10 +112,18 @@ test("requires a credential before saving", async ({ page }) => {
   await page.getByRole("button", { name: "Add model" }).click();
   await page.getByTestId("manual-model-id").fill("no-cred-model");
   await page.getByRole("button", { name: "Add", exact: true }).click();
+  // 凭据区本身就有同样的琥珀色提示，提交后底部还会出现红色错误文案；必须两条同时存在才算拦截生效。
+  const credRequired = "Select at least one credential (or No credential)";
+  const posts: string[] = [];
+  page.on("request", (req) => {
+    if (req.method() === "POST" && req.url().includes("/admin/provider-model-groups")) posts.push(req.url());
+  });
   await page.getByRole("button", { name: "Save" }).click();
-  // 凭据区本身就有同样的琥珀色提示，提交后底部还会出现红色错误文案；取最后一个验证提交被拦截。
-  await expect(page.getByText("Select at least one credential").last()).toBeVisible();
+  await expect(page.getByText(credRequired, { exact: true })).toHaveCount(2);
+  await expect(page.locator("p.text-amber-600", { hasText: credRequired })).toHaveCount(1);
+  await expect(page.locator("p.text-red-600", { hasText: credRequired })).toHaveCount(1);
   await expect(page.getByRole("dialog")).toBeVisible();
+  expect(posts).toHaveLength(0);
   await page.getByRole("button", { name: "Cancel" }).click();
   await expect(page.getByText("no-cred-provider", { exact: true })).toHaveCount(0);
 });

@@ -47,6 +47,7 @@ test("lists the provider's existing models and edits them in place", async ({ pa
   await drawer.getByLabel("Display name").fill("Edited A");
   await drawer.getByTestId("model-context-window").fill("2M");
   await drawer.getByTestId("model-max-output-tokens").fill("16K");
+  await drawer.getByLabel("Daily token quota").fill("500");
   await drawer.getByRole("checkbox", { name: "low", exact: true }).check();
   await drawer.getByRole("button", { name: "Save" }).click();
   await expect(drawer).toHaveCount(0);
@@ -57,6 +58,7 @@ test("lists the provider's existing models and edits them in place", async ({ pa
   const reopened = page.getByRole("dialog", { name: "Edit model" });
   await expect(reopened.getByTestId("model-context-window")).toHaveValue("2000000");
   await expect(reopened.getByTestId("model-max-output-tokens")).toHaveValue("16000");
+  await expect(reopened.getByLabel("Daily token quota")).toHaveValue("500");
   await expect(reopened.getByRole("checkbox", { name: "low", exact: true })).toBeChecked();
   await expect(reopened.getByRole("checkbox", { name: "high", exact: true })).toBeChecked();
 
