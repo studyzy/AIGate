@@ -60,7 +60,12 @@ const baseModels: ProviderModel[] = [
   row({ id: 12, model_id: "gpt-mini", model_name: "GPT Mini", credential_id: 1 }),
 ];
 
-type InstallApiOptions = { failCreateGroup?: string; failModelPut?: Record<number, string> };
+type InstallApiOptions = {
+  failCreateGroup?: string;
+  failModelPut?: Record<number, string>;
+  failVariantPost?: Record<number, string>;
+  applyVariantPosts?: boolean;
+};
 
 function installApi(
   models: ProviderModel[] = baseModels,
@@ -114,7 +119,18 @@ function installApi(
     if (/^\/admin\/provider-model-groups\/\d+$/.test(path) && (method === "PUT" || method === "DELETE")) {
       return Promise.resolve({});
     }
-    if (/^\/admin\/provider-model-groups\/\d+\/variants$/.test(path) && method === "POST") {
+    const variantMatch = path.match(/^\/admin\/provider-model-groups\/(\d+)\/variants$/);
+    if (variantMatch && method === "POST") {
+      const groupID = Number(variantMatch[1]);
+      const failure = options.failVariantPost?.[groupID];
+      if (failure) return Promise.reject(new Error(failure));
+      if (options.applyVariantPosts) {
+        const rep = currentModels.find((m) => m.id === groupID);
+        if (rep) {
+          const credID = Number(body?.credential_id ?? 0);
+          currentModels = [...currentModels, { ...rep, id: nextCreatedID++, credential_id: credID }];
+        }
+      }
       return Promise.resolve({});
     }
     if (/^\/admin\/provider-model-groups\/\d+\/prices$/.test(path) && method === "POST") {
@@ -201,7 +217,8 @@ describe("ProvidersPage", () => {
 
   it("toggles enabled state for all variants in a model group from the model row", async () => {
     renderPage();
-    await expandProvider();
+    const providerRow = await expandProvider();
+    expect(within(providerRow).getByRole("button", { name: "Disable all" })).toBeTruthy();
     const modelRow = await screen.findByTestId("model-row-gpt-4o");
     expect(within(modelRow).getByTestId("model-enabled-summary").textContent).toBe("2/2");
 
@@ -548,7 +565,7 @@ describe("ProvidersPage", () => {
     expect(apiCalls("/admin/provider-model-groups/12/variants", "POST")).toEqual([{ credential_id: 0 }]);
   });
 
-  it("shows batch failures via toast and inline error with the first error message", async () => {
+  it("shows batch failures via toast and closes the drawer", async () => {
     installApi(baseModels, [], { failCreateGroup: "group create failed" });
     renderPage();
     await screen.findByTestId("provider-row-openai");
@@ -565,10 +582,9 @@ describe("ProvidersPage", () => {
 
     const message = "1 of 1 operations failed: group create failed";
     await waitFor(() => {
-      expect(screen.getAllByText(message).length).toBeGreaterThanOrEqual(2);
+      expect(screen.getByText(message)).toBeTruthy();
+      expect(screen.queryByRole("dialog", { name: "New provider" })).toBeNull();
     });
-    expect(within(drawer).getByText(message)).toBeTruthy();
-    expect(screen.queryByRole("dialog", { name: "New provider" })).not.toBeNull();
   });
 
   it("keeps the batch failure toast visible after a successful rename unmounts the drawer", async () => {
@@ -592,5 +608,87 @@ describe("ProvidersPage", () => {
       expect(screen.queryByRole("dialog", { name: "Edit provider" })).toBeNull();
     });
     expect(screen.getByText(message)).toBeTruthy();
+  });
+
+  it("deletes the newly created group when the mixed-credential variant post fails", async () => {
+    installApi(baseModels, [], { failVariantPost: { 1000: "variant create failed" } });
+    renderPage();
+    await expandProvider();
+    const providerRow = screen.getByTestId("provider-row-openai");
+    fireEvent.click(within(providerRow).getByRole("button", { name: "Edit" }));
+    const drawer = await screen.findByRole("dialog", { name: "Edit provider" });
+
+    await within(drawer).findByTestId("provider-credential-none");
+    fireEvent.click(within(drawer).getByTestId("provider-credential-none"));
+    fireEvent.click(within(drawer).getByRole("button", { name: "Add model" }));
+    fireEvent.change(within(drawer).getByTestId("manual-model-id"), { target: { value: "gpt-new" } });
+    fireEvent.click(within(drawer).getByRole("button", { name: "Add" }));
+    fireEvent.click(within(drawer).getByRole("button", { name: "Save" }));
+
+    const message = "1 of 3 operations failed: variant create failed";
+    await waitFor(() => {
+      const createCalls = apiCalls("/admin/provider-model-groups", "POST");
+      expect(createCalls).toHaveLength(1);
+      expect(createCalls[0]).toMatchObject({ model_id: "gpt-new", credential_ids: [1, 2] });
+      expect(apiCalls("/admin/provider-model-groups/1000/variants", "POST")).toEqual([{ credential_id: 0 }]);
+      const groupDeletes = vi
+        .mocked(api)
+        .mock.calls.filter(
+          ([p, init]) =>
+            /^\/admin\/provider-model-groups\/\d+$/.test(String(p)) && (init?.method ?? "GET") === "DELETE",
+        )
+        .map(([p]) => p);
+      expect(groupDeletes).toEqual(["/admin/provider-model-groups/1000"]);
+      expect(screen.getByText(message)).toBeTruthy();
+      expect(screen.queryByRole("dialog", { name: "Edit provider" })).toBeNull();
+    });
+  });
+
+  it("closes on partial failure and rebuilds provider state from server data when reopened", async () => {
+    installApi(baseModels, [], { failVariantPost: { 10: "variant conflict" }, applyVariantPosts: true });
+    renderPage();
+    await expandProvider();
+    const providerRow = screen.getByTestId("provider-row-openai");
+    fireEvent.click(within(providerRow).getByRole("button", { name: "Edit" }));
+    const drawer = await screen.findByRole("dialog", { name: "Edit provider" });
+
+    await within(drawer).findByTestId("provider-credential-2");
+    fireEvent.click(within(drawer).getByTestId("provider-credential-2"));
+    fireEvent.click(within(drawer).getByTestId("provider-credential-3"));
+    fireEvent.click(within(drawer).getByRole("button", { name: "Save" }));
+
+    const message = "1 of 3 operations failed: variant conflict";
+    await waitFor(() => {
+      expect(screen.getByText(message)).toBeTruthy();
+      expect(screen.queryByRole("dialog", { name: "Edit provider" })).toBeNull();
+    });
+
+    fireEvent.click(within(providerRow).getByRole("button", { name: "Edit" }));
+    const reopened = await screen.findByRole("dialog", { name: "Edit provider" });
+    await within(reopened).findByTestId("provider-credential-1");
+    expect((within(reopened).getByTestId("provider-credential-1") as HTMLInputElement).checked).toBe(true);
+    expect((within(reopened).getByTestId("provider-credential-2") as HTMLInputElement).checked).toBe(false);
+    expect((within(reopened).getByTestId("provider-credential-3") as HTMLInputElement).checked).toBe(true);
+    expect(within(reopened).getByTestId("existing-model-gpt-4o").textContent).toContain("1 variant(s)");
+    expect(within(reopened).getByTestId("existing-model-gpt-mini").textContent).toContain("2 variant(s)");
+  });
+
+  it("does not rewrite the provider when an untrimmed legacy name is saved unchanged", async () => {
+    installApi(baseModels.map((m) => ({ ...m, provider: " openai " })));
+    renderPage();
+    const providerRow = await waitFor(() => {
+      const row = document.querySelector('[data-testid="provider-row- openai "]');
+      if (!row) throw new Error("provider row missing");
+      return row as HTMLElement;
+    });
+    fireEvent.click(within(providerRow).getByRole("button", { name: "Edit" }));
+    const drawer = await screen.findByRole("dialog", { name: "Edit provider" });
+    fireEvent.click(within(drawer).getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Edit provider" })).toBeNull();
+    });
+    expect(apiCalls("/admin/provider-models/10", "PUT")).toHaveLength(0);
+    expect(apiCalls("/admin/provider-models/11", "PUT")).toHaveLength(0);
+    expect(apiCalls("/admin/provider-models/12", "PUT")).toHaveLength(0);
   });
 });

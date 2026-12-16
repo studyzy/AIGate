@@ -198,7 +198,7 @@ export function ProvidersPage() {
                       className="rounded-md px-2 py-1 text-xs text-slate-600 hover:bg-slate-100"
                       onClick={() => void setEnabledAll(ids, !allEnabled)}
                     >
-                      {allEnabled ? t("common.disabled") : t("common.enabled")}
+                      {allEnabled ? t("provider.disableAll") : t("provider.enableAll")}
                     </button>
                     <Button variant="ghost" onClick={() => setEditingProviderKey(group.key)}>{t("common.edit")}</Button>
                     <Button variant="ghost" className="text-red-600" onClick={() => setDeletingProviderKey(group.key)}>

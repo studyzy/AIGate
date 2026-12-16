@@ -59,10 +59,20 @@ async function createModelGroup(fields: Record<string, unknown>, credentialIDs: 
   if (!mixed) return;
   const repID = res.models?.[0]?.id;
   if (repID === undefined) throw new Error("created model group returned no models");
-  await api("/admin/provider-model-groups/" + repID + "/variants", {
-    method: "POST",
-    body: JSON.stringify({ credential_id: 0 }),
-  });
+  try {
+    await api("/admin/provider-model-groups/" + repID + "/variants", {
+      method: "POST",
+      body: JSON.stringify({ credential_id: 0 }),
+    });
+  } catch (err) {
+    // 第二步失败时清掉刚建出的组，避免重试再次撞 409；清理失败不覆盖原始错误。
+    try {
+      await api("/admin/provider-model-groups/" + repID, { method: "DELETE" });
+    } catch {
+      // 忽略补偿删除错误。
+    }
+    throw err;
+  }
 }
 
 export function ProviderDrawer({ group, onClose }: { group: ProviderGroup | null; onClose: () => void }) {
@@ -256,7 +266,7 @@ export function ProviderDrawer({ group, onClose }: { group: ProviderGroup | null
 
       const ops: Array<() => Promise<unknown>> = [];
       if (isEdit) {
-        if (name.trim() !== group.key) {
+        if (name !== group.key) {
           for (const model of group.models) {
             ops.push(() =>
               api("/admin/provider-models/" + model.id, {
@@ -317,8 +327,8 @@ export function ProviderDrawer({ group, onClose }: { group: ProviderGroup | null
         const firstError = opsResult.firstError ?? createsResult.firstError;
         const message =
           t("provider.batchFailed", { failed, total }) + (firstError ? `: ${firstError}` : "");
-        setError(message);
         toast(message);
+        onClose();
         return;
       }
       onClose();
