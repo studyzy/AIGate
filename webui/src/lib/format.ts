@@ -1,5 +1,6 @@
 // 展示层格式化统一走 Intl，避免手写数字/日期拼接。
 import { microsToInput } from "./micros";
+import { nanosToInput } from "./nanos";
 
 let locale = "en";
 let timeZone: string | undefined;
@@ -55,6 +56,23 @@ export function formatMicros(micros: number, currency: string): string {
   const code = currency.trim().toUpperCase();
   const negative = micros < 0;
   const text = microsToInput(Math.abs(Math.trunc(micros)));
+  const [whole, fraction = ""] = text.split(".");
+  const amount = whole + "." + fraction.padEnd(2, "0");
+  const sign = negative ? "-" : "";
+  const symbol = CURRENCY_SYMBOLS[code];
+  if (symbol) return sign + symbol + amount;
+  return sign + amount + (code ? " " + code : "");
+}
+
+/**
+ * formatNanos 把十进制纳元字符串渲染成金额文本：最多 9 位小数、去尾零、最少 2 位（"1.5" → "1.50"）。
+ * 换算复用 nanosToInput（BigInt 字符串拆分，不经 Number）；符号取自币种，未知币种追加 ISO 代码。
+ */
+export function formatNanos(nanos: string, currency: string): string {
+  const code = currency.trim().toUpperCase();
+  const text0 = nanos.trim();
+  const negative = text0.startsWith("-");
+  const text = nanosToInput(negative ? text0.slice(1) : text0);
   const [whole, fraction = ""] = text.split(".");
   const amount = whole + "." + fraction.padEnd(2, "0");
   const sign = negative ? "-" : "";

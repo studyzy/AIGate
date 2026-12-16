@@ -178,12 +178,14 @@ describe("TestServiceModelTypes", () => {
       currency: "USD",
       effective_at: "",
       peak_hours: "{}",
-      peak_input_hit_micros: 0,
-      peak_input_miss_micros: 0,
-      peak_output_micros: 0,
-      offpeak_input_hit_micros: 0,
-      offpeak_input_miss_micros: 0,
-      offpeak_output_micros: 0,
+      base: {
+        input_nanos: "0",
+        output_nanos: "0",
+        cache_read_nanos: "0",
+        cache_write_nanos: "0",
+      },
+      rates: [],
+      usage_count: 0,
       created_at: "",
     };
     expect(price.provider_model_id).toBe(2);
@@ -197,8 +199,8 @@ describe("TestServiceModelTypes", () => {
       prompt_cache_read_tokens: 0,
       prompt_cache_write_tokens: 0,
       request_count: 0,
-      cost_vendor_micros: 0,
-      cost_platform_micros: 0,
+      cost_vendor_nanos: "0",
+      cost_platform_nanos: "0",
     };
     expect(summary.service_model_id).toBe(1);
 
@@ -219,8 +221,8 @@ describe("TestServiceModelTypes", () => {
       status_code: 200,
       latency: 1,
       currency: "USD",
-      cost_vendor_micros: 0,
-      cost_platform_micros: 0,
+      cost_vendor_nanos: "0",
+      cost_platform_nanos: "0",
       created_at: "",
     };
     // 明细行同时带上下游两个维度：前者计价，后者是请求命中的对外名。
