@@ -168,8 +168,8 @@ func TestE2E_MySQLFreshInit(t *testing.T) {
 	})
 
 	t.Run("3. every table is readable and writable by the schema itself", func(t *testing.T) {
-		// 逐表做一次「全列 SELECT + LIMIT 0」，缺列/列名不一致会在这里立刻报错；
-		// 这一步不依赖具体用例，覆盖那些本次没被写到的表（如 webhook_deliveries）。
+		// 逐表执行 SELECT * LIMIT 0，确认表存在且可读；SELECT * 不会暴露缺列或列名漂移，
+		// 关键列在下面的显式列清单里另行校验。这一步覆盖那些本次没被写到的表（如 webhook_deliveries）。
 		for _, table := range []string{
 			"users", "provider_models", "api_keys", "llm_usage_logs",
 			"daily_usage_summaries", "user_groups", "settings", "credentials",
@@ -193,13 +193,18 @@ func TestE2E_MySQLFreshInit(t *testing.T) {
 			"SELECT cost_vendor_nanos, cost_platform_nanos, price_id, pricing_period, pricing_source, fx_rate_micros FROM llm_usage_logs LIMIT 0",
 			"SELECT cost_nanos FROM mcp_tool_calls LIMIT 0",
 			"SELECT base_input_nanos, base_output_nanos, base_cache_read_nanos, base_cache_write_nanos FROM ai_model_prices LIMIT 0",
+			"SELECT cost_vendor_nanos, cost_platform_nanos FROM daily_usage_summaries LIMIT 0",
+			"SELECT id, price_id, component, period, context_min_tokens, amount_nanos FROM ai_model_price_rates LIMIT 0",
+			"SELECT id, price_id, provider_model_id, before_json, after_json, affected_usage_count, skipped_upstream_count, corrected_at FROM ai_model_price_corrections LIMIT 0",
 		} {
 			rows, err := freshDBHandle.Query(q)
 			if err != nil {
 				t.Errorf("%s: %v", q, err)
 				continue
 			}
-			_ = rows.Close()
+			if err := rows.Close(); err != nil {
+				t.Errorf("close %q result set: %v", q, err)
+			}
 		}
 	})
 }

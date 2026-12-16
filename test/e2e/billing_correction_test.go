@@ -23,7 +23,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 )
@@ -180,28 +179,24 @@ func TestE2E_BillingPriceCorrection(t *testing.T) {
 	if corr.Price.ID != priceID || corr.Price.Base.OutputNanos != correctedOutputNanos {
 		t.Fatalf("corrected price = %+v, want id %d base output %d", corr.Price, priceID, correctedOutputNanos)
 	}
-	if corr.AffectedUsageCount < 1 {
-		t.Fatalf("affected_usage_count = %d, want >= 1", corr.AffectedUsageCount)
+	if corr.AffectedUsageCount != 1 {
+		t.Fatalf("affected_usage_count = %d, want 1", corr.AffectedUsageCount)
 	}
 	if corr.SkippedUpstreamCount != 1 {
 		t.Fatalf("skipped_upstream_count = %d, want 1", corr.SkippedUpstreamCount)
 	}
 
-	// 历史自算行按半价重算，同币种下平台金额与模型币种金额相等。
-	waitFor(t, "the computed usage row is recalculated at half price", usagePollTimeout, func() error {
-		var vendor, platform int64
-		if err := db.QueryRow(
-			`SELECT cost_vendor_nanos, cost_platform_nanos FROM llm_usage_logs
+	// 纠错在事务内同步完成：响应返回后历史自算行已按半价重算（同币种下两列相等），直接断言。
+	var vendor, platform int64
+	if err := db.QueryRow(
+		`SELECT cost_vendor_nanos, cost_platform_nanos FROM llm_usage_logs
 			   WHERE api_key_id = ? AND price_id = ? ORDER BY id DESC LIMIT 1`, key.ID, priceID,
-		).Scan(&vendor, &platform); err != nil {
-			return err
-		}
-		if vendor != wantCorrectedNanos || platform != wantCorrectedNanos {
-			return fmt.Errorf("recalculated row is %d/%d, want %d/%d",
-				vendor, platform, wantCorrectedNanos, wantCorrectedNanos)
-		}
-		return nil
-	})
+	).Scan(&vendor, &platform); err != nil {
+		t.Fatalf("read the recalculated usage row: %v", err)
+	}
+	if vendor != wantCorrectedNanos || platform != wantCorrectedNanos {
+		t.Fatalf("recalculated row is %d/%d, want %d/%d", vendor, platform, wantCorrectedNanos, wantCorrectedNanos)
+	}
 
 	// 日聚合表同步更新。
 	var dailyVendor, dailyPlatform int64
@@ -232,11 +227,20 @@ func TestE2E_BillingPriceCorrection(t *testing.T) {
 		t.Fatalf("audit counts = affected %d / skipped %d, want %d / %d",
 			auditAffected, auditSkipped, corr.AffectedUsageCount, corr.SkippedUpstreamCount)
 	}
-	if !strings.Contains(beforeJSON, `"output_nanos":"`+fmt.Sprintf("%d", initialOutputNanos)+`"`) {
-		t.Errorf("before_json does not contain the old output price %d: %s", initialOutputNanos, beforeJSON)
+	var beforeSnap, afterSnap struct {
+		Base struct {
+			OutputNanos int64 `json:"output_nanos,string"`
+		} `json:"base"`
 	}
-	if !strings.Contains(afterJSON, `"output_nanos":"`+fmt.Sprintf("%d", correctedOutputNanos)+`"`) {
-		t.Errorf("after_json does not contain the new output price %d: %s", correctedOutputNanos, afterJSON)
+	if err := json.Unmarshal([]byte(beforeJSON), &beforeSnap); err != nil {
+		t.Fatalf("decode before_json: %v, raw: %s", err, beforeJSON)
+	}
+	if err := json.Unmarshal([]byte(afterJSON), &afterSnap); err != nil {
+		t.Fatalf("decode after_json: %v, raw: %s", err, afterJSON)
+	}
+	if beforeSnap.Base.OutputNanos != initialOutputNanos || afterSnap.Base.OutputNanos != correctedOutputNanos {
+		t.Fatalf("audit snapshots base.output_nanos = before %d / after %d, want %d / %d",
+			beforeSnap.Base.OutputNanos, afterSnap.Base.OutputNanos, initialOutputNanos, correctedOutputNanos)
 	}
 
 	// 上游自报行保持不变。

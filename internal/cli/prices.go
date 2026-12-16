@@ -20,7 +20,7 @@ import (
 	"aigate/internal/client"
 )
 
-// pricesCommands 返回 prices 资源的 3 条子命令，即模型价目快照（六档单价 +
+// pricesCommands 返回 prices 资源的 3 条子命令，即模型价目快照（基础价 + 费率行 +
 // 峰谷时段）。list/create 的 --id 是**上游模型（provider model）** id，拼进
 // /admin/provider-models/{id}/prices；delete 的 --id 是**价目** id，拼进
 // /admin/model-prices/{id}（该路径不变）。create 以 ctx.Data 作为请求体、其余
