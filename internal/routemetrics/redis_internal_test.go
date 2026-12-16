@@ -281,3 +281,93 @@ func TestRedisTripWarnRateLimited(t *testing.T) {
 		t.Fatalf("warn time = %v, want %v after %v", r.lastWarn, clock.now, warnInterval)
 	}
 }
+
+func TestRedisCallerCancellationDoesNotTripFailOpen(t *testing.T) {
+	_, r, _ := newClockRedis(t)
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	// 调用方 ctx 已取消：内部超时仍让命令成功执行，且不置位 fail-open 冷却。
+	a := r.Begin(canceled, 1)
+	if _, ok := a.(*redisAttempt); !ok {
+		t.Fatalf("Begin attempt = %T, want *redisAttempt (command must still run)", a)
+	}
+	r.ObserveLatency(canceled, 1, LatencyTTFT, 7*time.Millisecond)
+	snap := r.Snapshot(canceled, []uint{1})
+	if state, ok := snap[1]; !ok || state.Inflight != 1 || len(state.TTFT) != 1 || state.TTFT[0] != 7 {
+		t.Fatalf("snapshot with canceled caller ctx = %+v (present=%v), want inflight 1 and ttft [7]", state, ok)
+	}
+	if !r.cooldownUntil.IsZero() || !r.lastWarn.IsZero() || r.coolingDown() {
+		t.Fatalf("canceled caller ctx tripped fail-open: cooldownUntil=%v lastWarn=%v", r.cooldownUntil, r.lastWarn)
+	}
+	a.Finish(OutcomeSuccess)
+
+	// 调用方 deadline 已过期同样不得触发冷却。
+	expired, cancelExpired := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancelExpired()
+	a2 := r.Begin(expired, 2)
+	if _, ok := a2.(*redisAttempt); !ok {
+		t.Fatalf("Begin attempt with expired deadline = %T, want *redisAttempt", a2)
+	}
+	a2.Finish(OutcomeSuccess)
+	if !r.cooldownUntil.IsZero() || r.coolingDown() {
+		t.Fatalf("expired caller deadline tripped fail-open: cooldownUntil=%v", r.cooldownUntil)
+	}
+
+	// 冷却未被置位，下一次正常调用立即生效。
+	a3 := r.Begin(context.Background(), 1)
+	if _, ok := a3.(*redisAttempt); !ok {
+		t.Fatalf("live Begin attempt = %T, want *redisAttempt", a3)
+	}
+	if got := r.Snapshot(context.Background(), []uint{1})[1].Inflight; got != 1 {
+		t.Fatalf("inflight on live call = %d, want 1", got)
+	}
+	a3.Finish(OutcomeSuccess)
+}
+
+func TestRedisFailOpenBeginAndObserveLatencyWithoutCooldown(t *testing.T) {
+	t.Run("Begin", func(t *testing.T) {
+		mr, r, clock := newClockRedis(t)
+		ctx := context.Background()
+		mr.Close()
+
+		a := r.Begin(ctx, 1)
+		if _, ok := a.(noopAttempt); !ok {
+			t.Fatalf("Begin attempt = %T, want noopAttempt when Redis is down", a)
+		}
+		if want := clock.now.Add(failCooldown); !r.cooldownUntil.Equal(want) {
+			t.Fatalf("cooldownUntil = %v, want %v", r.cooldownUntil, want)
+		}
+
+		// 空句柄 Finish 与冷却期内的 ObserveLatency 不再发命令。
+		if err := mr.Restart(); err != nil {
+			t.Fatalf("Restart: %v", err)
+		}
+		before := mr.CommandCount()
+		a.Finish(OutcomeFailure)
+		r.ObserveLatency(ctx, 1, LatencyTTFT, time.Millisecond)
+		if got := mr.CommandCount(); got != before {
+			t.Fatalf("commands after fail-open Begin = %d, want %d", got, before)
+		}
+	})
+
+	t.Run("ObserveLatency", func(t *testing.T) {
+		mr, r, clock := newClockRedis(t)
+		ctx := context.Background()
+		mr.Close()
+
+		r.ObserveLatency(ctx, 2, LatencyTTFT, 5*time.Millisecond) // 不 panic
+		if want := clock.now.Add(failCooldown); !r.cooldownUntil.Equal(want) {
+			t.Fatalf("cooldownUntil = %v, want %v", r.cooldownUntil, want)
+		}
+
+		if err := mr.Restart(); err != nil {
+			t.Fatalf("Restart: %v", err)
+		}
+		before := mr.CommandCount()
+		r.ObserveLatency(ctx, 2, LatencyTTFT, time.Millisecond) // 冷却期内跳过
+		if got := mr.CommandCount(); got != before {
+			t.Fatalf("commands during fail cooldown = %d, want %d", got, before)
+		}
+	})
+}

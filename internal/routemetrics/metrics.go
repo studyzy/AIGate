@@ -83,7 +83,7 @@ const (
 	inflightKeyTTL = 20 * time.Minute
 	// latencyKeyTTL 是延迟样本 key 的过期时间，按该类别最近一次样本刷新。
 	latencyKeyTTL = time.Hour
-	// failureWindow 是失败计数窗口：距上次失败超过该时长后计数清零。
+	// failureWindow 是失败计数窗口：距上次失败达到或超过该时长后计数清零。
 	failureWindow = 60 * time.Second
 	// failureThreshold 是触发冷却的失败次数。
 	failureThreshold = 3

@@ -136,7 +136,8 @@ func (r *redisMetrics) Begin(ctx context.Context, providerModelID uint) Attempt 
 	}
 	now := r.now()
 	leaseID := r.nextLeaseID()
-	cctx, cancel := context.WithTimeout(ctx, finishTimeout)
+	// 内部超时是 fail-open 的唯一判定依据：调用方取消/超时不得触发全模型 5s 冷却。
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
 	defer cancel()
 	err := beginLua.Run(cctx, r.client, []string{inflightKey(providerModelID)},
 		now.Add(leaseTTL).UnixMilli(), leaseID, inflightKeyTTL.Milliseconds()).Err()
@@ -161,7 +162,8 @@ func (r *redisMetrics) ObserveLatency(ctx context.Context, providerModelID uint,
 		ms = 0
 	}
 	key := latencyKey(providerModelID, kind)
-	cctx, cancel := context.WithTimeout(ctx, finishTimeout)
+	// 内部超时是 fail-open 的唯一判定依据：调用方取消/超时不得触发全模型 5s 冷却。
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
 	defer cancel()
 	pipe := r.client.Pipeline()
 	pipe.RPush(cctx, key, ms)
@@ -178,7 +180,8 @@ func (r *redisMetrics) Snapshot(ctx context.Context, providerModelIDs []uint) ma
 	if r.coolingDown() || len(providerModelIDs) == 0 {
 		return map[uint]State{}
 	}
-	cctx, cancel := context.WithTimeout(ctx, readTimeout)
+	// 内部超时是 fail-open 的唯一判定依据：调用方取消/超时不得触发全模型 5s 冷却。
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), readTimeout)
 	defer cancel()
 
 	type snapshotCmds struct {

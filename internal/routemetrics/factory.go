@@ -43,6 +43,8 @@ func New(redisURL string) (Metrics, error) {
 }
 
 // NewWithClient 借用外部 Redis client；Close 不关闭它。client 为 nil 时返回内存实现。
+// 外部 client 需自行设置 ContextTimeoutEnabled=true（本函数不修改借用 client 的选项），
+// 否则 readTimeout/finishTimeout 不会成为 socket 读写 deadline。
 func NewWithClient(client *redis.Client) Metrics {
 	if client == nil {
 		return NewMemory()
