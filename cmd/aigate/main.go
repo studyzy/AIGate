@@ -26,6 +26,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/redis/go-redis/v9"
+
 	"aigate/internal/admin"
 	"aigate/internal/billing"
 	"aigate/internal/callback"
@@ -44,6 +46,7 @@ import (
 	"aigate/internal/proxy"
 	"aigate/internal/ratelimit"
 	"aigate/internal/requestlog"
+	"aigate/internal/routemetrics"
 	"aigate/internal/userapi"
 	"aigate/internal/version"
 	"aigate/internal/webui"
@@ -212,12 +215,37 @@ func run() error {
 
 	// Responses 有状态能力：站点级存储开关 + 保留期清理循环（保留期 0 = 永不清理）。
 	proxyHandler := proxy.NewHandler(store, usage, cfg.QuotaExceededStatus)
-	rl, err := ratelimit.New(cfg.RedisURL)
-	if err != nil {
-		return err
+	// 限流与路由运行态共享同一个 Redis client；未配置 URL 时各自退化为进程内实现。
+	var redisClient *redis.Client
+	if cfg.RedisURL != "" {
+		opts, err := redis.ParseURL(cfg.RedisURL)
+		if err != nil {
+			return fmt.Errorf("parse redis url: %w", err)
+		}
+		// 开启后 ctx deadline 才会成为 socket 读写 deadline，限流与指标的超时方能生效。
+		opts.ContextTimeoutEnabled = true
+		redisClient = redis.NewClient(opts)
+		pingCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		if err := redisClient.Ping(pingCtx).Err(); err != nil {
+			slog.Warn("redis ping failed; shared rate-limit/routing state will fail open until redis recovers", "error", err)
+		}
+		cancel()
+	}
+	var rl ratelimit.Limiter
+	if redisClient != nil {
+		rl = ratelimit.NewWithClient(redisClient)
+	} else {
+		rl = ratelimit.NewMemory()
 	}
 	defer rl.Close()
 	proxyHandler.SetRateLimiter(rl)
+	// 指标借用同一个 client；nil 时返回内存实现，Close 不关闭借用 client。
+	metrics := routemetrics.NewWithClient(redisClient)
+	if redisClient != nil {
+		defer redisClient.Close()
+	}
+	defer metrics.Close()
+	proxyHandler.SetRouterMetrics(metrics)
 	proxyHandler.SetGuardrailEngine(eng)
 	// auto 伪模型路由取价目：与记账共用同一个 billingSource，复用其缓存与失效机制。
 	proxyHandler.SetAutoPriceSource(billingSource)
