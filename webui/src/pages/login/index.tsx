@@ -54,15 +54,15 @@ export function LoginPage() {
           type="password"
           autoComplete="off"
           autoFocus
-          className="mt-1 w-full rounded-md border border-line-strong px-3 py-2 text-sm outline-none focus:border-blue-500"
+          className="mt-1 w-full rounded-md border border-line-strong px-3 py-2 text-sm outline-none focus-visible:border-blue-500 focus-visible:ring-2 focus-visible:ring-blue-500/40"
           value={token}
           onChange={(e) => setValue(e.target.value)}
         />
-        {error ? <p className="mt-2 text-sm text-red-600">{error}</p> : null}
+        {error ? <p className="mt-2 text-sm text-red-600" role="alert">{error}</p> : null}
         <button
           type="submit"
           disabled={busy || token.trim() === ""}
-          className="mt-5 w-full rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-[rgb(var(--c-on-accent))] disabled:opacity-50"
+          className="mt-5 w-full rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-[rgb(var(--c-on-accent))] hover:bg-blue-700 disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500"
         >
           {t("login.submit")}
         </button>

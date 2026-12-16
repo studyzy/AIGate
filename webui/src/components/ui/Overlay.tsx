@@ -35,7 +35,12 @@ export function Drawer({
       >
         <header className="flex h-14 items-center justify-between border-b border-line px-4">
           <h2 className="text-base font-semibold">{title}</h2>
-          <button type="button" aria-label={t("common.close")} className="text-slate-400 hover:text-slate-600" onClick={onClose}>
+          <button
+            type="button"
+            aria-label={t("common.close")}
+            className="rounded px-2 py-1 text-slate-500 hover:text-slate-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500"
+            onClick={onClose}
+          >
             ×
           </button>
         </header>

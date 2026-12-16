@@ -69,7 +69,11 @@ export function CredentialsPage() {
       ) : credentials.isLoading ? (
         <Spinner label={t("common.loading")} />
       ) : visible.length === 0 ? (
-        <EmptyState title={t("credential.emptyTitle")} description={t("credential.emptyHint")} />
+        <EmptyState
+          title={t("credential.emptyTitle")}
+          description={t("credential.emptyHint")}
+          action={<Button onClick={() => setCreating(true)}>{t("credential.new")}</Button>}
+        />
       ) : (
         <div className="overflow-x-auto rounded-xl border border-line bg-surface">
           <table className="w-full text-sm">

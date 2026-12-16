@@ -86,7 +86,7 @@ export function TestPanel() {
         <div className="col-span-2">
           <Field label={t("guardrail.testText")}>
             <textarea
-              className="w-full rounded-md border border-line-strong px-3 py-2 text-sm outline-none focus:border-blue-500"
+              className="w-full rounded-md border border-line-strong px-3 py-2 text-sm outline-none focus-visible:border-blue-500 focus-visible:ring-2 focus-visible:ring-blue-500/40"
               rows={4}
               value={text}
               onChange={(e) => setText(e.target.value)}

@@ -786,7 +786,7 @@ function RatesSummary({ price }: { price: ProviderModelPrice }) {
   const { t } = useI18n();
   if (!price.rates || price.rates.length === 0) {
     return (
-      <div className="text-xs text-slate-400" data-testid="price-row-rates">
+      <div className="text-xs text-slate-500" data-testid="price-row-rates">
         —
       </div>
     );

@@ -95,7 +95,13 @@ export function KeysPage() {
           columns={columns}
           rows={list.data?.keys ?? []}
           rowKey={(k) => k.id}
-          empty={<EmptyState title={t("key.emptyTitle")} description={t("key.emptyHint")} />}
+          empty={
+            <EmptyState
+              title={t("key.emptyTitle")}
+              description={t("key.emptyHint")}
+              action={<Button onClick={() => setCreating(true)}>{t("key.new")}</Button>}
+            />
+          }
         />
       )}
 

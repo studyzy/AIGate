@@ -110,7 +110,12 @@ export function MCPPage() {
           columns={columns}
           rows={list.data?.mcp_servers ?? []}
           rowKey={(s) => s.id}
-          empty={<EmptyState title={t("mcp.emptyTitle")} description={t("mcp.emptyHint")} />}
+          empty={
+            <EmptyState
+              title={t("mcp.emptyTitle")}
+              description={t("mcp.emptyHint")}
+            />
+          }
         />
       )}
 

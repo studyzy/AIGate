@@ -213,7 +213,7 @@ export function ServiceModelPage() {
             onChange={(e) => void toggle(m, e.target.checked)}
             data-testid={"service-model-enabled-" + m.id}
           />
-          <span className={m.enabled ? "text-emerald-600" : "text-slate-400"}>
+          <span className={m.enabled ? "text-emerald-600" : "text-slate-500"}>
             {m.enabled ? t("common.on") : t("common.off")}
           </span>
         </label>
@@ -266,7 +266,13 @@ export function ServiceModelPage() {
           columns={columns}
           rows={serviceModels}
           rowKey={(m) => m.id}
-          empty={<EmptyState title={t("serviceModels.empty")} description={t("serviceModels.emptyHint")} />}
+          empty={
+            <EmptyState
+              title={t("serviceModels.empty")}
+              description={t("serviceModels.emptyHint")}
+              action={<Button onClick={() => setCreating(true)}>{t("serviceModels.new")}</Button>}
+            />
+          }
         />
       )}
 

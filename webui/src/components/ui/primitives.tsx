@@ -7,15 +7,19 @@ export function Button({
   ...props
 }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: "primary" | "secondary" | "danger" | "ghost" }) {
   const styles = {
-    primary: "bg-blue-600 text-[rgb(var(--c-on-accent))] hover:bg-blue-700",
+    primary: "bg-blue-600 text-[rgb(var(--c-on-accent))] hover:bg-blue-700 dark:hover:bg-blue-600",
     secondary: "border border-line-strong bg-surface text-slate-700 hover:bg-surface-raised",
-    danger: "bg-red-600 text-[rgb(var(--c-on-accent))] hover:bg-red-700",
+    danger: "bg-red-600 text-[rgb(var(--c-on-accent))] hover:bg-red-700 dark:hover:bg-red-600",
     ghost: "text-slate-600 hover:bg-surface-raised",
   }[variant];
   return (
     <button
       type="button"
-      className={clsx("whitespace-nowrap rounded-md px-3 py-1.5 text-sm font-medium disabled:opacity-50", styles, className)}
+      className={clsx(
+        "whitespace-nowrap rounded-md px-3 py-1.5 text-sm font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500 disabled:opacity-50",
+        styles,
+        className,
+      )}
       {...props}
     />
   );
@@ -25,7 +29,7 @@ export function Input({ className, ...props }: InputHTMLAttributes<HTMLInputElem
   return (
     <input
       className={clsx(
-        "w-full rounded-md border border-line-strong px-3 py-2 text-sm outline-none focus:border-blue-500",
+        "w-full rounded-md border border-line-strong px-3 py-2 text-sm outline-none focus-visible:border-blue-500 focus-visible:ring-2 focus-visible:ring-blue-500/40",
         className,
       )}
       {...props}
@@ -37,7 +41,7 @@ export function Select({ className, ...props }: SelectHTMLAttributes<HTMLSelectE
   return (
     <select
       className={clsx(
-        "w-full rounded-md border border-line-strong bg-surface px-3 py-2 text-sm outline-none focus:border-blue-500",
+        "w-full rounded-md border border-line-strong bg-surface px-3 py-2 text-sm outline-none focus-visible:border-blue-500 focus-visible:ring-2 focus-visible:ring-blue-500/40",
         className,
       )}
       {...props}

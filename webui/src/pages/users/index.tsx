@@ -75,7 +75,12 @@ export function UsersPage() {
           columns={columns}
           rows={list.data?.users ?? []}
           rowKey={(u) => u.id}
-          empty={<EmptyState title={t("user.emptyTitle")} />}
+          empty={
+            <EmptyState
+              title={t("user.emptyTitle")}
+              action={<Button onClick={() => setCreating(true)}>{t("user.new")}</Button>}
+            />
+          }
         />
       )}
 

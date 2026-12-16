@@ -200,7 +200,7 @@ function MonthGrid({
       <div className="mb-2 text-sm font-medium text-slate-700">
         {year}-{pad(month)}
       </div>
-      <div className="grid grid-cols-7 gap-1 text-center text-[10px] uppercase text-slate-400">
+      <div className="grid grid-cols-7 gap-1 text-center text-xs uppercase text-slate-500">
         {[t("weekday.sun"), t("weekday.mon"), t("weekday.tue"), t("weekday.wed"), t("weekday.thu"), t("weekday.fri"), t("weekday.sat")].map(
           (label, index) => (
             <div key={index}>{label.slice(0, 2)}</div>
@@ -301,7 +301,7 @@ function ImportDrawer({
       <div className="space-y-3">
         <Field label={t("calendar.importLabel")} hint={t("calendar.importHint")}>
           <textarea
-            className="h-40 w-full rounded-md border border-line-strong px-3 py-2 font-mono text-xs outline-none focus:border-blue-500"
+            className="h-40 w-full rounded-md border border-line-strong px-3 py-2 font-mono text-xs outline-none focus-visible:border-blue-500 focus-visible:ring-2 focus-visible:ring-blue-500/40"
             value={text}
             onChange={(e) => setText(e.target.value)}
             placeholder={"2026-10-01,0,国庆\n2026-10-10,1,调休上班"}

@@ -73,7 +73,7 @@ function SidebarNavLinks({ onNavigate }: { onNavigate?: () => void }) {
     <nav className="flex-1 overflow-y-auto p-3">
       {GROUPS.map((group) => (
         <div key={group.title} className="mb-4">
-          <div className="px-2 pb-1 text-xs font-medium uppercase tracking-wide text-slate-400">
+          <div className="px-2 pb-1 text-xs font-medium uppercase tracking-wide text-slate-500">
             {t(group.title)}
           </div>
           {group.items.map((item) => (

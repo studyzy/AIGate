@@ -77,7 +77,7 @@ export function CurrencyRatePage() {
             />
           </Field>
         </div>
-        <span className="pb-2 text-slate-400">→</span>
+        <span className="pb-2 text-slate-500">→</span>
         <div className="w-32">
           <Field label={t("rates.to")}>
             <Input

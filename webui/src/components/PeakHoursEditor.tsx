@@ -92,7 +92,7 @@ export function PeakHoursEditor({ value, onChange }: { value: string; onChange: 
     <div className="space-y-2">
       <Field label={t("peak.timezone")}>
         <select
-          className="w-full rounded-md border border-line-strong bg-surface px-3 py-2 text-sm outline-none focus:border-blue-500"
+          className="w-full rounded-md border border-line-strong bg-surface px-3 py-2 text-sm outline-none focus-visible:border-blue-500 focus-visible:ring-2 focus-visible:ring-blue-500/40"
           value={schedule.timezone}
           onChange={(e) => commit({ ...schedule, timezone: e.target.value })}
           data-testid="peak-timezone"

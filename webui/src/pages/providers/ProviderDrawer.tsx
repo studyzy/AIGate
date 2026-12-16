@@ -554,7 +554,7 @@ export function ProviderDrawer({ group, onClose }: { group: ProviderGroup | null
                           {meta.supports_image ? " · " + t("provider.imageSupported") : ""}
                         </span>
                       ) : null}
-                      {exists ? <span className="text-xs text-slate-400">{t("provider.existing")}</span> : null}
+                      {exists ? <span className="text-xs text-slate-500">{t("provider.existing")}</span> : null}
                     </label>
                   );
                 })}

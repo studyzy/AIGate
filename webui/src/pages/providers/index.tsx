@@ -140,7 +140,11 @@ export function ProvidersPage() {
       ) : loading ? (
         <Spinner label={t("common.loading")} />
       ) : visible.length === 0 ? (
-        <EmptyState title={t("provider.empty")} description={t("provider.emptyHint")} />
+        <EmptyState
+          title={t("provider.empty")}
+          description={t("provider.emptyHint")}
+          action={<Button onClick={() => setCreating(true)}>{t("provider.new")}</Button>}
+        />
       ) : (
         <div className="overflow-x-auto rounded-xl border border-line bg-surface">
           <div className="grid min-w-[940px] grid-cols-[minmax(220px,1.2fr)_80px_minmax(160px,1fr)_minmax(200px,1fr)_200px] items-center gap-3 border-b border-line bg-surface-muted px-4 py-2 text-xs font-medium uppercase tracking-wide text-slate-500">
