@@ -16,8 +16,9 @@ package model
 // 按金额计费的快照表：价目（ai_model_prices + ai_model_price_rates）、计费日历（billing_calendar）、
 // 汇率（currency_rates）与价目纠错审计（ai_model_price_corrections）。
 //
-// 价目与汇率都是「按 effective_at 追加」的写法，不就地改写历史行：
-// 每笔请求的金额在记账时刻定死，此后改价、改汇率、改日历都不影响已落库的用量行。
+// 价目与汇率都是「按 effective_at 追加」的写法：正常改价、改汇率、改日历不就地改写历史行，
+// 每笔请求的金额在记账时刻定死。快照默认不可变，唯一例外是显式价目纠错——纠错会改写
+// 目标快照本身并重算受影响的历史用量（同时写 ai_model_price_corrections 审计行）。
 // 金额一律为整数纳元（1 纳元 = 1e-9 个币种单位），不出现浮点；
 // 汇率为微元比率（rate_micros / 1e6），与金额刻度区分。
 
@@ -204,6 +205,8 @@ func (s *Store) CreateProviderModelPrice(ctx context.Context, p *AIModelPrice, r
 			return nil
 		}
 		for i := range rates {
+			// 清空主键：复用同一费率结构体切片追加新快照时避免主键冲突。
+			rates[i].ID = 0
 			rates[i].PriceID = p.ID
 		}
 		if err := tx.Create(&rates).Error; err != nil {
@@ -242,7 +245,11 @@ func (s *Store) ListProviderModelPriceSnapshots(ctx context.Context, providerMod
 		grouped[r.PriceID] = append(grouped[r.PriceID], r)
 	}
 	for i := range prices {
-		snap := PriceSnapshot{Price: prices[i], Rates: grouped[prices[i].ID]}
+		snapRates := grouped[prices[i].ID]
+		if snapRates == nil {
+			snapRates = []AIModelPriceRate{}
+		}
+		snap := PriceSnapshot{Price: prices[i], Rates: snapRates}
 		sortPriceRates(snap.Rates)
 		snapshots = append(snapshots, snap)
 	}
@@ -262,6 +269,9 @@ func (s *Store) GetProviderModelPriceSnapshot(ctx context.Context, priceID uint)
 		Find(&rates).Error; err != nil {
 		return PriceSnapshot{}, fmt.Errorf("get provider model price rates: %w", err)
 	}
+	if rates == nil {
+		rates = []AIModelPriceRate{}
+	}
 	sortPriceRates(rates)
 	return PriceSnapshot{Price: price, Rates: rates}, nil
 }
@@ -280,6 +290,10 @@ func (s *Store) GetProviderModelPrice(ctx context.Context, priceID uint) (AIMode
 // 已被 llm_usage_logs.price_id 引用的快照返回 ErrPriceInUse（只能纠错不能删除）；
 // 删除不存在的行不算错误；ai_model_price_corrections 审计行保留不删。
 func (s *Store) DeleteProviderModelPrice(ctx context.Context, id uint) error {
+	// id==0 直接视为不存在（与删除不存在行相同：no-op）。
+	if id == 0 {
+		return nil
+	}
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var used int64
 		if err := tx.Model(&LLMUsageLog{}).Where("price_id = ?", id).Count(&used).Error; err != nil {

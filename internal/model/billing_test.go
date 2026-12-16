@@ -144,6 +144,71 @@ func TestValidatePriceRates_RejectsDuplicates(t *testing.T) {
 	}
 }
 
+// 非法费率字段逐项拒绝，且都是 ValidationError。
+func TestValidatePriceRates_RejectsInvalidFields(t *testing.T) {
+	cases := []struct {
+		name  string
+		rates []model.AIModelPriceRate
+	}{
+		{
+			name:  "invalid component",
+			rates: []model.AIModelPriceRate{{Component: "bogus", Period: "", AmountNanos: 1}},
+		},
+		{
+			name:  "invalid period",
+			rates: []model.AIModelPriceRate{{Component: "input", Period: "midnight", AmountNanos: 1}},
+		},
+		{
+			name:  "negative context_min_tokens",
+			rates: []model.AIModelPriceRate{{Component: "input", Period: "", ContextMinTokens: -1, AmountNanos: 1}},
+		},
+		{
+			name:  "negative amount_nanos",
+			rates: []model.AIModelPriceRate{{Component: "input", Period: "", AmountNanos: -1}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := model.ValidatePriceRates(tc.rates)
+			if err == nil || !model.IsValidationError(err) {
+				t.Fatalf("ValidatePriceRates = %v, want ValidationError", err)
+			}
+		})
+	}
+}
+
+// 创建价目时任一基础价为负都返回 ValidationError，且不落库。
+func TestCreateProviderModelPrice_RejectsNegativeBase(t *testing.T) {
+	s := newTestStore(t)
+	ctx := testCtx()
+	at := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name  string
+		apply func(*model.AIModelPrice)
+	}{
+		{"base_input_nanos", func(p *model.AIModelPrice) { p.BaseInputNanos = -1 }},
+		{"base_output_nanos", func(p *model.AIModelPrice) { p.BaseOutputNanos = -1 }},
+		{"base_cache_read_nanos", func(p *model.AIModelPrice) { p.BaseCacheReadNanos = -1 }},
+		{"base_cache_write_nanos", func(p *model.AIModelPrice) { p.BaseCacheWriteNanos = -1 }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &model.AIModelPrice{ProviderModelID: 1, Currency: "CNY", EffectiveAt: at}
+			tc.apply(p)
+			err := s.CreateProviderModelPrice(ctx, p, nil)
+			if err == nil || !model.IsValidationError(err) {
+				t.Fatalf("CreateProviderModelPrice = %v, want ValidationError", err)
+			}
+			if p.ID != 0 {
+				t.Fatalf("rejected price got ID %d, want 0", p.ID)
+			}
+		})
+	}
+	if got, err := s.ListProviderModelPriceSnapshots(ctx, 1); err != nil || len(got) != 0 {
+		t.Fatalf("rejected prices left rows: %+v err=%v", got, err)
+	}
+}
+
 // 同一模型同一生效时刻只允许一条价目（uk_ai_model_prices_effective）。
 func TestAIModelPrice_UniqueEffectiveAt(t *testing.T) {
 	s := newTestStore(t)
@@ -204,6 +269,89 @@ func TestDeleteProviderModelPrice(t *testing.T) {
 	db := openReadDB(t, dsn)
 	if n := countRows(t, db, &model.AIModelPriceRate{}, "price_id = ?", p.ID); n != 0 {
 		t.Fatalf("rates left after delete: %d", n)
+	}
+}
+
+// 删除 id==0 是 no-op：不查不删，已有价目与费率行保持原样。
+func TestDeleteProviderModelPrice_ZeroIDIsNoOp(t *testing.T) {
+	s, dsn := newTestStoreAt(t)
+	ctx := testCtx()
+	p := &model.AIModelPrice{ProviderModelID: 1, Currency: "CNY", EffectiveAt: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)}
+	rates := []model.AIModelPriceRate{{Component: "input", Period: "peak", ContextMinTokens: 0, AmountNanos: 100}}
+	if err := s.CreateProviderModelPrice(ctx, p, rates); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteProviderModelPrice(ctx, 0); err != nil {
+		t.Fatalf("DeleteProviderModelPrice(0) = %v, want nil", err)
+	}
+	snaps, err := s.ListProviderModelPriceSnapshots(ctx, 1)
+	if err != nil || len(snaps) != 1 || len(snaps[0].Rates) != 1 {
+		t.Fatalf("snapshots after zero-id delete = %+v err=%v, want 1 snapshot with 1 rate", snaps, err)
+	}
+	db := openReadDB(t, dsn)
+	if n := countRows(t, db, &model.AIModelPriceRate{}, "price_id = ?", p.ID); n != 1 {
+		t.Fatalf("rates left after zero-id delete = %d, want 1", n)
+	}
+}
+
+// 没有费率行的快照在 List/Get 返回非 nil 空切片，而不是 nil。
+func TestProviderModelPriceSnapshot_EmptyRatesNonNil(t *testing.T) {
+	s := newTestStore(t)
+	ctx := testCtx()
+	p := &model.AIModelPrice{ProviderModelID: 1, Currency: "CNY", EffectiveAt: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)}
+	if err := s.CreateProviderModelPrice(ctx, p, nil); err != nil {
+		t.Fatal(err)
+	}
+	snaps, err := s.ListProviderModelPriceSnapshots(ctx, 1)
+	if err != nil || len(snaps) != 1 {
+		t.Fatalf("snapshots = %+v err=%v, want 1", snaps, err)
+	}
+	if snaps[0].Rates == nil || len(snaps[0].Rates) != 0 {
+		t.Fatalf("list snapshot rates = %#v, want non-nil empty slice", snaps[0].Rates)
+	}
+	one, err := s.GetProviderModelPriceSnapshot(ctx, p.ID)
+	if err != nil {
+		t.Fatalf("GetProviderModelPriceSnapshot: %v", err)
+	}
+	if one.Rates == nil || len(one.Rates) != 0 {
+		t.Fatalf("get snapshot rates = %#v, want non-nil empty slice", one.Rates)
+	}
+}
+
+// 复用同一费率结构体切片追加新快照时，旧主键被清零，不会撞 PK。
+func TestCreateProviderModelPrice_ReusesRateStructs(t *testing.T) {
+	s := newTestStore(t)
+	ctx := testCtx()
+	base := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	rates := []model.AIModelPriceRate{
+		{Component: "input", Period: "peak", ContextMinTokens: 0, AmountNanos: 100},
+		{Component: "output", Period: "offpeak", ContextMinTokens: 128000, AmountNanos: 200},
+	}
+	first := &model.AIModelPrice{ProviderModelID: 1, Currency: "CNY", EffectiveAt: base}
+	if err := s.CreateProviderModelPrice(ctx, first, rates); err != nil {
+		t.Fatalf("first create: %v", err)
+	}
+	firstIDs := []uint{rates[0].ID, rates[1].ID}
+	for _, id := range firstIDs {
+		if id == 0 {
+			t.Fatal("first create should assign rate IDs")
+		}
+	}
+	second := &model.AIModelPrice{ProviderModelID: 1, Currency: "CNY", EffectiveAt: base.Add(time.Hour)}
+	if err := s.CreateProviderModelPrice(ctx, second, rates); err != nil {
+		t.Fatalf("second create reusing rate structs: %v", err)
+	}
+	if rates[0].ID == firstIDs[0] || rates[1].ID == firstIDs[1] {
+		t.Fatalf("rate IDs were not refreshed: %d/%d vs first %d/%d", rates[0].ID, rates[1].ID, firstIDs[0], firstIDs[1])
+	}
+	snaps, err := s.ListProviderModelPriceSnapshots(ctx, 1)
+	if err != nil || len(snaps) != 2 {
+		t.Fatalf("snapshots = %+v err=%v, want 2", snaps, err)
+	}
+	for i, snap := range snaps {
+		if len(snap.Rates) != 2 || snap.Rates[0].PriceID != snap.Price.ID || snap.Rates[1].PriceID != snap.Price.ID {
+			t.Fatalf("snapshots[%d] = %+v, want 2 rates owned by price %d", i, snap, snap.Price.ID)
+		}
 	}
 }
 

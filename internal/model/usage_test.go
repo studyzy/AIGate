@@ -186,28 +186,48 @@ func TestUpsertDailyUsage_DateUsesBusinessTimezone(t *testing.T) {
 	model.SetLocation(loc)
 	t.Cleanup(func() { model.SetLocation(time.UTC) })
 
+	// 非零 CreatedAt 必须驱动聚合日期：UTC 仍是 03-01，业务时区（UTC+12）已是 03-02。
+	created := time.Date(2026, 3, 1, 23, 30, 0, 0, time.UTC)
 	if err := store.UpsertDailyUsage(
 		ctx,
-		&model.LLMUsageLog{UserID: 1, APIKeyID: 2, ProviderModelID: 3, TotalTokens: 5},
+		&model.LLMUsageLog{
+			UserID: 1, APIKeyID: 2, ProviderModelID: 3, TotalTokens: 5, CreatedAt: created,
+		},
 	); err != nil {
-		t.Fatalf("UpsertDailyUsage: %v", err)
+		t.Fatalf("UpsertDailyUsage(created_at): %v", err)
 	}
 
 	var got model.DailyUsageSummary
-	if err := db.First(&got).Error; err != nil {
+	if err := db.Where("user_id = ? AND api_key_id = ? AND provider_model_id = ?", 1, 2, 3).
+		First(&got).Error; err != nil {
 		t.Fatalf("read daily summary: %v", err)
 	}
 
-	y, m, d := time.Now().In(loc).Date()
-	want := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+	want := time.Date(2026, 3, 2, 0, 0, 0, 0, time.UTC)
 	if !got.Date.Equal(want) {
-		t.Fatalf("Date = %s, want business-tz date label %s", got.Date, want)
-	}
-	if !got.Date.Equal(model.LocalToday()) {
-		t.Fatalf("Date = %s, want model.LocalToday() = %s", got.Date, model.LocalToday())
+		t.Fatalf("Date = %s, want business-tz date label %s (derived from CreatedAt %s)", got.Date, want, created)
 	}
 	if _, offset := got.Date.Zone(); offset != 0 {
 		t.Fatalf("Date zone offset = %d, want 0 (date-only label stored in UTC)", offset)
+	}
+
+	// 零值 CreatedAt 回落当前时刻，落业务时区今天。
+	if err := store.UpsertDailyUsage(
+		ctx,
+		&model.LLMUsageLog{UserID: 10, APIKeyID: 20, ProviderModelID: 30, TotalTokens: 5},
+	); err != nil {
+		t.Fatalf("UpsertDailyUsage(zero created_at): %v", err)
+	}
+	var fallback model.DailyUsageSummary
+	if err := db.Where("user_id = ? AND api_key_id = ? AND provider_model_id = ?", 10, 20, 30).
+		First(&fallback).Error; err != nil {
+		t.Fatalf("read fallback daily summary: %v", err)
+	}
+	if !fallback.Date.Equal(model.LocalToday()) {
+		t.Fatalf("fallback Date = %s, want model.LocalToday() = %s", fallback.Date, model.LocalToday())
+	}
+	if _, offset := fallback.Date.Zone(); offset != 0 {
+		t.Fatalf("fallback Date zone offset = %d, want 0 (date-only label stored in UTC)", offset)
 	}
 }
 

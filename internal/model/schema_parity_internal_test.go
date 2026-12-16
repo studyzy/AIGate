@@ -194,7 +194,7 @@ func TestInitSQLMatchesModels(t *testing.T) {
 	}
 }
 
-// 三张下游实体表的唯一约束：表名 → 唯一键名 → 列集合。
+// 下游实体表与计费快照表的唯一约束：表名 → 唯一键名 → 列集合。
 // TestInitSQLMatchesModels 只比对表与列、不解析 UNIQUE KEY，故在此单独钉住。
 var newTableUniqueKeys = map[string]map[string]map[string]bool{
 	"service_models": {
@@ -206,6 +206,14 @@ var newTableUniqueKeys = map[string]map[string]map[string]bool{
 	"service_model_targets": {
 		"uk_service_model_targets": {
 			"service_model_id": true, "provider_model_id": true, "scope": true, "scope_id": true,
+		},
+	},
+	"ai_model_prices": {
+		"uk_ai_model_prices_effective": {"provider_model_id": true, "effective_at": true},
+	},
+	"ai_model_price_rates": {
+		"uk_ai_model_price_rates_combo": {
+			"price_id": true, "component": true, "period": true, "context_min_tokens": true,
 		},
 	},
 }
@@ -317,7 +325,7 @@ func sameCols(a, b map[string]bool) bool {
 	return true
 }
 
-// TestInitSQLUniqueKeys 断言三张新表的唯一键在 MySQL 建表脚本与 GORM 模型两侧同名同列。
+// TestInitSQLUniqueKeys 断言新表与计费快照表的唯一键在 MySQL 建表脚本与 GORM 模型两侧同名同列。
 func TestInitSQLUniqueKeys(t *testing.T) {
 	store, err := Open(DBTypeSQLite, "file:"+filepath.Join(t.TempDir(), "schema.db")+"?_pragma=foreign_keys(0)")
 	if err != nil {
