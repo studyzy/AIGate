@@ -61,7 +61,7 @@ func installAnthMaskGuardrail(t *testing.T, e *env, eng *guardrail.Engine) {
 func TestAnthropicPassthroughMask(t *testing.T) {
 	e, eng := newGuardrailEnv(t, respondConstantJSON(http.StatusOK, okAnthropicMessage))
 	installAnthMaskGuardrail(t, e, eng)
-	m := mustCreateAIModel(t, e.store, newAnthropicAIModel("mock-claude", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newAnthropicProviderModel("mock-claude", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postMessagesAPIKey(t, token, anthGuardrailMaskBody)
@@ -118,7 +118,7 @@ func TestAnthropicPassthroughMask(t *testing.T) {
 func TestAnthropicConversionMask(t *testing.T) {
 	e, eng := newGuardrailEnv(t, respondConstantJSON(http.StatusOK, okOpenAIChatForAnthropic))
 	installAnthMaskGuardrail(t, e, eng)
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-gpt", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-gpt", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	// 转换路径用请求名 mock-gpt；system 换成字符串形态，覆盖 §5.2 两种 system 形状。
@@ -165,7 +165,7 @@ func TestAnthropicPostCallBlock(t *testing.T) {
 		BindSite: true,
 	})
 	proxy.ReloadGuardrailEngineForTest(t, eng)
-	m := mustCreateAIModel(t, e.store, newAnthropicAIModel("mock-claude", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newAnthropicProviderModel("mock-claude", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postMessagesAPIKey(t, token, anthropicReq("mock-claude", 64))
@@ -200,7 +200,7 @@ func TestAnthropicNonGuardrailErrorUnchanged(t *testing.T) {
 		BindSite: true,
 	})
 	proxy.ReloadGuardrailEngineForTest(t, eng)
-	m := mustCreateAIModel(t, e.store, newAnthropicAIModel("mock-claude", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newAnthropicProviderModel("mock-claude", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postMessagesAPIKey(t, token, anthropicReq("mock-claude", 64))
@@ -230,7 +230,7 @@ func TestAnthropicPostCallMaskRewritesResponse(t *testing.T) {
 		BindSite: true,
 	})
 	proxy.ReloadGuardrailEngineForTest(t, eng)
-	m := mustCreateAIModel(t, e.store, newAnthropicAIModel("mock-claude", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newAnthropicProviderModel("mock-claude", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postMessagesAPIKey(t, token, anthropicReq("mock-claude", 64))
@@ -259,7 +259,7 @@ func TestAnthropicPreCallBlock(t *testing.T) {
 		BindSite: true,
 	})
 	proxy.ReloadGuardrailEngineForTest(t, eng)
-	m := mustCreateAIModel(t, e.store, newAnthropicAIModel("mock-claude", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newAnthropicProviderModel("mock-claude", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postMessagesAPIKey(t, token,
@@ -279,7 +279,7 @@ func TestAnthropicPreCallFailClosed(t *testing.T) {
 	e, eng := newGuardrailEnv(t, respondConstantJSON(http.StatusOK, okAnthropicMessage))
 	proxy.CreateFailingGuardrailForTest(t, e.store, "anth-failing", `["pre_call"]`)
 	proxy.ReloadGuardrailEngineForTest(t, eng)
-	m := mustCreateAIModel(t, e.store, newAnthropicAIModel("mock-claude", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newAnthropicProviderModel("mock-claude", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postMessagesAPIKey(t, token, anthropicReq("mock-claude", 64))
@@ -293,7 +293,7 @@ func TestAnthropicPreCallFailClosed(t *testing.T) {
 // metadata.guardrails 按原样转发，且不写任何护栏响应头。
 func TestAnthropicNilEngineBehaviorUnchanged(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okAnthropicMessage))
-	m := mustCreateAIModel(t, e.store, newAnthropicAIModel("mock-claude", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newAnthropicProviderModel("mock-claude", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postMessagesAPIKey(t, token,
@@ -329,7 +329,7 @@ func TestAnthropicStreamingWithEngine(t *testing.T) {
 		BindSite: true,
 	})
 	proxy.ReloadGuardrailEngineForTest(t, eng)
-	m := mustCreateAIModel(t, e.store, newAnthropicAIModel("mock-claude", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newAnthropicProviderModel("mock-claude", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postMessagesAPIKey(t, token,

@@ -16,7 +16,7 @@ package model
 // 白盒单测：删除密钥 / 用户时同一事务内清空对应的 guardrail_bindings；
 // 删除上游模型**不得**触碰 scope=model 绑定（该作用域的 target 是下游 service_models.id）。
 //
-// 必须断内部实现而非黑盒断言的理由：目标不存在时 DeleteAIModel / DeleteAPIKey 是幂等
+// 必须断内部实现而非黑盒断言的理由：目标不存在时 DeleteProviderModel / DeleteAPIKey 是幂等
 // no-op，黑盒无法区分「级联删除生效」与「本来就没有绑定」；另外 DeleteUser 用裸 SQL
 // 批量删密钥、不经过 DeleteAPIKey，是设计点名容易漏掉的缺口，只能在这里钉住。
 
@@ -54,10 +54,10 @@ func internalTestGuardrail(t *testing.T, store *Store, name string) uint {
 // internalTestModel 入库一个模型并返回其 ID。
 func internalTestModel(t *testing.T, store *Store, modelID string) uint {
 	t.Helper()
-	m := &AIModel{Provider: "test-provider", ModelID: modelID, ModelName: modelID, URL: "https://upstream.test/v1",
+	m := &ProviderModel{Provider: "test-provider", ModelID: modelID, ModelName: modelID, URL: "https://upstream.test/v1",
 		ModelType: ModelTypeOpenAI, QuotaDay: -1, Enabled: true}
-	if err := store.CreateAIModel(context.Background(), m); err != nil {
-		t.Fatalf("create ai model %q: %v", modelID, err)
+	if err := store.CreateProviderModel(context.Background(), m); err != nil {
+		t.Fatalf("create provider model %q: %v", modelID, err)
 	}
 	return m.ID
 }
@@ -110,12 +110,12 @@ func countGuardrailBindings(t *testing.T, store *Store, where string, args ...an
 	return n
 }
 
-// TestDeleteAIModelKeepsGuardrailBindings 钉住维度改向后的删除语义（裁决 37）：
+// TestDeleteProviderModelKeepsGuardrailBindings 钉住维度改向后的删除语义（裁决 37）：
 // scope=model 的 target_id 是下游 service_models.id，删上游模型不得触碰这些绑定。
 //
 // 反证的是真实事故：两表 ID 各自自增，若沿用「按 id 删 scope=model」的旧清理，
 // 删掉上游模型 1 会顺手删掉 ID 恰为 1 的下游绑定，是一次静默的数据损坏。
-func TestDeleteAIModelKeepsGuardrailBindings(t *testing.T) {
+func TestDeleteProviderModelKeepsGuardrailBindings(t *testing.T) {
 	store := newInternalTestStore(t)
 	ctx := context.Background()
 	guardrailID := internalTestGuardrail(t, store, "model-scope")
@@ -133,8 +133,8 @@ func TestDeleteAIModelKeepsGuardrailBindings(t *testing.T) {
 		t.Fatalf("replace bindings: %v", err)
 	}
 
-	if err := store.DeleteAIModel(ctx, deletedModelID); err != nil {
-		t.Fatalf("delete ai model: %v", err)
+	if err := store.DeleteProviderModel(ctx, deletedModelID); err != nil {
+		t.Fatalf("delete provider model: %v", err)
 	}
 
 	if n := countGuardrailBindings(t, store, "scope = ? AND target_id = ?", GuardrailScopeModel, deletedModelID); n != 1 {

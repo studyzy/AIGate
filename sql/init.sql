@@ -19,21 +19,18 @@ CREATE TABLE IF NOT EXISTS `users` (
     KEY `idx_users_group_id` (`group_id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
-CREATE TABLE IF NOT EXISTS `ai_models` (
+CREATE TABLE IF NOT EXISTS `provider_models` (
     `id`                  BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     `provider`            VARCHAR(64)     NOT NULL DEFAULT '',
     `model_id`            VARCHAR(191)    NOT NULL DEFAULT '',
     `model_name`          VARCHAR(191)    NOT NULL DEFAULT '',
     `url`                 VARCHAR(512)    NOT NULL DEFAULT '',
-    `api_key`             VARCHAR(1024)   NOT NULL DEFAULT '',
     `credential_id`       BIGINT UNSIGNED NOT NULL DEFAULT 0,
     `model_type`          VARCHAR(32)     NOT NULL DEFAULT 'openai-completions',
     `billing_mode`        VARCHAR(32)     NOT NULL DEFAULT 'per_token',
     `custom_http_headers` TEXT            NOT NULL,
     `quota_day`           BIGINT          NOT NULL DEFAULT -1,
     `enabled`             TINYINT(1)      NOT NULL DEFAULT 1,
-    -- user_key_required: BYOK mode; no shared key, the per-binding key is used (immutable after creation)
-    `user_key_required`   TINYINT(1)      NOT NULL DEFAULT 0,
     -- currency: model pricing currency (ISO 4217); '' = not configured, no monetary accounting
     `currency`            VARCHAR(3)      NOT NULL DEFAULT '',
     -- enable_peak_pricing: switch peak/off-peak pricing on (peak_hours lives in ai_model_prices)
@@ -53,7 +50,7 @@ CREATE TABLE IF NOT EXISTS `ai_models` (
     `created_at`          DATETIME(3)     NOT NULL,
     `updated_at`          DATETIME(3)     NOT NULL,
     PRIMARY KEY (`id`),
-    KEY `idx_ai_models_credential_id` (`credential_id`)
+    KEY `idx_provider_models_credential_id` (`credential_id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `api_keys` (
@@ -78,17 +75,15 @@ CREATE TABLE IF NOT EXISTS `api_keys` (
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `api_key_models` (
-    `id`          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-    `api_key_id`  BIGINT UNSIGNED NOT NULL,
-    `ai_model_id` BIGINT UNSIGNED NOT NULL,
-    `role`        VARCHAR(16)     NOT NULL DEFAULT 'fallback',
-    `sort_order`  BIGINT          NOT NULL DEFAULT 0,
-    -- api_key: per-binding upstream key (BYOK models only); sealed (enc:v1:) when a master key is set
-    `api_key`     VARCHAR(1024)   NOT NULL DEFAULT '',
-    `created_at`  DATETIME(3)     NOT NULL,
+    `id`                BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `api_key_id`        BIGINT UNSIGNED NOT NULL,
+    `provider_model_id` BIGINT UNSIGNED NOT NULL,
+    `role`              VARCHAR(16)     NOT NULL DEFAULT 'fallback',
+    `sort_order`        BIGINT          NOT NULL DEFAULT 0,
+    `created_at`        DATETIME(3)     NOT NULL,
     PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_api_key_model` (`api_key_id`, `ai_model_id`),
-    KEY `idx_api_key_models_ai_model_id` (`ai_model_id`)
+    UNIQUE KEY `uk_api_key_model` (`api_key_id`, `provider_model_id`),
+    KEY `idx_api_key_models_provider_model_id` (`provider_model_id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `llm_usage_logs` (
@@ -110,7 +105,7 @@ CREATE TABLE IF NOT EXISTS `llm_usage_logs` (
     `status_code`               BIGINT          NOT NULL DEFAULT 0,
     `latency`                   BIGINT          NOT NULL DEFAULT 0,
     -- Two monetary columns only (integer micros, 1 unit = 1e6 micros); no per-tier breakdown.
-    -- cost_vendor_micros: amount in the model currency; the currency is ai_models.currency.
+    -- cost_vendor_micros: amount in the model currency; the currency is provider_models.currency.
     -- cost_platform_micros: amount in settings.platform_currency, fixed at accounting time.
     `cost_vendor_micros`        BIGINT          NOT NULL DEFAULT 0,
     `cost_platform_micros`      BIGINT          NOT NULL DEFAULT 0,
@@ -190,7 +185,7 @@ CREATE TABLE IF NOT EXISTS `settings` (
 INSERT IGNORE INTO `settings` (`id`, `default_token_quota_rules`, `global_token_quota_rules`, `global_quota_scope`, `user_key_limit`, `updated_at`)
 VALUES (1, '[]', '[]', 'site', 5, NOW(3));
 
--- Upstream credentials: a set of secret items, referenced by ai_models.credential_id and resolved at forward time.
+-- Upstream credentials: a set of secret items, referenced by provider_models.credential_id and resolved at forward time.
 -- secrets_json is encrypted per the master-key policy (AES-256-GCM, ciphertext prefix enc:v1:); plaintext JSON when no master key is configured.
 CREATE TABLE IF NOT EXISTS `credentials` (
     `id`           BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,

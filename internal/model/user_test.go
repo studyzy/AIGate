@@ -136,8 +136,8 @@ func TestUser_DeleteCascadesKeysAndBindings(t *testing.T) {
 
 	owner := mustCreateUser(t, store, "owner")
 	keeper := mustCreateUser(t, store, "keeper")
-	m1 := mustCreateAIModel(t, store, "m1")
-	m2 := mustCreateAIModel(t, store, "m2")
+	m1 := mustCreateProviderModel(t, store, "m1")
+	m2 := mustCreateProviderModel(t, store, "m2")
 
 	ownerKey, _ := mustCreateAPIKey(t, store, owner.ID,
 		binding(m1.ID, model.ModelRolePrimary, 0),

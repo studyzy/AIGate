@@ -22,24 +22,17 @@ import (
 	"aigate/internal/model"
 )
 
-// bindingWithKey 构造带绑定级密钥的绑定（自备 Key 模型用）。
-func bindingWithKey(aiModelID uint, role string, order int, key string) model.APIKeyModel {
-	return model.APIKeyModel{AIModelID: aiModelID, Role: role, SortOrder: order, APIKey: key}
-}
-
-// mustCreateUserKeyModel 入库一个自备 Key 模型（无共享密钥）。
-func mustCreateUserKeyModel(t *testing.T, store *model.Store, m *model.AIModel) *model.AIModel {
-	t.Helper()
-	m.APIKey = ""
-	m.UserKeyRequired = true
-	return mustCreateAIModel(t, store, m)
+// bindingWithKey 构造一条绑定；key 参数已无语义——绑定行不再有密钥列（BYOK 已删除）。
+// 保留签名只为让既有用例的调用点保持逐字可读。
+func bindingWithKey(aiModelID uint, role string, order int, _ string) model.APIKeyModel {
+	return model.APIKeyModel{AIModelID: aiModelID, Role: role, SortOrder: order}
 }
 
 // TestUserKey_ForwardingIgnoresBindingKey：BYOK 退役后绑定级密钥不再参与转发，
 // 未引用凭据的模型不带鉴权头，也不回退模型自身 api_key。
 func TestUserKey_ForwardingIgnoresBindingKey(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
-	m := mustCreateUserKeyModel(t, e.store, newAIModel("byok-a", e.upstream.URL))
+	m := mustCreateProviderModelNoCredential(t, e.store, newProviderModel("byok-a", e.upstream.URL))
 	_, token := mustCreateKey(
 		t,
 		e.store,
@@ -64,7 +57,7 @@ func TestUserKey_ForwardingIgnoresBindingKey(t *testing.T) {
 // 请求照常转发（无鉴权头）。
 func TestUserKey_MissingBindingKeyStillForwards(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
-	m := mustCreateUserKeyModel(t, e.store, newAIModel("byok-missing", e.upstream.URL))
+	m := mustCreateProviderModelNoCredential(t, e.store, newProviderModel("byok-missing", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postChat(t, token, reqWithModel("byok-missing"), nil)
@@ -81,9 +74,9 @@ func TestUserKey_MissingBindingKeyStillForwards(t *testing.T) {
 // 下游名生成，不再因缺绑定级密钥/凭据而跳过某个名字。
 func TestUserKey_ModelsListSkipsUnresolvable(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
-	okModel := mustCreateAIModel(t, e.store, newAIModel("mock-ok", e.upstream.URL))
-	byokWithKey := mustCreateUserKeyModel(t, e.store, newAIModel("byok-with-key", e.upstream.URL))
-	byokMissing := mustCreateUserKeyModel(t, e.store, newAIModel("byok-missing2", e.upstream.URL))
+	okModel := mustCreateProviderModel(t, e.store, newProviderModel("mock-ok", e.upstream.URL))
+	byokWithKey := mustCreateProviderModel(t, e.store, newProviderModel("byok-with-key", e.upstream.URL))
+	byokMissing := mustCreateProviderModelNoCredential(t, e.store, newProviderModel("byok-missing2", e.upstream.URL))
 
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0,
 		primary(okModel.ID, 0),
@@ -108,7 +101,7 @@ func TestUserKey_ModelsListSkipsUnresolvable(t *testing.T) {
 // TestKeyLevelQuota_Rejects429：密钥级配额命中 → 429 + Retry-After + 专属文案。
 func TestKeyLevelQuota_Rejects429(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
-	m := mustCreateAIModel(t, e.store, newAIModel("quota-m", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("quota-m", e.upstream.URL))
 	key, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	// 命中前先放行一次（未配置规则）。

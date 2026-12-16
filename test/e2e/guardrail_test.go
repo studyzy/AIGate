@@ -129,7 +129,7 @@ func TestE2E_GuardrailKeywordBlockThenLog(t *testing.T) {
 				"name":    "e2e-guardrail-key",
 				"user_id": 1,
 				"bindings": []map[string]any{
-					{"ai_model_id": modelRowID, "role": "primary"},
+					{"provider_model_id": modelRowID, "role": "primary"},
 				},
 			}))
 		if status != http.StatusCreated {

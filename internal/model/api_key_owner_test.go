@@ -27,7 +27,7 @@ func TestListAndCountAPIKeysByOwner(t *testing.T) {
 
 	alice := mustCreateUser(t, store, "alice")
 	bob := mustCreateUser(t, store, "bob")
-	m1 := mustCreateAIModel(t, store, "m1")
+	m1 := mustCreateProviderModel(t, store, "m1")
 
 	aliceFirst, _ := mustCreateAPIKey(t, store, alice.ID, binding(m1.ID, model.ModelRolePrimary, 0))
 	aliceSecond, _ := mustCreateAPIKey(t, store, alice.ID)
@@ -162,42 +162,41 @@ func TestResolveAPIKeyForModel_Branches(t *testing.T) {
 	})
 }
 
-// TestCreateAIModel_EmptyAPIKeyStaysEmpty 覆盖空 api_key 的落库口径：
-// 配置主密钥时也保持空串（表示「未自带密钥」），不会被加密成密文；读回仍为空串。
-func TestCreateAIModel_EmptyAPIKeyStaysEmpty(t *testing.T) {
+// TestCreateProviderModelHasNoSecretColumn 钉住「上游模型行不保存任何密钥」：
+// 实体上没有密钥字段，SQLite（AutoMigrate）建出的 provider_models 也没有密钥列。
+//
+// 这是双通道删除（模型自带 key / 绑定级 key）后的结构性不变量：不是「写入时保持空串」，
+// 而是根本没有可写的列。
+func TestCreateProviderModelHasNoSecretColumn(t *testing.T) {
 	store, dsn := newTestStoreAt(t)
 	ctx := testCtx()
 	withMasterKey(t, testMasterKey)
 
-	m := &model.AIModel{
+	m := &model.ProviderModel{
 		Provider:  "test-provider",
-		ModelID:   "empty-key-model",
+		ModelID:   "no-secret-model",
 		URL:       "https://upstream.test/v1",
 		ModelType: model.ModelTypeOpenAI,
 		QuotaDay:  -1,
 		Enabled:   true,
 	}
-	if err := store.CreateAIModel(ctx, m); err != nil {
-		t.Fatalf("CreateAIModel: %v", err)
+	if err := store.CreateProviderModel(ctx, m); err != nil {
+		t.Fatalf("CreateProviderModel: %v", err)
 	}
-	if m.APIKey != "" {
-		t.Fatalf("in-memory api_key = %q, want empty", m.APIKey)
+	if _, err := store.GetProviderModel(ctx, m.ID); err != nil {
+		t.Fatalf("GetProviderModel: %v", err)
 	}
 
 	db := openReadDB(t, dsn)
-	var raw model.AIModel
-	if err := db.First(&raw, m.ID).Error; err != nil {
-		t.Fatalf("read raw model row: %v", err)
-	}
-	if raw.APIKey != "" {
-		t.Fatalf("persisted api_key = %q, want empty", raw.APIKey)
-	}
-
-	got, err := store.GetAIModel(ctx, m.ID)
-	if err != nil {
-		t.Fatalf("GetAIModel: %v", err)
-	}
-	if got.APIKey != "" {
-		t.Fatalf("read-back api_key = %q, want empty", got.APIKey)
+	for _, gone := range []string{"api_key", "user_key_required"} {
+		var n int
+		if err := db.Raw(
+			"SELECT COUNT(*) FROM pragma_table_info('provider_models') WHERE name = ?", gone,
+		).Scan(&n).Error; err != nil {
+			t.Fatalf("inspect provider_models columns: %v", err)
+		}
+		if n != 0 {
+			t.Errorf("provider_models still has the removed column %q", gone)
+		}
 	}
 }

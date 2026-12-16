@@ -247,7 +247,7 @@ func TestAnthropicLoggingOnlyWritesBothSides(t *testing.T) {
 		Config: `{"words":[{"value":"hello from anthropic","action":"log"}]}`, BindSite: true,
 	})
 	proxy.ReloadGuardrailEngineForTest(t, eng)
-	m := mustCreateAIModel(t, e.store, newAnthropicAIModel("mock-claude", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newAnthropicProviderModel("mock-claude", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postMessagesAPIKey(t, token, anthropicReq("mock-claude", 64))
@@ -272,7 +272,7 @@ func TestChatUntrustedControlKeysStripped(t *testing.T) {
 
 func TestAnthropicUntrustedControlKeysStripped(t *testing.T) {
 	e, _ := newGuardrailEnv(t, respondConstantJSON(http.StatusOK, okAnthropicMessage))
-	m := mustCreateAIModel(t, e.store, newAnthropicAIModel("mock-claude", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newAnthropicProviderModel("mock-claude", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postMessagesAPIKey(t, token,
@@ -311,7 +311,7 @@ func judgeChatResponse(score float64) string {
 // buffer 的有效模式判据是类型白名单（§5.4），只有 llm_judge / decision_model 可用。
 func installBufferJudge(t *testing.T, e *env, eng *guardrail.Engine) {
 	t.Helper()
-	judgeModel := mustCreateAIModel(t, e.store, newAIModel("judge-model", e.upstream.URL))
+	judgeModel := mustCreateProviderModel(t, e.store, newProviderModel("judge-model", e.upstream.URL))
 	row := &model.Guardrail{
 		Name: "buffer-judge", Kind: "llm_judge", Enabled: true,
 		EventHooks: `["post_call"]`, Action: "block", FailureMode: "fail_open",

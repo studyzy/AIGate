@@ -380,7 +380,7 @@ func TestUsageExport_HeaderHasCostColumns(t *testing.T) {
 }
 
 // TestUsageExportColumns 钉住导出的模型维度列：CSV 表头与 JSON 明细都带
-// provider_model_id 与 service_model_id 两列，且旧列名 ai_model_id 不再出现。
+// provider_model_id 与 service_model_id 两列，且旧列名 ai_model_id 不再出现。 // renamed:asserts-absence
 func TestUsageExportColumns(t *testing.T) {
 	srv, store, adminToken := newAdminServer(t)
 	entry := &model.LLMUsageLog{
@@ -412,8 +412,8 @@ func TestUsageExportColumns(t *testing.T) {
 	if !ok {
 		t.Fatalf("csv header lacks service_model_id: %v", header)
 	}
-	if _, legacy := idx["ai_model_id"]; legacy {
-		t.Fatalf("csv header still carries the legacy ai_model_id column: %v", header)
+	if _, legacy := idx["ai_model_id"]; legacy { // renamed:asserts-absence
+		t.Fatalf("csv header still carries the legacy ai_model_id column: %v", header) // renamed:asserts-absence
 	}
 	if len(rows) != 2 {
 		t.Fatalf("csv rows = %d, want header + 1 record", len(rows))

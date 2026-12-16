@@ -131,7 +131,7 @@ func TestCreateModel_ExplicitZeroValues(t *testing.T) {
 		t.Error("enabled explicit false should persist as false")
 	}
 
-	stored, err := store.GetAIModel(context.Background(), got.ID)
+	stored, err := store.GetProviderModel(context.Background(), got.ID)
 	if err != nil {
 		t.Fatalf("get model: %v", err)
 	}

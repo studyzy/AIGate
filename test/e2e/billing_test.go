@@ -208,7 +208,7 @@ func TestE2E_BillingCostLoop(t *testing.T) {
 	t.Run("2. one request is billed 2000 CNY micros and converted to 280 USD micros", func(t *testing.T) {
 		created := createKey(t, gw.baseURL, map[string]any{
 			"name": "billing-loop", "user_id": 1, "group_id": 0,
-			"bindings": []map[string]any{{"ai_model_id": costModelID, "role": "primary"}},
+			"bindings": []map[string]any{{"provider_model_id": costModelID, "role": "primary"}},
 		})
 		if created.Token == "" {
 			t.Fatal("keys create response is missing the one-time plaintext token")
@@ -247,7 +247,7 @@ func TestE2E_BillingCostLoop(t *testing.T) {
 		if err := db.QueryRow(
 			`SELECT COUNT(*), COALESCE(SUM(cost_vendor_micros), 0), COALESCE(SUM(cost_platform_micros), 0),
 			        COALESCE(MAX(currency), '')
-			   FROM daily_usage_summaries WHERE api_key_id = ? AND ai_model_id = ?`,
+			   FROM daily_usage_summaries WHERE api_key_id = ? AND provider_model_id = ?`,
 			costQuotaKeyID, costModelID,
 		).Scan(&rowsCount, &vendor, &platform, &currency); err != nil {
 			t.Fatalf("read daily_usage_summaries: %v", err)
@@ -263,7 +263,7 @@ func TestE2E_BillingCostLoop(t *testing.T) {
 
 	t.Run("4. usage summary by model reports the settlement currency and the converted total", func(t *testing.T) {
 		type summaryRow struct {
-			AIModelID          int64  `json:"ai_model_id"`
+			AIModelID          int64  `json:"provider_model_id"`
 			Currency           string `json:"currency"`
 			CostVendorMicros   int64  `json:"cost_vendor_micros"`
 			CostPlatformMicros int64  `json:"cost_platform_micros"`
@@ -307,7 +307,7 @@ func TestE2E_BillingCostLoop(t *testing.T) {
 	t.Run("5. CLI round-trip: prices list --id and rates list", func(t *testing.T) {
 		var prices struct {
 			Prices []struct {
-				AIModelID           int64  `json:"ai_model_id"`
+				AIModelID           int64  `json:"provider_model_id"`
 				Currency            string `json:"currency"`
 				PeakHours           string `json:"peak_hours"`
 				OffpeakOutputMicros int64  `json:"offpeak_output_micros"`
@@ -404,7 +404,7 @@ func TestE2E_BillingCostLoop(t *testing.T) {
 		created := createKey(t, gw.baseURL, map[string]any{
 			"name": "billing-loop-quota", "user_id": 1, "group_id": 0,
 			"token_quota_rules": fmt.Sprintf(`[{"mode":"month","limit":%d,"unit":"cost"}]`, costQuotaLimitUnits),
-			"bindings":          []map[string]any{{"ai_model_id": quotaModelID, "role": "primary"}},
+			"bindings":          []map[string]any{{"provider_model_id": quotaModelID, "role": "primary"}},
 		})
 		if created.Token == "" {
 			t.Fatal("keys create response is missing the one-time plaintext token")
@@ -531,7 +531,7 @@ func TestE2E_BillingUpstreamReportedCost(t *testing.T) {
 
 	created := createKey(t, gw.baseURL, map[string]any{
 		"name": "billing-upstream-cost", "user_id": 1, "group_id": 0,
-		"bindings": []map[string]any{{"ai_model_id": modelRowID, "role": "primary"}},
+		"bindings": []map[string]any{{"provider_model_id": modelRowID, "role": "primary"}},
 	})
 
 	status, body := postChatCompletion(t, gw.baseURL, created.Token, map[string]any{
@@ -589,7 +589,7 @@ func TestE2E_Billing_ModelCurrencyEmptyUsesPriceCurrency(t *testing.T) {
 
 	created := createKey(t, gw.baseURL, map[string]any{
 		"name": "billing-empty-currency", "user_id": 1, "group_id": 0,
-		"bindings": []map[string]any{{"ai_model_id": modelRowID, "role": "primary"}},
+		"bindings": []map[string]any{{"provider_model_id": modelRowID, "role": "primary"}},
 	})
 
 	status, body := postChatCompletion(t, gw.baseURL, created.Token, map[string]any{
@@ -685,8 +685,8 @@ func TestE2E_Billing_ModelCapabilitiesInModelList(t *testing.T) {
 		"name":    "caps-key",
 		"user_id": owner.ID,
 		"bindings": []map[string]any{
-			{"ai_model_id": richID, "role": "primary"},
-			{"ai_model_id": bareID, "role": "fallback"},
+			{"provider_model_id": richID, "role": "primary"},
+			{"provider_model_id": bareID, "role": "fallback"},
 		},
 	})
 

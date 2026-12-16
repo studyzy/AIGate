@@ -254,7 +254,7 @@ func newImportRun(ctx context.Context, store *model.Store, dryRun bool) (*import
 		run.credentialIDs[credentials[i].Name] = credentials[i].ID
 	}
 
-	models, err := store.ListAIModels(ctx)
+	models, err := store.ListProviderModels(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -481,7 +481,7 @@ func (r *importRun) importProviderModels(items []importProviderModel) {
 				"credential not found: "+strings.TrimSpace(item.Credential))
 			continue
 		}
-		m := &model.AIModel{
+		m := &model.ProviderModel{
 			Provider:      provider,
 			ModelID:       modelID,
 			ModelName:     item.ModelName,
@@ -503,13 +503,13 @@ func (r *importRun) importProviderModels(items []importProviderModel) {
 			r.record(importKindProviderModel, ref, importActionCreated, "")
 			continue
 		}
-		if err := r.store.CreateAIModel(r.ctx, m); err != nil {
+		if err := r.store.CreateProviderModel(r.ctx, m); err != nil {
 			r.record(importKindProviderModel, ref, importActionError, err.Error())
 			continue
 		}
 		// 带 default 标签的零值字段在 INSERT 时会被 GORM 跳过，显式零值需补一次定向更新。
 		if patch := importModelZeroPatch(item); len(patch) > 0 {
-			updated, err := r.store.UpdateAIModel(r.ctx, m.ID, patch)
+			updated, err := r.store.UpdateProviderModel(r.ctx, m.ID, patch)
 			if err != nil {
 				r.record(importKindProviderModel, ref, importActionError, err.Error())
 				continue

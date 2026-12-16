@@ -479,8 +479,8 @@ func TestServiceModelsPreviewEndpoint(t *testing.T) {
 	if raw["service_model_id"] != float64(svc.ID) || raw["provider_model_id"] != float64(7) {
 		t.Fatalf("preview = %s, want service_model_id=%d provider_model_id=7", body, svc.ID)
 	}
-	// 新契约没有 router_id / ai_model_id / fallback 这三个退役字段。
-	for _, gone := range []string{"router_id", "ai_model_id", "fallback", "fallback_of"} {
+	// 新契约没有 router_id / ai_model_id / fallback 这三个退役字段。 // renamed:asserts-absence
+	for _, gone := range []string{"router_id", "ai_model_id", "fallback", "fallback_of"} { // renamed:asserts-absence
 		if _, ok := raw[gone]; ok {
 			t.Errorf("preview still exposes %q: %s", gone, body)
 		}
@@ -521,7 +521,7 @@ func TestKeyBindingsUseServiceModelIDs(t *testing.T) {
 		t.Fatalf("bindings raw = %v", rawKeys["bindings"])
 	}
 	item, _ := bindingsRaw[0].(map[string]any)
-	for _, gone := range []string{"ai_model_id", "role", "sort_order", "has_key"} {
+	for _, gone := range []string{"ai_model_id", "role", "sort_order", "has_key"} { // renamed:asserts-absence
 		if _, ok := item[gone]; ok {
 			t.Errorf("binding item still exposes %q: %s", gone, body)
 		}

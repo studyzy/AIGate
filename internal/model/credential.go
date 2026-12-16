@@ -47,6 +47,15 @@ type Credential struct {
 	UpdatedAt   time.Time `gorm:"not null"`
 }
 
+// sealIfPresent 加密非空密钥类字段：空串表示「未配置」，原样落空串。
+// 与重加密迁移（ReencryptSecrets 跳过空行）口径一致，避免把空值加密成密文。
+func sealIfPresent(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	return crypto.Seal(raw)
+}
+
 // SealSecrets 把密钥项序列化并按主密钥策略加密，返回可落库的串（未配置主密钥时为明文 JSON）。
 // 空列表返回空串（等价于「无密钥」）。
 func SealSecrets(items []SecretItem) (string, error) {
@@ -129,28 +138,28 @@ var ErrCredentialUnavailable = errors.New("credential unavailable")
 // 只经 CredentialID 取凭据首条 header 密钥；凭据禁用/不存在/无 header 密钥/解密失败
 // 一律直接报错，不再读模型自身 api_key，也不回退任何共享密钥。
 // 未引用凭据（CredentialID=0）返回空串：本地上游可以不需要鉴权。
-func ResolveAPIKeyForModel(ctx context.Context, store *Store, m *AIModel) (string, error) {
+func ResolveAPIKeyForModel(ctx context.Context, store *Store, m *ProviderModel) (string, error) {
 	if m.CredentialID == 0 {
 		return "", nil
 	}
 	cred, err := store.GetCredentialByID(ctx, m.CredentialID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return "", fmt.Errorf("load credential %d for ai model %d: %w: %w",
+			return "", fmt.Errorf("load credential %d for provider model %d: %w: %w",
 				m.CredentialID, m.ID, ErrCredentialUnavailable, err)
 		}
-		return "", fmt.Errorf("load credential %d for ai model %d: %w", m.CredentialID, m.ID, err)
+		return "", fmt.Errorf("load credential %d for provider model %d: %w", m.CredentialID, m.ID, err)
 	}
 	if !cred.Enabled {
-		return "", fmt.Errorf("credential %d for ai model %d is disabled: %w", cred.ID, m.ID, ErrCredentialUnavailable)
+		return "", fmt.Errorf("credential %d for provider model %d is disabled: %w", cred.ID, m.ID, ErrCredentialUnavailable)
 	}
 	secret, err := cred.FirstHeaderSecretValue()
 	if err != nil {
-		return "", fmt.Errorf("decrypt credential %d for ai model %d: %w: %w",
+		return "", fmt.Errorf("decrypt credential %d for provider model %d: %w: %w",
 			cred.ID, m.ID, ErrCredentialUnavailable, err)
 	}
 	if secret == "" {
-		return "", fmt.Errorf("credential %d for ai model %d has no header secret: %w",
+		return "", fmt.Errorf("credential %d for provider model %d has no header secret: %w",
 			cred.ID, m.ID, ErrCredentialUnavailable)
 	}
 	return secret, nil
@@ -216,7 +225,7 @@ func (s *Store) DeleteCredential(ctx context.Context, id uint) error {
 // CountModelCredentialRefs 统计引用该凭据的模型数量（用于删除前的影响面判断）。
 func (s *Store) CountModelCredentialRefs(ctx context.Context, credID uint) (int64, error) {
 	var n int64
-	if err := s.db.WithContext(ctx).Model(&AIModel{}).Where("credential_id = ?", credID).Count(&n).Error; err != nil {
+	if err := s.db.WithContext(ctx).Model(&ProviderModel{}).Where("credential_id = ?", credID).Count(&n).Error; err != nil {
 		return 0, fmt.Errorf("count model credential refs: %w", err)
 	}
 	return n, nil

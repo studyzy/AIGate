@@ -14,10 +14,41 @@
 package model_test
 
 import (
+	"reflect"
 	"testing"
 
 	"aigate/internal/model"
 )
+
+// TestProviderModelTableName 钉住上游模型的表名：GORM 默认按类型名复数化得到
+// provider_models，但显式 TableName 才是契约（sql/init.sql 与裸 SQL 都按它写）。
+func TestProviderModelTableName(t *testing.T) {
+	if got := (model.ProviderModel{}).TableName(); got != "provider_models" {
+		t.Fatalf("ProviderModel.TableName() = %q, want provider_models", got)
+	}
+}
+
+// TestProviderModelHasNoSecretColumns 断言上游模型实体不再携带密钥类字段。
+//
+// provider_models.api_key 与 user_key_required 在双通道删除后已无读写者：上游密钥只经
+// credential_id 实时解析。两个字段与 sql/init.sql 的同名列必须一起消失，否则会留下列级
+// 技术债并让「模型行不保存密钥」这一不变量在 schema 上不成立。
+func TestProviderModelHasNoSecretColumns(t *testing.T) {
+	typ := reflect.TypeOf(model.ProviderModel{})
+	for _, gone := range []string{"APIKey", "UserKeyRequired"} {
+		if _, ok := typ.FieldByName(gone); ok {
+			t.Errorf("ProviderModel still declares the removed field %q", gone)
+		}
+	}
+}
+
+// TestAPIKeyModelHasNoSecretColumn 断言旧绑定表实体不再携带绑定级密钥字段
+// （api_key_models.api_key 已随 BYOK 一起废弃；表本身由 Task 12 删除）。
+func TestAPIKeyModelHasNoSecretColumn(t *testing.T) {
+	if _, ok := reflect.TypeOf(model.APIKeyModel{}).FieldByName("APIKey"); ok {
+		t.Error("APIKeyModel still declares the removed field APIKey")
+	}
+}
 
 func TestJoinEffortLevels(t *testing.T) {
 	cases := []struct {

@@ -108,8 +108,8 @@ func TestE2E_DataPlane_AnthropicIngress(t *testing.T) {
 				"group_id":   0,
 				"max_tokens": 0,
 				"bindings": []map[string]any{
-					{"ai_model_id": openAIModelRowID, "role": "primary"},
-					{"ai_model_id": anthropicModelRowID, "role": "fallback"},
+					{"provider_model_id": openAIModelRowID, "role": "primary"},
+					{"provider_model_id": anthropicModelRowID, "role": "fallback"},
 				},
 			}),
 		)
@@ -274,12 +274,12 @@ func TestE2E_DataPlane_AnthropicIngress(t *testing.T) {
 
 		waitFor(
 			t,
-			fmt.Sprintf("/v1/messages usage is persisted (ai_model_id=%d)", openAIModelRowID),
+			fmt.Sprintf("/v1/messages usage is persisted (provider_model_id=%d)", openAIModelRowID),
 			usagePollTimeout,
 			func() error {
 				var rows int
 				err := db.QueryRow(
-					`SELECT COUNT(*) FROM llm_usage_logs WHERE ai_model_id = ? AND total_tokens > 0`,
+					`SELECT COUNT(*) FROM llm_usage_logs WHERE provider_model_id = ? AND total_tokens > 0`,
 					openAIModelRowID,
 				).Scan(&rows)
 				if err != nil {
@@ -850,7 +850,7 @@ func m5CreateUserAndKey(t *testing.T, baseURL, adminAuth, username string, model
 	status, body = doRequest(t, http.MethodPost, baseURL+"/admin/keys", adminAuth, mustJSON(t, map[string]any{
 		"name":     username + "-key",
 		"user_id":  user.ID,
-		"bindings": []map[string]any{{"ai_model_id": modelID, "role": "primary"}},
+		"bindings": []map[string]any{{"provider_model_id": modelID, "role": "primary"}},
 	}))
 	if status != http.StatusCreated {
 		t.Fatalf("POST /admin/keys(%s) expected 201, got %d, response: %s", username, status, body)

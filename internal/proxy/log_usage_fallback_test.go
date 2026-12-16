@@ -78,9 +78,9 @@ func newFallbackEnv(t *testing.T) (*httptest.Server, *fallbackEventSink, string)
 	server := httptest.NewServer(callback.Middleware(mux, sink))
 	t.Cleanup(server.Close)
 
-	pm := mustCreateAIModel(t, store, withCompat(newAIModel("mock-a", primaryUp.URL),
+	pm := mustCreateProviderModel(t, store, withCompat(newProviderModel("mock-a", primaryUp.URL),
 		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn})))
-	bm := mustCreateAIModel(t, store, withCompat(newAIModel("mock-b", backupUp.URL),
+	bm := mustCreateProviderModel(t, store, withCompat(newProviderModel("mock-b", backupUp.URL),
 		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn})))
 	user := mustCreateUser(t, store, "tester")
 	key, token := mustCreateKey(t, store, user.ID, 0)

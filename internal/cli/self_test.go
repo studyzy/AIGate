@@ -125,7 +125,7 @@ func TestSelfCommands(t *testing.T) {
 			wantQuery:  "start=2026-01-01&user_id=2",
 		},
 		{
-			// 用户面同样提供上游/下游两个模型维度过滤（取代退役的 ai_model_id）。
+			// 用户面同样提供上游/下游两个模型维度过滤（取代退役的 ai_model_id）。 // renamed:asserts-absence
 			name:       "self usage by-model by service model",
 			args:       []string{"self", "usage", "by-model", "--service-model-id", "9", "--provider-model-id", "4"},
 			wantMethod: http.MethodGet,

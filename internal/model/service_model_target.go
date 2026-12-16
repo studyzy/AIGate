@@ -151,15 +151,15 @@ func (s *Store) MatchTargets(ctx context.Context, serviceModelID uint, key *APIK
 		}
 		var out []Candidate
 		err := s.db.WithContext(ctx).Model(&ServiceModelTarget{}).
-			Joins("JOIN ai_models ON ai_models.id = service_model_targets.provider_model_id").
+			Joins("JOIN provider_models ON provider_models.id = service_model_targets.provider_model_id").
 			Where("service_model_targets.id IN ?", ids).
-			Where("service_model_targets.enabled = ? AND ai_models.enabled = ?", true, true).
+			Where("service_model_targets.enabled = ? AND provider_models.enabled = ?", true, true).
 			Select("service_model_targets.provider_model_id AS provider_model_id," +
 				" service_model_targets.priority AS priority, service_model_targets.scope AS scope," +
-				" ai_models.id AS ai_model_id, ai_models.model_id AS model_id," +
-				" ai_models.model_name AS model_name, ai_models.provider AS provider," +
-				" ai_models.model_type AS model_type, ai_models.currency AS currency," +
-				" ai_models.context_window AS context_window").
+				" provider_models.id AS provider_model_id, provider_models.model_id AS model_id," +
+				" provider_models.model_name AS model_name, provider_models.provider AS provider," +
+				" provider_models.model_type AS model_type, provider_models.currency AS currency," +
+				" provider_models.context_window AS context_window").
 			Order("service_model_targets.priority ASC, service_model_targets.provider_model_id ASC").
 			Scan(&out).Error
 		if err != nil {

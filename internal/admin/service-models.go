@@ -462,7 +462,7 @@ func handleCreateServiceModelTarget(store *model.Store) http.HandlerFunc {
 			httpx.WriteError(w, http.StatusBadRequest, "provider_model_id is required")
 			return
 		}
-		if _, err := store.GetAIModel(r.Context(), req.ProviderModelID); err != nil {
+		if _, err := store.GetProviderModel(r.Context(), req.ProviderModelID); err != nil {
 			if model.IsNotFound(err) {
 				httpx.WriteError(w, http.StatusBadRequest,
 					fmt.Sprintf("provider model %d not found", req.ProviderModelID))
@@ -529,7 +529,7 @@ func handleUpdateServiceModelTarget(store *model.Store) http.HandlerFunc {
 				httpx.WriteError(w, http.StatusBadRequest, "provider_model_id must be > 0")
 				return
 			}
-			if _, err := store.GetAIModel(r.Context(), *req.ProviderModelID); err != nil {
+			if _, err := store.GetProviderModel(r.Context(), *req.ProviderModelID); err != nil {
 				if model.IsNotFound(err) {
 					httpx.WriteError(w, http.StatusBadRequest,
 						fmt.Sprintf("provider model %d not found", *req.ProviderModelID))

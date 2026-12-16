@@ -125,7 +125,7 @@ func TestQueryFlags(t *testing.T) {
 			wantQuery: "format=json",
 		},
 		{
-			// 重构后模型维度拆成上游/下游两个过滤参数，取代已退役的 ai_model_id。
+			// 重构后模型维度拆成上游/下游两个过滤参数，取代已退役的 ai_model_id。 // renamed:asserts-absence
 			name:      "usage logs by both model dimensions",
 			args:      []string{"usage", "logs", "--provider-model-id", "4", "--service-model-id", "9"},
 			wantPath:  "/admin/usage/logs",

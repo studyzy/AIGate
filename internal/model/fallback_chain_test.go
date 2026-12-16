@@ -30,9 +30,9 @@ import (
 func TestResolveFallbacksForKey_OrderAndRoles(t *testing.T) {
 	store := newTestStore(t)
 	owner := mustCreateUser(t, store, "owner")
-	primary := mustCreateAIModel(t, store, "primary-model")
-	second := mustCreateAIModel(t, store, "second-model")
-	third := mustCreateAIModel(t, store, "third-model")
+	primary := mustCreateProviderModel(t, store, "primary-model")
+	second := mustCreateProviderModel(t, store, "second-model")
+	third := mustCreateProviderModel(t, store, "third-model")
 
 	// 故意乱序写入，断言输出按 sort_order 而不是按写入顺序或模型 ID。
 	key, _ := mustCreateAPIKey(t, store, owner.ID,
@@ -57,9 +57,9 @@ func TestResolveFallbacksForKey_OrderAndRoles(t *testing.T) {
 func TestResolveFallbacksForKey_SkipsDisabled(t *testing.T) {
 	store := newTestStore(t)
 	owner := mustCreateUser(t, store, "owner")
-	primary := mustCreateAIModel(t, store, "primary-model")
-	disabled := mustCreateAIModel(t, store, "disabled-model")
-	if _, err := store.UpdateAIModel(testCtx(), disabled.ID, map[string]any{"enabled": false}); err != nil {
+	primary := mustCreateProviderModel(t, store, "primary-model")
+	disabled := mustCreateProviderModel(t, store, "disabled-model")
+	if _, err := store.UpdateProviderModel(testCtx(), disabled.ID, map[string]any{"enabled": false}); err != nil {
 		t.Fatalf("disable model: %v", err)
 	}
 
@@ -82,10 +82,10 @@ func TestResolveFallbacksForKey_SkipsDisabled(t *testing.T) {
 func TestResolveFallbacksForKey_SkipsDisabledCredential(t *testing.T) {
 	store := newTestStore(t)
 	owner := mustCreateUser(t, store, "owner")
-	primary := mustCreateAIModel(t, store, "primary-model")
+	primary := mustCreateProviderModel(t, store, "primary-model")
 	badCred := mustCreateCredential(t, store, "disabled-cred", "sk-disabled")
-	badCredModel := mustCreateAIModel(t, store, "disabled-cred-model")
-	if _, err := store.UpdateAIModel(testCtx(), badCredModel.ID, map[string]any{
+	badCredModel := mustCreateProviderModel(t, store, "disabled-cred-model")
+	if _, err := store.UpdateProviderModel(testCtx(), badCredModel.ID, map[string]any{
 		"credential_id": badCred.ID,
 	}); err != nil {
 		t.Fatalf("set credential_id: %v", err)
@@ -93,7 +93,7 @@ func TestResolveFallbacksForKey_SkipsDisabledCredential(t *testing.T) {
 	if _, err := store.UpdateCredential(testCtx(), badCred.ID, map[string]any{"enabled": false}); err != nil {
 		t.Fatalf("disable credential: %v", err)
 	}
-	usable := mustCreateAIModel(t, store, "usable-model")
+	usable := mustCreateProviderModel(t, store, "usable-model")
 
 	key, _ := mustCreateAPIKey(t, store, owner.ID,
 		binding(primary.ID, model.ModelRolePrimary, 0),
@@ -114,7 +114,7 @@ func TestResolveFallbacksForKey_SkipsDisabledCredential(t *testing.T) {
 func TestResolveFallbacksForKey_NoFallbackBindings(t *testing.T) {
 	store := newTestStore(t)
 	owner := mustCreateUser(t, store, "owner")
-	primary := mustCreateAIModel(t, store, "primary-model")
+	primary := mustCreateProviderModel(t, store, "primary-model")
 	key, _ := mustCreateAPIKey(t, store, owner.ID, binding(primary.ID, model.ModelRolePrimary, 0))
 
 	got, err := store.ResolveFallbacksForKey(testCtx(), key)

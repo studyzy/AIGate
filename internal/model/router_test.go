@@ -108,7 +108,7 @@ func TestMatchModelRouter_ScopePrecedence(t *testing.T) {
 		t.Fatalf("set group: %v", err)
 	}
 
-	primaryModel := mustCreateAIModel(t, store, "m")
+	primaryModel := mustCreateProviderModel(t, store, "m")
 	key, _ := mustCreateAPIKey(t, store, owner.ID, binding(primaryModel.ID, model.ModelRolePrimary, 0))
 	// 让密钥带上分组（CreateAPIKey 按 owner 的分组落库；显式确认一次）。
 	key.GroupID = group.ID
@@ -156,7 +156,7 @@ func TestMatchModelRouter_PriorityOrder(t *testing.T) {
 	ctx := testCtx()
 
 	owner := mustCreateUser(t, store, "owner")
-	primaryModel := mustCreateAIModel(t, store, "m")
+	primaryModel := mustCreateProviderModel(t, store, "m")
 	key, _ := mustCreateAPIKey(t, store, owner.ID, binding(primaryModel.ID, model.ModelRolePrimary, 0))
 
 	later := mustCreateRouter(t, store, newRouter("later", model.RouterScopeGlobal, 0, 50))
@@ -177,7 +177,7 @@ func TestMatchModelRouter_UngroupedKeySkipsGroupScope(t *testing.T) {
 	ctx := testCtx()
 
 	owner := mustCreateUser(t, store, "owner")
-	primaryModel := mustCreateAIModel(t, store, "m")
+	primaryModel := mustCreateProviderModel(t, store, "m")
 	key, _ := mustCreateAPIKey(t, store, owner.ID, binding(primaryModel.ID, model.ModelRolePrimary, 0))
 
 	global := mustCreateRouter(t, store, newRouter("global", model.RouterScopeGlobal, 0, 100))
@@ -211,7 +211,7 @@ func TestMatchModelRouter_SkipsNonMatchingScopeIDs(t *testing.T) {
 
 	owner := mustCreateUser(t, store, "owner")
 	other := mustCreateUser(t, store, "other")
-	primaryModel := mustCreateAIModel(t, store, "m")
+	primaryModel := mustCreateProviderModel(t, store, "m")
 	key, _ := mustCreateAPIKey(t, store, owner.ID, binding(primaryModel.ID, model.ModelRolePrimary, 0))
 
 	global := mustCreateRouter(t, store, newRouter("global", model.RouterScopeGlobal, 0, 100))

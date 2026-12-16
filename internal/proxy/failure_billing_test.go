@@ -103,7 +103,7 @@ func TestProxy_StreamAbortStillBilled(t *testing.T) {
 	// 这正是中断流的常态——token 数拿不到，但这次请求确实被消耗了，行必须落库。
 	aborted := append([]string(nil), openAIStreamChunks[:2]...)
 	e := newBillingEnv(t, respondSSEThenAbort(t, aborted))
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-gpt", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-gpt", e.upstream.URL))
 	key, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postMessagesAPIKey(t, token,

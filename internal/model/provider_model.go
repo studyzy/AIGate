@@ -23,7 +23,6 @@ import (
 
 	"gorm.io/gorm"
 
-	"aigate/internal/crypto"
 	"aigate/internal/protocol"
 )
 
@@ -37,7 +36,7 @@ const (
 	ModelTypeGemini    = protocol.TypeGeminiGenerateContent // Google Gemini（URL 含 /v1beta，转发时拼 /models/{model}:generateContent）
 )
 
-// 计费口径（ai_models.billing_mode）。
+// 计费口径（provider_models.billing_mode）。
 const (
 	// BillingModePerToken 按上游返回的 prompt/completion 如实记账（chat 模型默认）。
 	BillingModePerToken = "per_token"
@@ -51,26 +50,21 @@ func ValidBillingMode(m string) bool {
 	return m == BillingModePerToken || m == BillingModeInputOnly
 }
 
-// AIModel 上游模型配置。
-type AIModel struct {
+// ProviderModel 上游模型配置。
+type ProviderModel struct {
 	ID        uint   `gorm:"primaryKey"`
 	Provider  string `gorm:"size:64;not null;default:''"`
 	ModelID   string `gorm:"size:191;not null;default:''"` // 透传给上游的原始模型 ID
 	ModelName string `gorm:"size:191;not null;default:''"`
 	URL       string `gorm:"size:512;not null;default:''"`
-	// APIKey 落库为 enc:v1: 密文（未配置主密钥时为明文）；列宽为密文膨胀留余量。
-	APIKey            string `gorm:"size:1024;not null;default:''"                 json:"-"`
-	CredentialID      uint   `gorm:"not null;default:0;index"` // >0 时引用凭据，转发时实时解析
+	// CredentialID 上游凭据引用；>0 时转发用凭据的首条 header 密钥实时解析。
+	// 模型行**不保存**任何密钥：双通道（模型 api_key / 绑定 api_key）已随 BYOK 一并删除。
+	CredentialID      uint   `gorm:"not null;default:0;index"`
 	ModelType         string `gorm:"size:32;not null;default:'openai-completions'"`
 	BillingMode       string `gorm:"size:32;not null;default:'per_token'"`
 	CustomHTTPHeaders string `gorm:"type:text;not null"` // JSON 对象字符串
 	QuotaDay          int    `gorm:"not null;default:-1"`
 	Enabled           bool   `gorm:"not null;default:true"`
-	// UserKeyRequired 标记「用户自备 Key」模式（对齐上游平台 AIModel.UserKeyRequired）：
-	//   - false：使用模型共享密钥（credential 引用或 api_key），绑定行密钥被忽略；
-	//   - true：不保存共享密钥，转发密钥只取密钥绑定行（api_key_models.api_key），缺则不可解析。
-	// 创建时确定，不允许变更。
-	UserKeyRequired bool `gorm:"not null;default:false"`
 	// Currency 模型计价币种（ISO 4217 三位大写）；空串表示未配置，不参与金额记账。
 	Currency string `gorm:"size:3;not null;default:''"`
 	// EnablePeakPricing 是否启用峰谷定价；关闭时所有请求都按 offpeak_* 三列计价。
@@ -93,8 +87,14 @@ type AIModel struct {
 	UpdatedAt     time.Time `gorm:"not null"`
 }
 
+// TableName 显式指定表名（与 sql/init.sql 一致）。
+//
+// 不能依赖 GORM 默认复数化：改名后默认值是 provider_models，与裸 SQL 字面量必须逐字一致，
+// 显式声明把这条契约钉在类型上（改类型名不会静默改表名）。
+func (ProviderModel) TableName() string { return "provider_models" }
+
 // GetCustomHTTPHeaders 解析自定义请求头配置。
-func (m AIModel) GetCustomHTTPHeaders() map[string]string {
+func (m ProviderModel) GetCustomHTTPHeaders() map[string]string {
 	s := strings.TrimSpace(m.CustomHTTPHeaders)
 	if s == "" {
 		return nil
@@ -106,71 +106,42 @@ func (m AIModel) GetCustomHTTPHeaders() map[string]string {
 	return out
 }
 
-// sealIfPresent 加密非空密钥类字段：空串表示「未配置」，原样落空串。
-// 与重加密迁移（ReencryptSecrets 跳过空行）口径一致，避免把空值加密成密文，
-// 使「模型是否自带 api_key」在列上可直观判断（读路径保持不变：空串解密仍为空串）。
-func sealIfPresent(raw string) (string, error) {
-	if raw == "" {
-		return "", nil
-	}
-	return crypto.Seal(raw)
-}
-
-// CreateAIModel 创建模型（APIKey 按主密钥策略加密后落库）。
-// 调用后实体上的 APIKey 即落库值：配置主密钥时为密文，未配置时保持明文。
-func (s *Store) CreateAIModel(ctx context.Context, m *AIModel) error {
-	sealed, err := sealIfPresent(m.APIKey)
-	if err != nil {
-		return fmt.Errorf("seal ai model api key: %w", err)
-	}
-	m.APIKey = sealed
+// CreateProviderModel 创建上游模型。
+//
+// 模型行不含任何密钥列（凭据经 CredentialID 关联），因此创建路径没有任何加密步骤。
+func (s *Store) CreateProviderModel(ctx context.Context, m *ProviderModel) error {
 	if err := s.db.WithContext(ctx).Create(m).Error; err != nil {
-		return fmt.Errorf("create ai model: %w", err)
+		return fmt.Errorf("create provider model: %w", err)
 	}
 	return nil
 }
 
-// GetAIModel 按 ID 查询模型并解密 api_key（解密失败返回错误，不静默降级）。
-func (s *Store) GetAIModel(ctx context.Context, id uint) (*AIModel, error) {
-	var m AIModel
+// GetProviderModel 按 ID 查询上游模型。
+func (s *Store) GetProviderModel(ctx context.Context, id uint) (*ProviderModel, error) {
+	var m ProviderModel
 	if err := s.db.WithContext(ctx).First(&m, id).Error; err != nil {
-		return nil, err
-	}
-	if err := m.decryptAPIKey(); err != nil {
 		return nil, err
 	}
 	return &m, nil
 }
 
-// ListAIModels 列出全部模型并解密 api_key；任一行的密文无法解密即返回错误。
-func (s *Store) ListAIModels(ctx context.Context) ([]AIModel, error) {
-	var models []AIModel
+// ListProviderModels 列出全部上游模型（按 ID 升序）。
+func (s *Store) ListProviderModels(ctx context.Context) ([]ProviderModel, error) {
+	var models []ProviderModel
 	if err := s.db.WithContext(ctx).Order("id ASC").Find(&models).Error; err != nil {
-		return nil, fmt.Errorf("list ai models: %w", err)
-	}
-	for i := range models {
-		if err := models[i].decryptAPIKey(); err != nil {
-			return nil, err
-		}
+		return nil, fmt.Errorf("list provider models: %w", err)
 	}
 	return models, nil
 }
 
-// UpdateAIModel 按字段更新模型并返回更新后的实体；fields 含 api_key 时先加密再落库。
-func (s *Store) UpdateAIModel(ctx context.Context, id uint, fields map[string]any) (*AIModel, error) {
-	if raw, ok := fields["api_key"].(string); ok {
-		sealed, err := sealIfPresent(raw)
-		if err != nil {
-			return nil, fmt.Errorf("seal ai model api key: %w", err)
-		}
-		fields["api_key"] = sealed
-	}
+// UpdateProviderModel 按字段更新模型并返回更新后的实体。
+func (s *Store) UpdateProviderModel(ctx context.Context, id uint, fields map[string]any) (*ProviderModel, error) {
 	if len(fields) > 0 {
-		if err := s.db.WithContext(ctx).Model(&AIModel{}).Where("id = ?", id).Updates(fields).Error; err != nil {
-			return nil, fmt.Errorf("update ai model: %w", err)
+		if err := s.db.WithContext(ctx).Model(&ProviderModel{}).Where("id = ?", id).Updates(fields).Error; err != nil {
+			return nil, fmt.Errorf("update provider model: %w", err)
 		}
 	}
-	return s.GetAIModel(ctx, id)
+	return s.GetProviderModel(ctx, id)
 }
 
 // CountProviderModelTargets 返回引用该上游模型的关联边数量（删除前的引用保护）。
@@ -222,27 +193,27 @@ func (s *Store) DeleteServiceModel(ctx context.Context, id uint) error {
 	})
 }
 
-// DeleteAIModel 删除模型并清理其密钥绑定与价目快照（单事务）。
+// DeleteProviderModel 删除模型并清理其密钥绑定与价目快照（单事务）。
 // 与来源仓库语义一致：若被删模型是某密钥的 primary 且该密钥仍绑定其他模型，
 // 先把剩余绑定中 sort_order 最小（并列取 id 最小）者提升为 primary，再清理绑定。
 //
 // **不清理 guardrail_bindings**：scope=model 的 target_id 指下游 service_models.id
 // （裁决 37），与上游模型 ID 是两个独立自增空间；按 ID 删除会误删同 ID 的下游绑定。
 // 下游模型删除时的绑定清理属 DeleteServiceModel（Task 8）。
-func (s *Store) DeleteAIModel(ctx context.Context, id uint) error {
+func (s *Store) DeleteProviderModel(ctx context.Context, id uint) error {
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := promoteFallbackForDeletedModel(tx, id); err != nil {
 			return err
 		}
-		if err := tx.Where("ai_model_id = ?", id).Delete(&APIKeyModel{}).Error; err != nil {
+		if err := tx.Where("provider_model_id = ?", id).Delete(&APIKeyModel{}).Error; err != nil {
 			return fmt.Errorf("delete model bindings: %w", err)
 		}
 		// 价目快照随模型一起删除，避免留下无人引用、也不会再被计价读取的历史行。
 		if err := tx.Where("provider_model_id = ?", id).Delete(&AIModelPrice{}).Error; err != nil {
 			return fmt.Errorf("delete model prices: %w", err)
 		}
-		if err := tx.Delete(&AIModel{}, id).Error; err != nil {
-			return fmt.Errorf("delete ai model: %w", err)
+		if err := tx.Delete(&ProviderModel{}, id).Error; err != nil {
+			return fmt.Errorf("delete provider model: %w", err)
 		}
 		return nil
 	})
@@ -251,16 +222,16 @@ func (s *Store) DeleteAIModel(ctx context.Context, id uint) error {
 
 // promoteFallbackForDeletedModel 为「primary 正是被删模型」的密钥提升新的 primary。
 // 无剩余绑定时保持无 primary（数据面按「无可解析模型」拒绝，不制造残留绑定）。
-func promoteFallbackForDeletedModel(tx *gorm.DB, aiModelID uint) error {
+func promoteFallbackForDeletedModel(tx *gorm.DB, providerModelID uint) error {
 	var keyIDs []uint
 	if err := tx.Model(&APIKeyModel{}).
-		Where("ai_model_id = ? AND role = ?", aiModelID, ModelRolePrimary).
+		Where("provider_model_id = ? AND role = ?", providerModelID, ModelRolePrimary).
 		Pluck("DISTINCT api_key_id", &keyIDs).Error; err != nil {
 		return fmt.Errorf("scan keys with deleted primary: %w", err)
 	}
 	for _, keyID := range keyIDs {
 		var next APIKeyModel
-		err := tx.Where("api_key_id = ? AND ai_model_id != ?", keyID, aiModelID).
+		err := tx.Where("api_key_id = ? AND provider_model_id != ?", keyID, providerModelID).
 			Order("sort_order ASC, id ASC").First(&next).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			continue
@@ -276,20 +247,11 @@ func promoteFallbackForDeletedModel(tx *gorm.DB, aiModelID uint) error {
 	return nil
 }
 
-// decryptAPIKey 就地解密 api_key 字段（列内为密文时）。
-func (m *AIModel) decryptAPIKey() error {
-	plain, err := crypto.Open(m.APIKey)
-	if err != nil {
-		return fmt.Errorf("decrypt ai model %d api key: %w", m.ID, err)
-	}
-	m.APIKey = plain
-	return nil
-}
-
-// CountAIModelBindings 返回引用该模型的密钥绑定数量。
-func (s *Store) CountAIModelBindings(ctx context.Context, id uint) (int64, error) {
+// CountProviderModelBindings 返回引用该模型的密钥绑定数量。
+// CountProviderModelBindings 返回引用该模型的密钥绑定数量。
+func (s *Store) CountProviderModelBindings(ctx context.Context, id uint) (int64, error) {
 	var n int64
-	if err := s.db.WithContext(ctx).Model(&APIKeyModel{}).Where("ai_model_id = ?", id).Count(&n).Error; err != nil {
+	if err := s.db.WithContext(ctx).Model(&APIKeyModel{}).Where("provider_model_id = ?", id).Count(&n).Error; err != nil {
 		return 0, fmt.Errorf("count model bindings: %w", err)
 	}
 	return n, nil

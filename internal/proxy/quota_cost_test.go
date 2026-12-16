@@ -62,7 +62,7 @@ func assertQuotaExceededUnit(
 // unit=cost 与平台结算币种（默认 CNY）。
 func TestProxy_CostQuotaExceededReturnsUnitAndCurrency(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	key, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	if _, err := e.store.UpdateAPIKey(ctx(), key.ID, map[string]any{
@@ -92,7 +92,7 @@ func TestProxy_CostQuotaExceededReturnsUnitAndCurrency(t *testing.T) {
 // 行为与升级前一致，但 429 响应仍须明确告诉调用方计量单位是 token（币种为空）。
 func TestProxy_TokenQuotaReportsTokenUnit(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	key, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	if _, err := e.store.UpdateAPIKey(ctx(), key.ID, map[string]any{

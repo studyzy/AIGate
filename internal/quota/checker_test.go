@@ -540,7 +540,7 @@ func TestCheckRequest_GroupScopedGlobal(t *testing.T) {
 }
 
 // ref 构造一次模型解析结果（测试用）。
-func ref(m *model.AIModel, quotaDay int) *model.Resolved {
+func ref(m *model.ProviderModel, quotaDay int) *model.Resolved {
 	return &model.Resolved{ProviderModelID: m.ID, QuotaDay: quotaDay, ModelID: m.ModelID}
 }
 

@@ -152,7 +152,7 @@ func handleCreateModel(store *model.Store, src *billing.StoreSource) http.Handle
 			httpx.WriteError(w, http.StatusBadRequest, msg)
 			return
 		}
-		m := &model.AIModel{
+		m := &model.ProviderModel{
 			Provider:          req.Provider,
 			ModelID:           req.ModelID,
 			ModelName:         req.ModelName,
@@ -189,14 +189,14 @@ func handleCreateModel(store *model.Store, src *billing.StoreSource) http.Handle
 		if req.EffortLevels != nil {
 			m.EffortLevels = model.JoinEffortLevels(*req.EffortLevels)
 		}
-		if err := store.CreateAIModel(r.Context(), m); err != nil {
+		if err := store.CreateProviderModel(r.Context(), m); err != nil {
 			writeInternalError(w, err)
 			return
 		}
 		// 带 default 标签的零值字段在 INSERT 时会被 GORM 跳过（enabled=false / quota_day=0）：
 		// 显式给出这些零值的请求补一次定向更新，避免落成库默认值（use_upstream_cost=false 同理）。
 		if patch := modelZeroValuePatch(req); len(patch) > 0 {
-			updated, err := store.UpdateAIModel(r.Context(), m.ID, patch)
+			updated, err := store.UpdateProviderModel(r.Context(), m.ID, patch)
 			if err != nil {
 				writeInternalError(w, err)
 				return
@@ -211,7 +211,7 @@ func handleCreateModel(store *model.Store, src *billing.StoreSource) http.Handle
 
 func handleListModels(store *model.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		list, err := store.ListAIModels(r.Context())
+		list, err := store.ListProviderModels(r.Context())
 		if err != nil {
 			writeInternalError(w, err)
 			return
@@ -231,7 +231,7 @@ func handleGetModel(store *model.Store) http.HandlerFunc {
 			httpx.WriteError(w, http.StatusBadRequest, "invalid model id")
 			return
 		}
-		m, err := store.GetAIModel(r.Context(), id)
+		m, err := store.GetProviderModel(r.Context(), id)
 		if err != nil {
 			writeLookupError(w, err, "model")
 			return
@@ -258,7 +258,7 @@ func handleUpdateModel(store *model.Store, src *billing.StoreSource) http.Handle
 			httpx.WriteError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		before, err := store.GetAIModel(r.Context(), id)
+		before, err := store.GetProviderModel(r.Context(), id)
 		if err != nil {
 			writeLookupError(w, err, "model")
 			return
@@ -324,7 +324,7 @@ func handleUpdateModel(store *model.Store, src *billing.StoreSource) http.Handle
 			fields["compat_options"] = compat
 		}
 
-		m, err := store.UpdateAIModel(r.Context(), id, fields)
+		m, err := store.UpdateProviderModel(r.Context(), id, fields)
 		if err != nil {
 			writeLookupError(w, err, "model")
 			return
@@ -347,7 +347,7 @@ func handleDeleteModel(store *model.Store) http.HandlerFunc {
 			httpx.WriteError(w, http.StatusBadRequest, "invalid model id")
 			return
 		}
-		if _, err := store.GetAIModel(r.Context(), id); err != nil {
+		if _, err := store.GetProviderModel(r.Context(), id); err != nil {
 			writeLookupError(w, err, "model")
 			return
 		}
@@ -363,7 +363,7 @@ func handleDeleteModel(store *model.Store) http.HandlerFunc {
 				fmt.Sprintf("provider model is referenced by %d service model target(s); detach them before deleting", targets))
 			return
 		}
-		if err := store.DeleteAIModel(r.Context(), id); err != nil {
+		if err := store.DeleteProviderModel(r.Context(), id); err != nil {
 			writeInternalError(w, err)
 			return
 		}
@@ -372,7 +372,7 @@ func handleDeleteModel(store *model.Store) http.HandlerFunc {
 }
 
 // toModelResponse 将模型实体转为对外表示（丢弃 api_key）。
-func toModelResponse(m *model.AIModel) modelResponse {
+func toModelResponse(m *model.ProviderModel) modelResponse {
 	return modelResponse{
 		ID:                m.ID,
 		Provider:          m.Provider,
@@ -399,7 +399,7 @@ func toModelResponse(m *model.AIModel) modelResponse {
 }
 
 // toModelResponseWithPrice 在模型对外表示上附带当前生效价目（无价目为 null）。
-func toModelResponseWithPrice(r *http.Request, store *model.Store, m *model.AIModel) (modelResponse, error) {
+func toModelResponseWithPrice(r *http.Request, store *model.Store, m *model.ProviderModel) (modelResponse, error) {
 	resp := toModelResponse(m)
 	price, err := currentPrice(r, store, m.ID)
 	if err != nil {

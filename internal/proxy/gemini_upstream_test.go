@@ -55,9 +55,9 @@ func startGeminiEnv(t *testing.T, replies ...string) *geminiEnv {
 		_, _ = io.WriteString(w, reply)
 	})
 
-	m := newAIModel("gemini-2.5-flash", e.upstream.URL+"/v1beta")
+	m := newProviderModel("gemini-2.5-flash", e.upstream.URL+"/v1beta")
 	m.ModelType = model.ModelTypeGemini
-	mustCreateAIModel(t, e.store, m)
+	mustCreateProviderModel(t, e.store, m)
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	return &geminiEnv{env: e, modelType: model.ModelTypeGemini, token: token}

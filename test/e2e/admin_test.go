@@ -77,7 +77,13 @@ type selfKeyListResponse struct {
 	} `json:"keys"`
 }
 
-// m3bImportPayload 构造 M3b 的导入载荷：新分组 + 新用户 + 新模型 + 引用该模型的新密钥。
+// m3bImportPayload 构造 M3b 的导入载荷（五段业务实体 + 分组 + 用户）。
+//
+// 处理顺序：groups → users → credentials → provider_models → service_models → targets → keys。
+// 引用一律按名字（credential/service_model/provider+model_id），因此这里不需要预知自增 ID。
+//
+// 注意 decision 是当前唯一已注册的路由策略，且要求 decision_model_id 指向决策协议模型；
+// 因此载荷里既有一个 chat 上游（真正转发目标），也有一个决策上游（策略配置用）。
 func m3bImportPayload(dryRun bool, upstreamURL string) map[string]any {
 	return map[string]any{
 		"dry_run": dryRun,
@@ -87,18 +93,47 @@ func m3bImportPayload(dryRun bool, upstreamURL string) map[string]any {
 		"users": []map[string]any{
 			{"username": "m3b-u", "role": "user", "group": "m3b-g"},
 		},
-		"models": []map[string]any{
+		"credentials": []map[string]any{
+			{
+				"name": "m3b-cred",
+				"secrets": []map[string]any{
+					{"key": "Authorization", "value": "sk-legacy-upstream", "location": "header"},
+				},
+				"enabled": true,
+			},
+		},
+		"provider_models": []map[string]any{
 			{
 				"provider": "mock", "model_id": "m3b-legacy", "model_name": "m3b-legacy",
-				"url": upstreamURL + "/v1", "api_key": "sk-legacy-upstream",
+				"url": upstreamURL + "/v1", "credential": "m3b-cred",
 				"model_type": "openai-completions", "quota_day": -1, "enabled": true,
+			},
+			{
+				"provider": "mock", "model_id": "m3b-decider", "model_name": "m3b-decider",
+				"url": upstreamURL + "/v1", "credential": "m3b-cred",
+				"model_type": "openai-decisions", "quota_day": -1, "enabled": true,
+			},
+		},
+		"service_models": []map[string]any{
+			{
+				"name": "m3b-legacy", "enabled": true, "routing_strategy": "decision",
+				// 站点级决策模型引用：这里填一个不存在的 ID 也能通过（ValidateConfig 只做
+				// 必填/未知字段/取值校验，不做表引用检查）。真正转发不经过决策模型，因为
+				// 候选集只有一个边，selectCandidate 会直接选它。
+				"routing_strategy_args": `{"decision_model_id":1}`,
+			},
+		},
+		"targets": []map[string]any{
+			{
+				"service_model": "m3b-legacy", "provider": "mock", "model_id": "m3b-legacy",
+				"scope": "global", "scope_id": 0, "priority": 0, "enabled": true,
 			},
 		},
 		"keys": []map[string]any{
 			{
 				"name": "m3b-legacy-key", "user": "m3b-u", "group": "m3b-g", "max_tokens": 0,
-				"token":    legacyTokenE2E,
-				"bindings": []map[string]any{{"model": "m3b-legacy", "role": "primary"}},
+				"token":          legacyTokenE2E,
+				"service_models": []string{"m3b-legacy"},
 			},
 		},
 	}
@@ -222,7 +257,7 @@ func TestE2E_Admin_QuotaAndUsage(t *testing.T) {
 		var resp struct {
 			GroupBy string `json:"group_by"`
 			Rows    []struct {
-				AIModelID    int64 `json:"ai_model_id"`
+				AIModelID    int64 `json:"provider_model_id"`
 				TotalTokens  int64 `json:"total_tokens"`
 				RequestCount int64 `json:"request_count"`
 			} `json:"rows"`
@@ -382,7 +417,7 @@ func TestE2E_Admin_KeyLevelQuota(t *testing.T) {
 		created := createKey(t, gw.baseURL, map[string]any{
 			"name": "m2-keyquota", "user_id": u.ID,
 			"token_quota_rules": `[{"mode":"day","limit":5}]`,
-			"bindings":          []map[string]any{{"ai_model_id": modelID, "role": "primary"}},
+			"bindings":          []map[string]any{{"provider_model_id": modelID, "role": "primary"}},
 		})
 		if created.Token == "" {
 			t.Fatal("keys create response is missing the one-time plaintext token")
@@ -547,7 +582,7 @@ func TestE2E_Admin_CredentialAndImport(t *testing.T) {
 
 			credKey := createKey(t, gw.baseURL, map[string]any{
 				"name": "m3b-cred-key", "user_id": 1,
-				"bindings": []map[string]any{{"ai_model_id": credModelRowID, "role": "primary"}},
+				"bindings": []map[string]any{{"provider_model_id": credModelRowID, "role": "primary"}},
 			})
 			key := credKey
 			if key.Token == "" {
@@ -587,13 +622,18 @@ func TestE2E_Admin_CredentialAndImport(t *testing.T) {
 				t.Errorf("credentials.secrets_json contains plaintext: %q", secrets)
 			}
 
-			// 引用凭据的模型自身 api_key 为空（密钥只在凭据里）。
-			var modelAPIKey string
-			if err := db.QueryRow(`SELECT api_key FROM ai_models WHERE id = ?`, credModelRowID).Scan(&modelAPIKey); err != nil {
-				t.Fatalf("failed to read ai_models.api_key directly: %v", err)
+			// provider_models 上根本没有密钥列（双通道删除后密钥只在凭据里）。
+			// 用 information_schema 断言列不存在，比「读到空串」更强：列要是回来了就会红。
+			var apiKeyCols int
+			if err := db.QueryRow(
+				`SELECT COUNT(*) FROM information_schema.columns
+				  WHERE table_schema = DATABASE() AND table_name = 'provider_models'
+				    AND column_name IN ('api_key','user_key_required')`,
+			).Scan(&apiKeyCols); err != nil {
+				t.Fatalf("inspect provider_models columns: %v", err)
 			}
-			if modelAPIKey != "" {
-				t.Errorf("a model that references a credential should have an empty api_key, got %q", modelAPIKey)
+			if apiKeyCols != 0 {
+				t.Errorf("provider_models still carries %d removed secret column(s)", apiKeyCols)
 			}
 		},
 	)
@@ -602,7 +642,10 @@ func TestE2E_Admin_CredentialAndImport(t *testing.T) {
 		"2. legacy import: dry run persists nothing, the real run takes effect, a rerun is idempotent, and the imported t"+
 			"oken can forward",
 		func(t *testing.T) {
-			tables := []string{"user_groups", "users", "ai_models", "api_keys"}
+			tables := []string{
+				"user_groups", "users", "credentials",
+				"provider_models", "service_models", "service_model_targets", "api_keys",
+			}
 			before := make(map[string]int, len(tables))
 			for _, tb := range tables {
 				before[tb] = m3bCount(t, db, tb)
@@ -627,7 +670,8 @@ func TestE2E_Admin_CredentialAndImport(t *testing.T) {
 				}
 			}
 
-			// 正式导入：四类实体各新建一条。
+			// 正式导入：counted 的 7 张表各新建至少一条
+			// （groups/users/credentials/provider_models×2/service_models/targets/keys）。
 			status, body = doRequest(t, http.MethodPost, gw.baseURL+"/admin/import", adminAuth,
 				mustJSON(t, m3bImportPayload(false, openAIMock.URL())))
 			if status != http.StatusOK {
@@ -637,8 +681,9 @@ func TestE2E_Admin_CredentialAndImport(t *testing.T) {
 			if err := json.Unmarshal(body, &real); err != nil {
 				t.Fatalf("failed to parse the real import response: %v, response: %s", err, body)
 			}
-			if real.Summary.Created != 4 || real.Summary.Errors != 0 {
-				t.Fatalf("the real import expected created=4 errors=0, got %+v", real.Summary)
+			// 五段载荷共 7 条实体：1 分组 + 1 用户 + 1 凭据 + 2 上游 + 1 下游 + 1 边 + 1 密钥。
+			if real.Summary.Created != 8 || real.Summary.Errors != 0 {
+				t.Fatalf("the real import expected created=8 errors=0, got %+v", real.Summary)
 			}
 			for _, tb := range tables {
 				if got := m3bCount(t, db, tb); got <= before[tb] {
@@ -811,7 +856,7 @@ func TestE2E_Admin_KeyTTLAndBindingPromotion(t *testing.T) {
 		key := createKey(t, gw.baseURL, map[string]any{
 			"name": "m3b-ttl-key", "user_id": 1,
 			"expires_at": time.Now().Add(-time.Minute).UTC().Format(time.RFC3339),
-			"bindings":   []map[string]any{{"ai_model_id": credModelRowID, "role": "primary"}},
+			"bindings":   []map[string]any{{"provider_model_id": credModelRowID, "role": "primary"}},
 		})
 		if key.Token == "" {
 			t.Fatal("keys create response is missing the one-time plaintext token")
@@ -870,8 +915,8 @@ func TestE2E_Admin_KeyTTLAndBindingPromotion(t *testing.T) {
 		key := createKey(t, gw.baseURL, map[string]any{
 			"name": "m3b-promote-key", "user_id": 1,
 			"bindings": []map[string]any{
-				{"ai_model_id": modelA, "role": "primary"},
-				{"ai_model_id": modelB, "role": "fallback", "sort_order": 5},
+				{"provider_model_id": modelA, "role": "primary"},
+				{"provider_model_id": modelB, "role": "fallback", "sort_order": 5},
 			},
 		})
 		if key.Token == "" {
@@ -954,8 +999,8 @@ func TestE2E_Admin_ModelsAndForwardingFixture(t *testing.T) {
 			"group_id":   0,
 			"max_tokens": 0,
 			"bindings": []map[string]any{
-				{"ai_model_id": openAIModelRowID, "role": "primary"},
-				{"ai_model_id": anthropicModelRowID, "role": "fallback"},
+				{"provider_model_id": openAIModelRowID, "role": "primary"},
+				{"provider_model_id": anthropicModelRowID, "role": "fallback"},
 			},
 		})
 		if !strings.HasPrefix(resp.Token, "sk-") {
@@ -1202,7 +1247,7 @@ func m2CreateKey(t *testing.T, baseURL, adminAuth string, ownerID, groupID, mode
 		"name":     "m2-key",
 		"user_id":  ownerID,
 		"group_id": groupID,
-		"bindings": []map[string]any{{"ai_model_id": modelID, "role": "primary"}},
+		"bindings": []map[string]any{{"provider_model_id": modelID, "role": "primary"}},
 	}
 	var resp createKeyResponse
 	adminCLI(t, requireEnv(t, envCLIBinKey), baseURL, &resp,
@@ -1241,7 +1286,7 @@ func m3bCreateSelfKey(t *testing.T, baseURL, userToken string, modelRowID int64,
 	payload := map[string]any{
 		"name":       name,
 		"max_tokens": 0,
-		"bindings":   []map[string]any{{"ai_model_id": modelRowID, "role": "primary"}},
+		"bindings":   []map[string]any{{"provider_model_id": modelRowID, "role": "primary"}},
 	}
 	code, out, errOut := runCLI(t, requireEnv(t, envCLIBinKey), baseURL,
 		cliEnv{adminToken: adminToken, userToken: userToken},

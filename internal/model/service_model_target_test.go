@@ -57,23 +57,23 @@ func mustCreateRouteUpstream(
 	t *testing.T,
 	store *model.Store,
 	modelID string,
-	mutate func(*model.AIModel),
-) *model.AIModel {
+	mutate func(*model.ProviderModel),
+) *model.ProviderModel {
 	t.Helper()
-	m := newTestAIModel(modelID)
+	m := newTestProviderModel(modelID)
 	if mutate != nil {
 		mutate(m)
 	}
-	if err := store.CreateAIModel(testCtx(), m); err != nil {
+	if err := store.CreateProviderModel(testCtx(), m); err != nil {
 		t.Fatalf("create upstream %q: %v", modelID, err)
 	}
 	return m
 }
 
-// mustDisableRouteUpstream 停用上游模型（AIModel.Enabled 带 default 标签，创建时写不进 false）。
+// mustDisableRouteUpstream 停用上游模型（ProviderModel.Enabled 带 default 标签，创建时写不进 false）。
 func mustDisableRouteUpstream(t *testing.T, store *model.Store, id uint) {
 	t.Helper()
-	if _, err := store.UpdateAIModel(testCtx(), id, map[string]any{"enabled": false}); err != nil {
+	if _, err := store.UpdateProviderModel(testCtx(), id, map[string]any{"enabled": false}); err != nil {
 		t.Fatalf("disable upstream %d: %v", id, err)
 	}
 }
@@ -123,7 +123,7 @@ func TestMatchTargetsMostSpecificScopeWins(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("got %d candidates %v, want only the key-scope one", len(got), candidateIDs(got))
 	}
-	if got[0].ProviderModelID != keyUp.ID || got[0].AIModelID != keyUp.ID {
+	if got[0].ProviderModelID != keyUp.ID {
 		t.Errorf("candidate = %+v, want upstream %d", got[0], keyUp.ID)
 	}
 	if got[0].Scope != model.RouterScopeKey || got[0].Priority != 9 {
@@ -211,7 +211,7 @@ func TestMatchTargetsStableOrder(t *testing.T) {
 // TestMatchTargetsJoinsUpstreamFields 候选必须带上游字段与边上的作用域/顺序元数据。
 func TestMatchTargetsJoinsUpstreamFields(t *testing.T) {
 	f := newMatchTargetsFixture(t)
-	up := mustCreateRouteUpstream(t, f.store, "gpt-4o", func(m *model.AIModel) {
+	up := mustCreateRouteUpstream(t, f.store, "gpt-4o", func(m *model.ProviderModel) {
 		m.ModelName = "GPT-4o"
 		m.Provider = "openai"
 		m.ModelType = model.ModelTypeAnthropic
@@ -229,8 +229,8 @@ func TestMatchTargetsJoinsUpstreamFields(t *testing.T) {
 	}
 	c := got[0]
 	switch {
-	case c.ProviderModelID != up.ID || c.AIModelID != up.ID:
-		t.Errorf("provider_model_id = %d, ai_model_id = %d, want %d", c.ProviderModelID, c.AIModelID, up.ID)
+	case c.ProviderModelID != up.ID:
+		t.Errorf("provider_model_id = %d, want %d", c.ProviderModelID, up.ID)
 	case c.ModelID != "gpt-4o" || c.ModelName != "GPT-4o" || c.Provider != "openai":
 		t.Errorf("upstream names = %q/%q/%q", c.ModelID, c.ModelName, c.Provider)
 	case c.ModelType != model.ModelTypeAnthropic || c.Currency != "USD":

@@ -157,12 +157,12 @@ func TestE2E_DecisionModels_BothIngests(t *testing.T) {
 		decisionsKey = createKey(t, gw.baseURL, map[string]any{
 			"name":     "e2e-decision-decisions-key",
 			"user_id":  owner.ID,
-			"bindings": []map[string]any{{"ai_model_id": decisionsModelRowID, "role": "primary"}},
+			"bindings": []map[string]any{{"provider_model_id": decisionsModelRowID, "role": "primary"}},
 		}).Token
 		systemOneKey = createKey(t, gw.baseURL, map[string]any{
 			"name":     "e2e-decision-systemone-key",
 			"user_id":  owner.ID,
-			"bindings": []map[string]any{{"ai_model_id": systemOneModelRowID, "role": "primary"}},
+			"bindings": []map[string]any{{"provider_model_id": systemOneModelRowID, "role": "primary"}},
 		}).Token
 	})
 

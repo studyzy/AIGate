@@ -113,14 +113,13 @@ func mustCreateUserWithToken(t *testing.T, store *model.Store, name string) (*mo
 	return u, plain
 }
 
-// newTestAIModel 构造一个字段齐全的模型（未入库）。
-func newTestAIModel(modelID string) *model.AIModel {
-	return &model.AIModel{
+// newTestProviderModel 构造一个字段齐全的模型（未入库）。
+func newTestProviderModel(modelID string) *model.ProviderModel {
+	return &model.ProviderModel{
 		Provider:          "test-provider",
 		ModelID:           modelID,
 		ModelName:         "name-" + modelID,
 		URL:               "https://upstream.test/v1",
-		APIKey:            "upstream-secret",
 		ModelType:         model.ModelTypeOpenAI,
 		CustomHTTPHeaders: `{"X-Test":"1"}`,
 		QuotaDay:          -1,
@@ -128,12 +127,12 @@ func newTestAIModel(modelID string) *model.AIModel {
 	}
 }
 
-// mustCreateAIModel 入库一个字段齐全的模型。
-func mustCreateAIModel(t *testing.T, store *model.Store, modelID string) *model.AIModel {
+// mustCreateProviderModel 入库一个字段齐全的模型。
+func mustCreateProviderModel(t *testing.T, store *model.Store, modelID string) *model.ProviderModel {
 	t.Helper()
-	m := newTestAIModel(modelID)
-	if err := store.CreateAIModel(testCtx(), m); err != nil {
-		t.Fatalf("create ai model %q: %v", modelID, err)
+	m := newTestProviderModel(modelID)
+	if err := store.CreateProviderModel(testCtx(), m); err != nil {
+		t.Fatalf("create provider model %q: %v", modelID, err)
 	}
 	return m
 }

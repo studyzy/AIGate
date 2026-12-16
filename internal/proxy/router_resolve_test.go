@@ -70,7 +70,7 @@ func mustBindServiceModels(t *testing.T, store *model.Store, keyID uint, ids ...
 // 归一化后的 name_key 是数据面唯一匹配键：大小写与 '/'、':' 的差异在归一化阶段消除。
 func TestLookupServiceModelNameKeyExact(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
-	pm := mustCreateAIModel(t, e.store, newAIModel("upstream-a", e.upstream.URL))
+	pm := mustCreateProviderModel(t, e.store, newProviderModel("upstream-a", e.upstream.URL))
 	svc := mustCreateServiceModel(t, e.store, "A/B")
 	mustAddTarget(t, e.store, svc.ID, pm.ID, 0)
 	key, _ := mustCreateKey(t, e.store, e.user.ID, 0)
@@ -99,7 +99,7 @@ func TestLookupServiceModelNameKeyExact(t *testing.T) {
 // 名字存在但密钥未绑定：权限错误，不能继续取候选。
 func TestLookupServiceModelPermission(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
-	pm := mustCreateAIModel(t, e.store, newAIModel("upstream-a", e.upstream.URL))
+	pm := mustCreateProviderModel(t, e.store, newProviderModel("upstream-a", e.upstream.URL))
 	svc := mustCreateServiceModel(t, e.store, "svc-a")
 	mustAddTarget(t, e.store, svc.ID, pm.ID, 0)
 	key, _ := mustCreateKey(t, e.store, e.user.ID, 0)
@@ -123,7 +123,7 @@ func TestLookupServiceModelRequiresModel(t *testing.T) {
 // 停用的下游名表现为「未知模型」，而不是「候选为空」。
 func TestDisabledServiceModelIsUnknown(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
-	pm := mustCreateAIModel(t, e.store, newAIModel("upstream-a", e.upstream.URL))
+	pm := mustCreateProviderModel(t, e.store, newProviderModel("upstream-a", e.upstream.URL))
 	svc := mustCreateServiceModel(t, e.store, "svc-a")
 	mustAddTarget(t, e.store, svc.ID, pm.ID, 0)
 	key, _ := mustCreateKey(t, e.store, e.user.ID, 0)
@@ -140,7 +140,7 @@ func TestDisabledServiceModelIsUnknown(t *testing.T) {
 // 五条错误文案（Spec §7 旧→新映射）逐条钉住。
 func TestErrorMessages(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
-	pm := mustCreateAIModel(t, e.store, newAIModel("up-a", e.upstream.URL))
+	pm := mustCreateProviderModel(t, e.store, newProviderModel("up-a", e.upstream.URL))
 	svc := mustCreateServiceModel(t, e.store, "svc-a")
 	var targetID uint
 	tgt := &model.ServiceModelTarget{
@@ -196,8 +196,8 @@ func TestErrorMessages(t *testing.T) {
 // 首选目标的凭据不可用 → 顺延下一个候选；全部候选都不可用才 500。
 func TestCredentialFailureAdvancesToNextCandidate(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
-	first := mustCreateAIModel(t, e.store, newAIModel("up-first", e.upstream.URL))
-	second := mustCreateAIModel(t, e.store, newAIModel("up-second", e.upstream.URL))
+	first := mustCreateProviderModel(t, e.store, newProviderModel("up-first", e.upstream.URL))
+	second := mustCreateProviderModel(t, e.store, newProviderModel("up-second", e.upstream.URL))
 	svc := mustCreateServiceModel(t, e.store, "svc")
 	mustAddTarget(t, e.store, svc.ID, first.ID, 0)
 	mustAddTarget(t, e.store, svc.ID, second.ID, 1)
@@ -265,7 +265,7 @@ func TestCandidateKindComplement(t *testing.T) {
 // /v1/models 只列该密钥绑定的下游名，不再注入 auto 伪模型。
 func TestV1ModelsNoAuto(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
-	pm := mustCreateAIModel(t, e.store, newAIModel("up-a", e.upstream.URL))
+	pm := mustCreateProviderModel(t, e.store, newProviderModel("up-a", e.upstream.URL))
 	svc := mustCreateServiceModel(t, e.store, "Public-A")
 	mustAddTarget(t, e.store, svc.ID, pm.ID, 0)
 	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
@@ -297,10 +297,10 @@ func TestV1ModelsNoAuto(t *testing.T) {
 	}
 }
 
-// 预览结果的新契约：service_model_id / provider_model_id，无 router_id / ai_model_id / fallback。
+// 预览结果的新契约：service_model_id / provider_model_id，无 router_id / ai_model_id / fallback。 // renamed:asserts-absence
 func TestPreviewResultContract(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
-	pm := mustCreateAIModel(t, e.store, newAIModel("up-a", e.upstream.URL))
+	pm := mustCreateProviderModel(t, e.store, newProviderModel("up-a", e.upstream.URL))
 	svc := mustCreateServiceModel(t, e.store, "svc-a")
 	mustAddTarget(t, e.store, svc.ID, pm.ID, 0)
 	key, _ := mustCreateKey(t, e.store, e.user.ID, 0)
@@ -334,7 +334,7 @@ func TestPreviewResultContract(t *testing.T) {
 			t.Fatalf("preview json lacks %q: %s", k, b)
 		}
 	}
-	for _, k := range []string{"router_id", "ai_model_id", "fallback"} {
+	for _, k := range []string{"router_id", "ai_model_id", "fallback"} { // renamed:asserts-absence
 		if _, ok := fields[k]; ok {
 			t.Fatalf("preview json must not carry %q: %s", k, b)
 		}

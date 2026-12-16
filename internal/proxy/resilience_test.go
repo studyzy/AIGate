@@ -108,7 +108,7 @@ func newResilienceEnv(t *testing.T, primaryResp, backupResp func(http.ResponseWr
 }
 
 // withCompat 给模型配置写入兼容选项。
-func withCompat(m *model.AIModel, compat string) *model.AIModel {
+func withCompat(m *model.ProviderModel, compat string) *model.ProviderModel {
 	m.CompatOptions = compat
 	return m
 }
@@ -123,7 +123,7 @@ func TestResilience_L1_RetriesRetryableStatusThenSucceeds(t *testing.T) {
 	for _, status := range []int{http.StatusTooManyRequests, http.StatusInternalServerError, 529} {
 		t.Run(fmt.Sprintf("status_%d", status), func(t *testing.T) {
 			e, upA, _ := newResilienceEnv(t, failThenSucceed(1, status), failThenSucceed(0, 0))
-			m := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-a", upA.URL()),
+			m := mustCreateProviderModel(t, e.store, withCompat(newProviderModel("mock-a", upA.URL()),
 				compatJSON(t, model.CompatOptions{MaxRetries: 2})))
 			_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
@@ -149,7 +149,7 @@ func TestResilience_L1_DoesNotRetryClientErrors(t *testing.T) {
 			_, _ = fmt.Fprint(w, `{"error":{"message":"bad request","type":"invalid_request_error"}}`)
 		},
 		failThenSucceed(0, 0))
-	m := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-a", upA.URL()),
+	m := mustCreateProviderModel(t, e.store, withCompat(newProviderModel("mock-a", upA.URL()),
 		compatJSON(t, model.CompatOptions{MaxRetries: 3})))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
@@ -170,7 +170,7 @@ func TestResilience_L1_RetryBudgetExhausted(t *testing.T) {
 			_, _ = fmt.Fprint(w, `{"error":{"message":"still down"}}`)
 		},
 		failThenSucceed(0, 0))
-	m := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-a", upA.URL()),
+	m := mustCreateProviderModel(t, e.store, withCompat(newProviderModel("mock-a", upA.URL()),
 		compatJSON(t, model.CompatOptions{MaxRetries: 2})))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
@@ -186,7 +186,7 @@ func TestResilience_L1_RetryBudgetExhausted(t *testing.T) {
 // TestResilience_L1_DisabledByDefault 断言未配置 max_retries 时行为与旧版本一致（只发一次）。
 func TestResilience_L1_DisabledByDefault(t *testing.T) {
 	e, upA, _ := newResilienceEnv(t, failThenSucceed(1, http.StatusInternalServerError), failThenSucceed(0, 0))
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", upA.URL()))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", upA.URL()))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postChat(t, token, reqWithModel("mock-a"), nil)
@@ -211,9 +211,9 @@ func TestResilience_L3_FallsBackToBackupModel(t *testing.T) {
 			_, _ = fmt.Fprint(w, `{"error":{"message":"primary down"}}`)
 		},
 		failThenSucceed(0, 0))
-	pm := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-a", upA.URL()),
+	pm := mustCreateProviderModel(t, e.store, withCompat(newProviderModel("mock-a", upA.URL()),
 		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn})))
-	bm := mustCreateAIModel(t, e.store, newAIModel("mock-b", upB.URL()))
+	bm := mustCreateProviderModel(t, e.store, newProviderModel("mock-b", upB.URL()))
 	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
 	seedCandidateChain(t, e.store, key, "mock-a", pm, bm)
 
@@ -241,9 +241,9 @@ func TestResilience_L3_NeverFallsBackOnClientError(t *testing.T) {
 			_, _ = fmt.Fprint(w, `{"error":{"message":"400001 rejected","type":"invalid_request_error"}}`)
 		},
 		failThenSucceed(0, 0))
-	pm := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-a", upA.URL()),
+	pm := mustCreateProviderModel(t, e.store, withCompat(newProviderModel("mock-a", upA.URL()),
 		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn})))
-	bm := mustCreateAIModel(t, e.store, newAIModel("mock-b", upB.URL()))
+	bm := mustCreateProviderModel(t, e.store, newProviderModel("mock-b", upB.URL()))
 	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
 	seedCandidateChain(t, e.store, key, "mock-a", pm, bm)
 
@@ -265,11 +265,11 @@ func TestResilience_L3_RespectsContextWindow(t *testing.T) {
 			_, _ = fmt.Fprint(w, `{"error":{"message":"primary down"}}`)
 		},
 		failThenSucceed(0, 0))
-	pm := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-a", upA.URL()),
+	pm := mustCreateProviderModel(t, e.store, withCompat(newProviderModel("mock-a", upA.URL()),
 		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn})))
-	backupModel := newAIModel("mock-b", upB.URL())
+	backupModel := newProviderModel("mock-b", upB.URL())
 	backupModel.ContextWindow = 8 // 远小于本次输入估算，必然放不下
-	bm := mustCreateAIModel(t, e.store, backupModel)
+	bm := mustCreateProviderModel(t, e.store, backupModel)
 	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
 	seedCandidateChain(t, e.store, key, "mock-a", pm, bm)
 
@@ -294,8 +294,8 @@ func TestResilience_L3_DisabledByDefault(t *testing.T) {
 			_, _ = fmt.Fprint(w, `{"error":{"message":"primary down"}}`)
 		},
 		failThenSucceed(0, 0))
-	pm := mustCreateAIModel(t, e.store, newAIModel("mock-a", upA.URL()))
-	bm := mustCreateAIModel(t, e.store, newAIModel("mock-b", upB.URL()))
+	pm := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", upA.URL()))
+	bm := mustCreateProviderModel(t, e.store, newProviderModel("mock-b", upB.URL()))
 	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
 	seedCandidateChain(t, e.store, key, "mock-a", pm, bm)
 
@@ -325,9 +325,9 @@ func TestResilience_L3_StreamFallsBackBeforeFirstByte(t *testing.T) {
 				"\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}\n\n")
 			_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
 		})
-	pm := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-a", upA.URL()),
+	pm := mustCreateProviderModel(t, e.store, withCompat(newProviderModel("mock-a", upA.URL()),
 		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn})))
-	bm := mustCreateAIModel(t, e.store, newAIModel("mock-b", upB.URL()))
+	bm := mustCreateProviderModel(t, e.store, newProviderModel("mock-b", upB.URL()))
 	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
 	seedCandidateChain(t, e.store, key, "mock-a", pm, bm)
 
@@ -363,9 +363,9 @@ func TestResilience_L3_StreamNeverFallsBackAfterFirstByte(t *testing.T) {
 			}
 		},
 		failThenSucceed(0, 0))
-	pm := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-a", upA.URL()),
+	pm := mustCreateProviderModel(t, e.store, withCompat(newProviderModel("mock-a", upA.URL()),
 		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn})))
-	bm := mustCreateAIModel(t, e.store, newAIModel("mock-b", upB.URL()))
+	bm := mustCreateProviderModel(t, e.store, newProviderModel("mock-b", upB.URL()))
 	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
 	seedCandidateChain(t, e.store, key, "mock-a", pm, bm)
 
@@ -393,9 +393,9 @@ func TestResilience_L3_ChainExhausted(t *testing.T) {
 			w.WriteHeader(http.StatusBadGateway)
 			_, _ = fmt.Fprint(w, `{"error":{"message":"b down"}}`)
 		})
-	pm := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-a", upA.URL()),
+	pm := mustCreateProviderModel(t, e.store, withCompat(newProviderModel("mock-a", upA.URL()),
 		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn})))
-	bm := mustCreateAIModel(t, e.store, newAIModel("mock-b", upB.URL()))
+	bm := mustCreateProviderModel(t, e.store, newProviderModel("mock-b", upB.URL()))
 	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
 	seedCandidateChain(t, e.store, key, "mock-a", pm, bm)
 
@@ -418,11 +418,11 @@ func TestResilience_L3_FallbackSkipsDecisionModels(t *testing.T) {
 			_, _ = fmt.Fprint(w, `{"error":{"message":"primary down"}}`)
 		},
 		failThenSucceed(0, 0))
-	pm := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-a", upA.URL()),
+	pm := mustCreateProviderModel(t, e.store, withCompat(newProviderModel("mock-a", upA.URL()),
 		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn})))
-	decision := newAIModel("mock-decision", upB.URL())
+	decision := newProviderModel("mock-decision", upB.URL())
 	decision.ModelType = model.ModelTypeDecisions
-	dm := mustCreateAIModel(t, e.store, decision)
+	dm := mustCreateProviderModel(t, e.store, decision)
 	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
 	seedCandidateChain(t, e.store, key, "mock-a", pm, dm)
 
@@ -448,12 +448,12 @@ func TestResilience_L2_BreakerSkipsOpenModel(t *testing.T) {
 			_, _ = fmt.Fprint(w, `{"error":{"message":"primary down"}}`)
 		},
 		failThenSucceed(0, 0))
-	pm := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-a", upA.URL()),
+	pm := mustCreateProviderModel(t, e.store, withCompat(newProviderModel("mock-a", upA.URL()),
 		compatJSON(t, model.CompatOptions{
 			Fallback:         model.FallbackOn,
 			BreakerThreshold: 2,
 		})))
-	bm := mustCreateAIModel(t, e.store, newAIModel("mock-b", upB.URL()))
+	bm := mustCreateProviderModel(t, e.store, newProviderModel("mock-b", upB.URL()))
 	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
 	seedCandidateChain(t, e.store, key, "mock-a", pm, bm)
 
@@ -496,9 +496,9 @@ func TestResilience_L2_BreakerSkippedModelReportsFallbackOnEveryIngress(t *testi
 			_, _ = fmt.Fprint(w, `{"error":{"message":"primary down"}}`)
 		},
 		failThenSucceed(0, 0))
-	pm := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-a", upA.URL()),
+	pm := mustCreateProviderModel(t, e.store, withCompat(newProviderModel("mock-a", upA.URL()),
 		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn, BreakerThreshold: 1})))
-	bm := mustCreateAIModel(t, e.store, newAIModel("mock-b", upB.URL()))
+	bm := mustCreateProviderModel(t, e.store, newProviderModel("mock-b", upB.URL()))
 	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
 	seedCandidateChain(t, e.store, key, "mock-a", pm, bm)
 
@@ -530,7 +530,7 @@ func TestResilience_L2_BreakerSkippedModelReportsFallbackOnEveryIngress(t *testi
 // （偶发抖动不会累积成熔断）。
 func TestResilience_L2_SuccessResetsBreaker(t *testing.T) {
 	e, upA, _ := newResilienceEnv(t, failThenSucceed(0, 0), failThenSucceed(0, 0))
-	m := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-a", upA.URL()),
+	m := mustCreateProviderModel(t, e.store, withCompat(newProviderModel("mock-a", upA.URL()),
 		compatJSON(t, model.CompatOptions{BreakerThreshold: 2})))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
@@ -601,9 +601,9 @@ func TestResilience_FallbackHeaderOnStreamingChat(t *testing.T) {
 				"\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hi\"}}]}\n\n")
 			_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
 		})
-	pm := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-a", upA.URL()),
+	pm := mustCreateProviderModel(t, e.store, withCompat(newProviderModel("mock-a", upA.URL()),
 		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn})))
-	bm := mustCreateAIModel(t, e.store, newAIModel("mock-b", upB.URL()))
+	bm := mustCreateProviderModel(t, e.store, newProviderModel("mock-b", upB.URL()))
 	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
 	seedCandidateChain(t, e.store, key, "mock-a", pm, bm)
 
@@ -625,9 +625,9 @@ func TestResilience_FallbackHeaderOnResponsesIngress(t *testing.T) {
 			_, _ = fmt.Fprint(w, `{"error":{"message":"primary down"}}`)
 		},
 		failThenSucceed(0, 0))
-	pm := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-a", upA.URL()),
+	pm := mustCreateProviderModel(t, e.store, withCompat(newProviderModel("mock-a", upA.URL()),
 		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn})))
-	bm := mustCreateAIModel(t, e.store, newAIModel("mock-b", upB.URL()))
+	bm := mustCreateProviderModel(t, e.store, newProviderModel("mock-b", upB.URL()))
 	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
 	seedCandidateChain(t, e.store, key, "mock-a", pm, bm)
 
@@ -651,9 +651,9 @@ func TestResilience_FallbackHeaderOnAnthropicIngress(t *testing.T) {
 			_, _ = fmt.Fprint(w, `{"error":{"message":"primary down"}}`)
 		},
 		failThenSucceed(0, 0))
-	pm := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-a", upA.URL()),
+	pm := mustCreateProviderModel(t, e.store, withCompat(newProviderModel("mock-a", upA.URL()),
 		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn})))
-	bm := mustCreateAIModel(t, e.store, newAIModel("mock-b", upB.URL()))
+	bm := mustCreateProviderModel(t, e.store, newProviderModel("mock-b", upB.URL()))
 	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
 	seedCandidateChain(t, e.store, key, "mock-a", pm, bm)
 
@@ -710,11 +710,11 @@ func failAll(status int, message string) func(w http.ResponseWriter, r *http.Req
 // 不会漂到该密钥绑定的其它下游名。
 func TestFallbackUsesCandidateSet(t *testing.T) {
 	e, upA, upB := newResilienceEnv(t, failAll(http.StatusServiceUnavailable, "primary down"), failThenSucceed(0, 0))
-	pm := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-a", upA.URL()),
+	pm := mustCreateProviderModel(t, e.store, withCompat(newProviderModel("mock-a", upA.URL()),
 		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn})))
-	bm := mustCreateAIModel(t, e.store, newAIModel("mock-b", upB.URL()))
+	bm := mustCreateProviderModel(t, e.store, newProviderModel("mock-b", upB.URL()))
 	// 诱饵：该密钥也绑定了另一个下游名 mock-decoy，它不是本次候选集里的边。
-	decoy := mustCreateAIModel(t, e.store, newAIModel("mock-decoy", upB.URL()))
+	decoy := mustCreateProviderModel(t, e.store, newProviderModel("mock-decoy", upB.URL()))
 
 	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
 	svc := mustAddCandidateService(t, e.store, "mock-a", pm, bm)
@@ -748,8 +748,8 @@ func TestFallbackUsesCandidateSet(t *testing.T) {
 func TestFallbackExcludesSelectedPrimary(t *testing.T) {
 	e, upA, upB := newResilienceEnv(t, failThenSucceed(0, 0),
 		failAll(http.StatusServiceUnavailable, "selected down"))
-	broken := mustCreateAIModel(t, e.store, newAIModel("mock-broken", upA.URL()))
-	selected := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-selected", upB.URL()),
+	broken := mustCreateProviderModel(t, e.store, newProviderModel("mock-broken", upA.URL()))
+	selected := mustCreateProviderModel(t, e.store, withCompat(newProviderModel("mock-selected", upB.URL()),
 		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn})))
 	if _, err := e.store.UpdateCredential(ctx(), broken.CredentialID, map[string]any{"enabled": false}); err != nil {
 		t.Fatalf("disable credential: %v", err)
@@ -773,10 +773,10 @@ func TestFallbackExcludesSelectedPrimary(t *testing.T) {
 // 继续沿链尝试，而不是中断整条链。
 func TestFallbackSkipsUnresolvableCandidate(t *testing.T) {
 	e, upA, upC := newResilienceEnv(t, failAll(http.StatusServiceUnavailable, "primary down"), failThenSucceed(0, 0))
-	pm := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-a", upA.URL()),
+	pm := mustCreateProviderModel(t, e.store, withCompat(newProviderModel("mock-a", upA.URL()),
 		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn})))
-	broken := mustCreateAIModel(t, e.store, newAIModel("mock-broken", upC.URL()))
-	third := mustCreateAIModel(t, e.store, newAIModel("mock-c", upC.URL()))
+	broken := mustCreateProviderModel(t, e.store, newProviderModel("mock-broken", upC.URL()))
+	third := mustCreateProviderModel(t, e.store, newProviderModel("mock-c", upC.URL()))
 	if _, err := e.store.UpdateCredential(ctx(), broken.CredentialID, map[string]any{"enabled": false}); err != nil {
 		t.Fatalf("disable credential: %v", err)
 	}
@@ -804,11 +804,11 @@ func TestFallbackStableOrder(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
 	// 共用同一个上游，靠 body.model 记录实际尝试顺序。
 	srv, order := newOrderRecorder(t, http.StatusServiceUnavailable)
-	pm := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-p", srv.URL),
+	pm := mustCreateProviderModel(t, e.store, withCompat(newProviderModel("mock-p", srv.URL),
 		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn})))
-	c1 := mustCreateAIModel(t, e.store, newAIModel("mock-c1", srv.URL))
-	c2 := mustCreateAIModel(t, e.store, newAIModel("mock-c2", srv.URL))
-	c3 := mustCreateAIModel(t, e.store, newAIModel("mock-c3", srv.URL))
+	c1 := mustCreateProviderModel(t, e.store, newProviderModel("mock-c1", srv.URL))
+	c2 := mustCreateProviderModel(t, e.store, newProviderModel("mock-c2", srv.URL))
+	c3 := mustCreateProviderModel(t, e.store, newProviderModel("mock-c3", srv.URL))
 
 	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
 	// 写入顺序与期望顺序刻意不同：mock-c1 最后，mock-c2 最先。
@@ -839,11 +839,11 @@ func TestFallbackStableOrder(t *testing.T) {
 func TestFallbackFiltersByContextWindow(t *testing.T) {
 	e, upA, upB := newResilienceEnv(t, failAll(http.StatusServiceUnavailable, "primary down"),
 		failThenSucceed(0, 0))
-	pm := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-a", upA.URL()),
+	pm := mustCreateProviderModel(t, e.store, withCompat(newProviderModel("mock-a", upA.URL()),
 		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn})))
-	small := newAIModel("mock-small", upB.URL())
+	small := newProviderModel("mock-small", upB.URL())
 	small.ContextWindow = 8
-	bs := mustCreateAIModel(t, e.store, small)
+	bs := mustCreateProviderModel(t, e.store, small)
 
 	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
 	seedCandidateChain(t, e.store, key, "mock-a", pm, bs)
@@ -868,15 +868,15 @@ func TestFallbackSwitchBelongsToSelectedProviderModel(t *testing.T) {
 		failAll(http.StatusServiceUnavailable, "selected down"))
 	upC := newCountingUpstream(t, failThenSucceed(0, 0))
 	// 首选：fallback 关闭 + 凭据不可用 → 被顺延，不参与本次转发。
-	first := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-first", upA.URL()),
+	first := mustCreateProviderModel(t, e.store, withCompat(newProviderModel("mock-first", upA.URL()),
 		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOff})))
 	if _, err := e.store.UpdateCredential(ctx(), first.CredentialID, map[string]any{"enabled": false}); err != nil {
 		t.Fatalf("disable credential: %v", err)
 	}
 	// 顺延后选中的上游：fallback 开启 → 它失败后应当继续换模型。
-	selected := mustCreateAIModel(t, e.store, withCompat(newAIModel("mock-selected", upB.URL()),
+	selected := mustCreateProviderModel(t, e.store, withCompat(newProviderModel("mock-selected", upB.URL()),
 		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn})))
-	third := mustCreateAIModel(t, e.store, newAIModel("mock-third", upC.URL()))
+	third := mustCreateProviderModel(t, e.store, newProviderModel("mock-third", upC.URL()))
 
 	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
 	seedCandidateChain(t, e.store, key, "mock-a", first, selected, third)
@@ -903,7 +903,7 @@ func TestTwoBreakersStaySeparate(t *testing.T) {
 		decider := a.mustCreateDecisionModel(t, "decider")
 		badUp, _ := startUpstream(t, respondConstantJSON(http.StatusServiceUnavailable,
 			`{"error":{"message":"bad upstream down"}}`))
-		bad := mustCreateAIModel(t, a.store, withCompat(newAIModel("bad-model", badUp.URL),
+		bad := mustCreateProviderModel(t, a.store, withCompat(newProviderModel("bad-model", badUp.URL),
 			compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn, BreakerThreshold: 1})))
 		good := a.mustCreateChatModel(t, "good-model")
 		svc := a.mustCreateService(t, "svc", decider.ID)

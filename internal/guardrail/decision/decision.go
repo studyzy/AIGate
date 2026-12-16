@@ -144,7 +144,7 @@ type compiledConfig struct {
 
 // config 是 decision_model 的配置形状；每个合法键必须在此显式声明。
 //
-// model_id 指**上游** provider model（现表 ai_models，Task 11 改名 provider_models）：
+// model_id 指**上游** provider model（现表 provider_models，Task 11 改名 provider_models）：
 // 内部直连是站点级 model_id 直连、不经下游 service_models 名（设计裁决 38）。
 type config struct {
 	ModelID       uint          `json:"model_id"`

@@ -119,8 +119,8 @@ func TestParseUsageFilter(t *testing.T) {
 }
 
 // TestUsageFilterParsesBothModelIDs 钉住双维度过滤参数：provider_model_id 与
-// service_model_id 各自独立解析，并可同时给出；旧参数名 ai_model_id 不再被识别
-// （重构后模型维度只有上游/下游两个 id，不能再有一个含义暧昧的 ai_model_id）。
+// service_model_id 各自独立解析，并可同时给出；旧参数名 ai_model_id 不再被识别 // renamed:asserts-absence
+// （重构后模型维度只有上游/下游两个 id，不能再有一个含义暧昧的 ai_model_id）。 // renamed:asserts-absence
 func TestUsageFilterParsesBothModelIDs(t *testing.T) {
 	r := httptest.NewRequest("GET", "/x?provider_model_id=1&service_model_id=2", nil)
 	f, err := queryparams.ParseUsageFilter(r, 0)
@@ -151,14 +151,14 @@ func TestUsageFilterParsesBothModelIDs(t *testing.T) {
 		}
 	})
 
-	t.Run("legacy ai_model_id no longer parsed", func(t *testing.T) {
+	t.Run("legacy ai_model_id no longer parsed", func(t *testing.T) { // renamed:asserts-absence
 		f, err := queryparams.ParseUsageFilter(
-			httptest.NewRequest("GET", "/x?ai_model_id=7", nil), 0)
+			httptest.NewRequest("GET", "/x?ai_model_id=7", nil), 0) // renamed:asserts-absence
 		if err != nil {
 			t.Fatalf("ParseUsageFilter: %v", err)
 		}
 		if f.ProviderModelID != 0 || f.ServiceModelID != 0 {
-			t.Fatalf("filter = %+v, want legacy ai_model_id to be ignored", f)
+			t.Fatalf("filter = %+v, want legacy ai_model_id to be ignored", f) // renamed:asserts-absence
 		}
 	})
 }

@@ -313,14 +313,14 @@ func mustModelWithCredential(
 	store *model.Store,
 	modelID string,
 	credID uint,
-) (*model.APIKey, *model.AIModel) {
+) (*model.APIKey, *model.ProviderModel) {
 	t.Helper()
 	ctx := testCtx()
 	owner := mustCreateUser(t, store, "owner-"+modelID)
-	m := newTestAIModel(modelID)
+	m := newTestProviderModel(modelID)
 	m.CredentialID = credID
-	if err := store.CreateAIModel(ctx, m); err != nil {
-		t.Fatalf("CreateAIModel: %v", err)
+	if err := store.CreateProviderModel(ctx, m); err != nil {
+		t.Fatalf("CreateProviderModel: %v", err)
 	}
 	key, _ := mustCreateAPIKey(t, store, owner.ID, binding(m.ID, model.ModelRolePrimary, 0))
 	return key, m
@@ -399,7 +399,7 @@ func TestResolveModelForKey_CredentialChain(t *testing.T) {
 		store := newTestStore(t)
 		ctx := testCtx()
 		key, m := mustModelWithCredential(t, store, "m-missing", 0)
-		if _, err := store.UpdateAIModel(ctx, m.ID, map[string]any{"credential_id": 999999}); err != nil {
+		if _, err := store.UpdateProviderModel(ctx, m.ID, map[string]any{"credential_id": 999999}); err != nil {
 			t.Fatalf("set credential_id: %v", err)
 		}
 
@@ -464,68 +464,6 @@ func TestResolveModelForKey_CredentialChain(t *testing.T) {
 	})
 }
 
-// TestAIModel_APIKeyEncryptedAtRest 覆盖模型的写入加密 / 读取解密 / 解密失败报错。
-func TestAIModel_APIKeyEncryptedAtRest(t *testing.T) {
-	store, dsn := newTestStoreAt(t)
-	ctx := testCtx()
-	withMasterKey(t, testMasterKey)
-
-	m := mustCreateAIModel(t, store, "enc-model")
-	if strings.Contains(m.APIKey, "upstream-secret") {
-		t.Fatalf("in-memory entity must not keep plaintext: %q", m.APIKey)
-	}
-
-	got, err := store.GetAIModel(ctx, m.ID)
-	if err != nil {
-		t.Fatalf("GetAIModel: %v", err)
-	}
-	if got.APIKey != "upstream-secret" {
-		t.Fatalf("GetAIModel APIKey = %q, want plaintext", got.APIKey)
-	}
-
-	db := openReadDB(t, dsn)
-	var raw model.AIModel
-	if err := db.First(&raw, m.ID).Error; err != nil {
-		t.Fatalf("read raw model row: %v", err)
-	}
-	if !crypto.IsSealed(raw.APIKey) {
-		t.Fatalf("persisted api_key not encrypted: %q", raw.APIKey)
-	}
-
-	list, err := store.ListAIModels(ctx)
-	if err != nil {
-		t.Fatalf("ListAIModels: %v", err)
-	}
-	if len(list) != 1 || list[0].APIKey != "upstream-secret" {
-		t.Fatalf("ListAIModels did not decrypt: %+v", list)
-	}
-
-	updated, err := store.UpdateAIModel(ctx, m.ID, map[string]any{"api_key": "sk-rotated-model"})
-	if err != nil {
-		t.Fatalf("UpdateAIModel: %v", err)
-	}
-	if updated.APIKey != "sk-rotated-model" {
-		t.Fatalf("UpdateAIModel APIKey = %q", updated.APIKey)
-	}
-	if err := db.First(&raw, m.ID).Error; err != nil {
-		t.Fatalf("read raw model row: %v", err)
-	}
-	if !crypto.IsSealed(raw.APIKey) {
-		t.Fatalf("persisted api_key not encrypted after update: %q", raw.APIKey)
-	}
-
-	// 解密失败必须显式报错（不静默返回密文）。
-	if err := crypto.Configure(otherMasterKey); err != nil {
-		t.Fatalf("configure other key: %v", err)
-	}
-	if _, err := store.GetAIModel(ctx, m.ID); err == nil {
-		t.Fatal("GetAIModel after key change should fail")
-	}
-	if _, err := store.ListAIModels(ctx); err == nil {
-		t.Fatal("ListAIModels after key change should fail")
-	}
-}
-
 // TestCountModelCredentialRefs 统计引用凭据的模型数量。
 func TestCountModelCredentialRefs(t *testing.T) {
 	store := newTestStore(t)
@@ -549,7 +487,7 @@ func TestCountModelCredentialRefs(t *testing.T) {
 	}
 
 	// 解除引用后计数归零（删除凭据的前置条件）。
-	if _, err := store.UpdateAIModel(ctx, m1.ID, map[string]any{"credential_id": 0}); err != nil {
+	if _, err := store.UpdateProviderModel(ctx, m1.ID, map[string]any{"credential_id": 0}); err != nil {
 		t.Fatalf("detach: %v", err)
 	}
 	if n, err := store.CountModelCredentialRefs(ctx, cred.ID); err != nil || n != 1 {
@@ -594,7 +532,7 @@ func TestResolveAPIKeyForModelNoFallback(t *testing.T) {
 		ctx := testCtx()
 		_, m := mustModelWithCredential(t, store, "m-missing", 0)
 		m.CredentialID = 999999
-		if _, err := store.UpdateAIModel(ctx, m.ID, map[string]any{"credential_id": m.CredentialID}); err != nil {
+		if _, err := store.UpdateProviderModel(ctx, m.ID, map[string]any{"credential_id": m.CredentialID}); err != nil {
 			t.Fatalf("set credential_id: %v", err)
 		}
 
@@ -651,16 +589,12 @@ func TestResolveAPIKeyForModelNoFallback(t *testing.T) {
 }
 
 // TestReencryptKeepsCredentialAndWebhookSecrets 覆盖迁移只扫 credentials.secrets_json 与
-// webhooks.secret 两个目标：模型自身 api_key 与绑定行 api_key 的明文不再被扫描，重跑幂等。
+// webhooks.secret 两个目标（模型与绑定行已无密钥列），重跑幂等。
 func TestReencryptKeepsCredentialAndWebhookSecrets(t *testing.T) {
 	store, dsn := newTestStoreAt(t)
 	ctx := testCtx()
 
-	// 未配置主密钥时写入的明文行：模型/绑定/凭据/webhook 各一条，另有一条空凭据。
-	plainModel := mustCreateAIModel(t, store, "plain-model")
-	owner := mustCreateUser(t, store, "reencrypt-owner")
-	key, _ := mustCreateAPIKey(t, store, owner.ID,
-		bindingWithKey(plainModel.ID, model.ModelRolePrimary, 0, "sk-binding-plain"))
+	// 未配置主密钥时写入的明文行：凭据与 webhook 各一条，另有一条空凭据。
 	plainCred := mustCreateCredential(t, store, "plain-cred", "sk-plain-credential")
 	emptyCred := &model.Credential{Name: "empty-cred"}
 	if err := emptyCred.SetSecrets(nil); err != nil {
@@ -692,22 +626,6 @@ func TestReencryptKeepsCredentialAndWebhookSecrets(t *testing.T) {
 	}
 
 	db := openReadDB(t, dsn)
-	var rawModel model.AIModel
-	if err := db.First(&rawModel, plainModel.ID).Error; err != nil {
-		t.Fatalf("read raw model row: %v", err)
-	}
-	if rawModel.APIKey != "upstream-secret" {
-		t.Fatalf("model api_key should not be scanned for migration: %q", rawModel.APIKey)
-	}
-	var storedBindingKey string
-	if err := db.Model(&model.APIKeyModel{}).Where("api_key_id = ?", key.ID).
-		Pluck("api_key", &storedBindingKey).Error; err != nil {
-		t.Fatalf("read raw binding row: %v", err)
-	}
-	if storedBindingKey != "sk-binding-plain" {
-		t.Fatalf("binding api_key should not be scanned for migration: %q", storedBindingKey)
-	}
-
 	var rawCred model.Credential
 	if err := db.First(&rawCred, plainCred.ID).Error; err != nil {
 		t.Fatalf("read raw credential row: %v", err)

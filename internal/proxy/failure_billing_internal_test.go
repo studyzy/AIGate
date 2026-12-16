@@ -75,18 +75,17 @@ func TestProxy_UpstreamErrorWithUsageIsBilled(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 
 	ctx := context.Background()
-	aiModel := &model.AIModel{
+	aiModel := &model.ProviderModel{
 		Provider:  "mock-provider",
 		ModelID:   "mock-a",
 		ModelName: "name-mock-a",
 		URL:       upstream.URL,
-		APIKey:    "upstream-secret",
 		ModelType: model.ModelTypeOpenAI,
 		QuotaDay:  -1,
 		Enabled:   true,
 	}
-	if err := store.CreateAIModel(ctx, aiModel); err != nil {
-		t.Fatalf("create ai model: %v", err)
+	if err := store.CreateProviderModel(ctx, aiModel); err != nil {
+		t.Fatalf("create provider model: %v", err)
 	}
 	plain, hash, prefix, err := model.GenerateToken(model.TokenPrefixKey)
 	if err != nil {

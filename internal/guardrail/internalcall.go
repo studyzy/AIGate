@@ -16,7 +16,7 @@ package guardrail
 // 本文件实现裁判 / 决策模型 / 模板 llm_enrichment 共用的「内部直连调用」：
 // 不经过数据面 handler、鉴权、配额与日志，避免递归与副作用（设计 §前置调研结论 2/9/10）。
 //
-// 两步取数必须分开：GetAIModel 返回 *model.AIModel，用来做 Enabled / ModelType 校验；
+// 两步取数必须分开：GetProviderModel 返回 *model.ProviderModel，用来做 Enabled / ModelType 校验；
 // ResolveProviderModelByID 才返回 *model.Resolved，其 APIKey 已由
 // ResolveAPIKeyForModel 解析凭据引用，可直接传给 provider 直连调用（设计 §总体架构）。
 // 只调其中一个会漏掉校验或拿到空 key。
@@ -110,17 +110,15 @@ func chatMessageContent(body []byte) (string, error) {
 	return parsed.Choices[0].Message.Content, nil
 }
 
-// checkedProviderModel 是两步取数的第一步：取到 *model.AIModel 并做通用校验。
-//
-// GetAIModel 是 Task 11 表改名前的现名（`GetProviderModel` 届时提供）。
-func checkedProviderModel(ctx context.Context, store *model.Store, modelID uint) (*model.AIModel, error) {
+// checkedProviderModel 是两步取数的第一步：取到 *model.ProviderModel 并做通用校验。
+func checkedProviderModel(ctx context.Context, store *model.Store, modelID uint) (*model.ProviderModel, error) {
 	if store == nil {
 		return nil, fmt.Errorf("%w: model store is not configured", ErrGuardrailUnavailable)
 	}
 	if modelID == 0 {
 		return nil, fmt.Errorf("%w: model_id is required", ErrInvalidConfig)
 	}
-	m, err := store.GetAIModel(ctx, modelID)
+	m, err := store.GetProviderModel(ctx, modelID)
 	if err != nil {
 		return nil, fmt.Errorf("%w: load provider model %d: %v", ErrGuardrailUnavailable, modelID, err)
 	}

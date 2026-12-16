@@ -72,17 +72,17 @@ func TestAPIKey_ExpiryFieldsAndMarkIfFirst(t *testing.T) {
 	}
 }
 
-// TestDeleteAIModel_PromotesFallback 覆盖删除模型时：
+// TestDeleteProviderModel_PromotesFallback 覆盖删除模型时：
 //   - primary 被删且仍有其他绑定 → sort_order 最小者提升为 primary；
 //   - primary 被删且无剩余绑定 → 保持无绑定（不制造残留 primary）；
 //   - 删除非 primary（fallback）→ 其余角色不变。
-func TestDeleteAIModel_PromotesFallback(t *testing.T) {
+func TestDeleteProviderModel_PromotesFallback(t *testing.T) {
 	store := newTestStore(t)
 	ctx := testCtx()
 	owner := mustCreateUser(t, store, "owner")
-	a := mustCreateAIModel(t, store, "model-a")
-	b := mustCreateAIModel(t, store, "model-b")
-	c := mustCreateAIModel(t, store, "model-c")
+	a := mustCreateProviderModel(t, store, "model-a")
+	b := mustCreateProviderModel(t, store, "model-b")
+	c := mustCreateProviderModel(t, store, "model-c")
 
 	k1, _ := mustCreateAPIKey(t, store, owner.ID,
 		binding(a.ID, model.ModelRolePrimary, 0),
@@ -95,8 +95,8 @@ func TestDeleteAIModel_PromotesFallback(t *testing.T) {
 		binding(b.ID, model.ModelRoleFallback, 3),
 	)
 
-	if err := store.DeleteAIModel(ctx, a.ID); err != nil {
-		t.Fatalf("DeleteAIModel(a): %v", err)
+	if err := store.DeleteProviderModel(ctx, a.ID); err != nil {
+		t.Fatalf("DeleteProviderModel(a): %v", err)
 	}
 
 	// k1：sort_order 最小的 fallback（b，5）提升为 primary，c 保持 fallback。
@@ -133,8 +133,8 @@ func TestDeleteAIModel_PromotesFallback(t *testing.T) {
 		t.Fatalf("k3 roles after deleting a = %+v, want c=primary b=fallback", roles3)
 	}
 
-	if err := store.DeleteAIModel(ctx, b.ID); err != nil {
-		t.Fatalf("DeleteAIModel(b): %v", err)
+	if err := store.DeleteProviderModel(ctx, b.ID); err != nil {
+		t.Fatalf("DeleteProviderModel(b): %v", err)
 	}
 	infos3b, err := store.ListKeyModels(ctx, k3.ID, false)
 	if err != nil {

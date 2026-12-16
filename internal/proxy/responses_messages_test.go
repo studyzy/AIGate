@@ -51,8 +51,8 @@ var claudeTextStream = anthropicSSE(
 )
 
 // newMessagesRouteModel 构造走 messages 路线的 Anthropic 模型。
-func newMessagesRouteModel(modelID, upstreamURL string) *model.AIModel {
-	m := newAnthropicAIModel(modelID, upstreamURL)
+func newMessagesRouteModel(modelID, upstreamURL string) *model.ProviderModel {
+	m := newAnthropicProviderModel(modelID, upstreamURL)
 	m.CompatOptions = `{"responses_route":"messages","default_max_output_tokens":64000,` +
 		`"anthropic_thinking":{"type":"adaptive"},"default_reasoning_effort":"high",` +
 		`"upstream_headers":{"anthropic-beta":"fine-grained-tool-streaming-2025-05-14"},"max_retries":2}`
@@ -63,7 +63,7 @@ func newMessagesRouteModel(modelID, upstreamURL string) *model.AIModel {
 // 默认 max_tokens / 固定 beta 头 / custom 工具投影），客户端收到 Responses SSE（思考封装 + 文本）。
 func TestResponsesMessagesRoute_Stream(t *testing.T) {
 	e := newEnv(t, respondSSE(claudeTextStream))
-	m := mustCreateAIModel(t, e.store, newMessagesRouteModel("claude-x", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newMessagesRouteModel("claude-x", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postResponses(t, token, `{"model":"claude-x","stream":true,"instructions":"sys",`+
@@ -109,7 +109,7 @@ func TestResponsesMessagesRoute_Stream(t *testing.T) {
 // TestResponsesMessagesRoute_NonStream 覆盖非流式客户端：返回终态 JSON。
 func TestResponsesMessagesRoute_NonStream(t *testing.T) {
 	e := newEnv(t, respondSSE(claudeTextStream))
-	m := mustCreateAIModel(t, e.store, newMessagesRouteModel("claude-x", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newMessagesRouteModel("claude-x", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postResponses(t, token, `{"model":"claude-x","input":"hello"}`)
@@ -136,7 +136,7 @@ func TestResponsesMessagesRoute_RetryBeforeFirstByte(t *testing.T) {
 		}
 		ok(w, r)
 	})
-	m := mustCreateAIModel(t, e.store, newMessagesRouteModel("claude-x", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newMessagesRouteModel("claude-x", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postResponses(t, token, `{"model":"claude-x","stream":true,"input":"hello"}`)
@@ -162,12 +162,12 @@ func TestResponsesMessagesRoute_SignatureRetry(t *testing.T) {
 		secondBody.Store(string(raw))
 		ok(w, r)
 	})
-	m := mustCreateAIModel(t, e.store, newMessagesRouteModel("claude-x", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newMessagesRouteModel("claude-x", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	// 先拿到一条合法的思考封装（第一次调用直接成功的环境里取），这里直接构造一个可解码的封装。
 	first := newEnv(t, respondSSE(claudeTextStream))
-	fm := mustCreateAIModel(t, first.store, newMessagesRouteModel("claude-x", first.upstream.URL))
+	fm := mustCreateProviderModel(t, first.store, newMessagesRouteModel("claude-x", first.upstream.URL))
 	_, ftoken := mustCreateKey(t, first.store, first.user.ID, 0, primary(fm.ID, 0))
 	prior := decodeResponsesBody(t, readBody(t, first.postResponses(t, ftoken, `{"model":"claude-x","input":"hello"}`)))
 	reasoning := prior["output"].([]any)[0].(map[string]any)
@@ -194,7 +194,7 @@ func TestResponsesMessagesRoute_SignatureRetry(t *testing.T) {
 func TestResponsesMessagesRoute_ContextLengthBecomesStreamFailure(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusBadRequest,
 		`{"error":{"message":"{\"error\":{\"message\":\"prompt is too long: 1242056 tokens > 1000000 maximum\"}}"}}`))
-	m := mustCreateAIModel(t, e.store, newMessagesRouteModel("claude-x", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newMessagesRouteModel("claude-x", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postResponses(t, token, `{"model":"claude-x","stream":true,"input":"hello"}`)
@@ -218,7 +218,7 @@ func TestResponsesMessagesRoute_DefaultRouteUnchanged(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK,
 		`{"id":"msg_1","type":"message","role":"assistant","model":"c","content":[{"type":"text","text":"ok"}],`+
 			`"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`))
-	m := mustCreateAIModel(t, e.store, newAnthropicAIModel("claude-plain", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newAnthropicProviderModel("claude-plain", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postResponses(t, token, `{"model":"claude-plain","input":"hello","instructions":"sys"}`)
@@ -232,9 +232,9 @@ func TestResponsesMessagesRoute_DefaultRouteUnchanged(t *testing.T) {
 // TestResponsesPassthrough_ReasoningHistoryOpenAIOnly 覆盖直通路线按 reasoning_history 过滤外来推理项。
 func TestResponsesPassthrough_ReasoningHistoryOpenAIOnly(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okResponsesBody))
-	rm := newResponsesAIModel("gpt-x", e.upstream.URL)
+	rm := newResponsesProviderModel("gpt-x", e.upstream.URL)
 	rm.CompatOptions = `{"reasoning_history":"openai_only"}`
-	m := mustCreateAIModel(t, e.store, rm)
+	m := mustCreateProviderModel(t, e.store, rm)
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postResponses(t, token, `{"model":"gpt-x","input":[`+
@@ -254,7 +254,7 @@ func TestDataPlane_MaxRequestBody(t *testing.T) {
 	big := `{"model":"mock-a","input":"` + strings.Repeat("x", 2<<20) + `"}`
 
 	e := newEnv(t, respondConstantJSON(http.StatusOK, responsesOKChatBody))
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 	resp := e.postResponses(t, token, big)
 	assertStatus(t, resp, http.StatusRequestEntityTooLarge)
@@ -263,7 +263,7 @@ func TestDataPlane_MaxRequestBody(t *testing.T) {
 	raised := newSteerableEnv(t, respondConstantJSON(http.StatusOK, responsesOKChatBody), func(h *proxy.Handler) {
 		h.SetMaxRequestBodyBytes(8 << 20)
 	})
-	rm := mustCreateAIModel(t, raised.store, newAIModel("mock-a", raised.upstream.URL))
+	rm := mustCreateProviderModel(t, raised.store, newProviderModel("mock-a", raised.upstream.URL))
 	_, rtoken := mustCreateKey(t, raised.store, raised.user.ID, 0, primary(rm.ID, 0))
 	resp = raised.postResponses(t, rtoken, big)
 	assertStatus(t, resp, http.StatusOK)
@@ -281,9 +281,9 @@ func TestResponsesPassthrough_RetryBeforeFirstByte(t *testing.T) {
 		}
 		respondConstantJSON(http.StatusOK, okResponsesBody)(w, r)
 	})
-	rm := newResponsesAIModel("gpt-x", e.upstream.URL)
+	rm := newResponsesProviderModel("gpt-x", e.upstream.URL)
 	rm.CompatOptions = `{"max_retries":1}`
-	m := mustCreateAIModel(t, e.store, rm)
+	m := mustCreateProviderModel(t, e.store, rm)
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postResponses(t, token, `{"model":"gpt-x","input":"hi"}`)

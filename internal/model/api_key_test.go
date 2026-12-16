@@ -26,8 +26,8 @@ func TestCreateAPIKey_WithBindings(t *testing.T) {
 	ctx := testCtx()
 
 	owner := mustCreateUser(t, store, "owner")
-	primary := mustCreateAIModel(t, store, "primary-model")
-	fallback := mustCreateAIModel(t, store, "fallback-model")
+	primary := mustCreateProviderModel(t, store, "primary-model")
+	fallback := mustCreateProviderModel(t, store, "fallback-model")
 
 	key, plain := mustCreateAPIKey(t, store, owner.ID,
 		binding(fallback.ID, model.ModelRoleFallback, 10),
@@ -81,15 +81,15 @@ func TestCreateAPIKey_WithBindings(t *testing.T) {
 	}
 }
 
-// 绑定校验：两个 primary、无 primary、非法 role、ai_model_id=0、引用不存在的模型均被拒绝，
+// 绑定校验：两个 primary、无 primary、非法 role、provider_model_id=0、引用不存在的模型均被拒绝，
 // 且拒绝发生在事务内 —— 密钥不落库。
 func TestCreateAPIKey_RejectsInvalidBindings(t *testing.T) {
 	store := newTestStore(t)
 	ctx := testCtx()
 
 	owner := mustCreateUser(t, store, "owner")
-	m1 := mustCreateAIModel(t, store, "m1")
-	m2 := mustCreateAIModel(t, store, "m2")
+	m1 := mustCreateProviderModel(t, store, "m1")
+	m2 := mustCreateProviderModel(t, store, "m2")
 
 	tests := []struct {
 		name     string
@@ -132,7 +132,7 @@ func TestCreateAPIKey_DuplicateBindingRejected(t *testing.T) {
 	ctx := testCtx()
 
 	owner := mustCreateUser(t, store, "owner")
-	m1 := mustCreateAIModel(t, store, "m1")
+	m1 := mustCreateProviderModel(t, store, "m1")
 
 	key, plain := newAPIKey(t, owner.ID)
 	err := store.CreateAPIKey(ctx, key, []model.APIKeyModel{
@@ -153,7 +153,7 @@ func TestAPIKey_UpdateAndRotate(t *testing.T) {
 	ctx := testCtx()
 
 	owner := mustCreateUser(t, store, "owner")
-	m1 := mustCreateAIModel(t, store, "m1")
+	m1 := mustCreateProviderModel(t, store, "m1")
 	key, oldPlain := mustCreateAPIKey(t, store, owner.ID, binding(m1.ID, model.ModelRolePrimary, 0))
 	oldHash := model.HashToken(oldPlain)
 
@@ -215,8 +215,8 @@ func TestDeleteAPIKey_CascadesBindings(t *testing.T) {
 	ctx := testCtx()
 
 	owner := mustCreateUser(t, store, "owner")
-	m1 := mustCreateAIModel(t, store, "m1")
-	m2 := mustCreateAIModel(t, store, "m2")
+	m1 := mustCreateProviderModel(t, store, "m1")
+	m2 := mustCreateProviderModel(t, store, "m2")
 	key, _ := mustCreateAPIKey(t, store, owner.ID,
 		binding(m1.ID, model.ModelRolePrimary, 0),
 		binding(m2.ID, model.ModelRoleFallback, 1),
@@ -236,7 +236,7 @@ func TestDeleteAPIKey_CascadesBindings(t *testing.T) {
 		t.Fatalf("bindings after key delete = %+v, want none", infos)
 	}
 	// 模型本身不受影响。
-	if _, err := store.GetAIModel(ctx, m1.ID); err != nil {
+	if _, err := store.GetProviderModel(ctx, m1.ID); err != nil {
 		t.Fatalf("model should survive key delete: %v", err)
 	}
 }
@@ -247,9 +247,9 @@ func TestReplaceBindings(t *testing.T) {
 	ctx := testCtx()
 
 	owner := mustCreateUser(t, store, "owner")
-	m1 := mustCreateAIModel(t, store, "m1")
-	m2 := mustCreateAIModel(t, store, "m2")
-	m3 := mustCreateAIModel(t, store, "m3")
+	m1 := mustCreateProviderModel(t, store, "m1")
+	m2 := mustCreateProviderModel(t, store, "m2")
+	m3 := mustCreateProviderModel(t, store, "m3")
 	key, _ := mustCreateAPIKey(t, store, owner.ID,
 		binding(m1.ID, model.ModelRolePrimary, 0),
 		binding(m2.ID, model.ModelRoleFallback, 1),
@@ -291,9 +291,9 @@ func TestListKeyModels_OnlyEnabled(t *testing.T) {
 	ctx := testCtx()
 
 	owner := mustCreateUser(t, store, "owner")
-	enabled := mustCreateAIModel(t, store, "enabled-model")
-	disabled := mustCreateAIModel(t, store, "disabled-model")
-	if _, err := store.UpdateAIModel(ctx, disabled.ID, map[string]any{"enabled": false}); err != nil {
+	enabled := mustCreateProviderModel(t, store, "enabled-model")
+	disabled := mustCreateProviderModel(t, store, "disabled-model")
+	if _, err := store.UpdateProviderModel(ctx, disabled.ID, map[string]any{"enabled": false}); err != nil {
 		t.Fatalf("disable model: %v", err)
 	}
 
@@ -326,9 +326,9 @@ func TestResolveModelForKey(t *testing.T) {
 		ctx := testCtx()
 		owner := mustCreateUser(t, store, "owner")
 
-		m := newTestAIModel("MyModel-X")
-		if err := store.CreateAIModel(ctx, m); err != nil {
-			t.Fatalf("CreateAIModel: %v", err)
+		m := newTestProviderModel("MyModel-X")
+		if err := store.CreateProviderModel(ctx, m); err != nil {
+			t.Fatalf("CreateProviderModel: %v", err)
 		}
 		key, _ := mustCreateAPIKey(t, store, owner.ID, binding(m.ID, model.ModelRolePrimary, 0))
 
@@ -356,9 +356,9 @@ func TestResolveModelForKey(t *testing.T) {
 		ctx := testCtx()
 		owner := mustCreateUser(t, store, "owner")
 
-		m := newTestAIModel("DeepSeek/V3.1")
-		if err := store.CreateAIModel(ctx, m); err != nil {
-			t.Fatalf("CreateAIModel: %v", err)
+		m := newTestProviderModel("DeepSeek/V3.1")
+		if err := store.CreateProviderModel(ctx, m); err != nil {
+			t.Fatalf("CreateProviderModel: %v", err)
 		}
 		key, _ := mustCreateAPIKey(t, store, owner.ID, binding(m.ID, model.ModelRolePrimary, 0))
 
@@ -378,15 +378,15 @@ func TestResolveModelForKey(t *testing.T) {
 		ctx := testCtx()
 		owner := mustCreateUser(t, store, "owner")
 
-		zhipu := newTestAIModel("glm-5.1")
+		zhipu := newTestProviderModel("glm-5.1")
 		zhipu.Provider = "zhipu"
-		if err := store.CreateAIModel(ctx, zhipu); err != nil {
-			t.Fatalf("CreateAIModel: %v", err)
+		if err := store.CreateProviderModel(ctx, zhipu); err != nil {
+			t.Fatalf("CreateProviderModel: %v", err)
 		}
-		cloud := newTestAIModel("glm-5.1")
+		cloud := newTestProviderModel("glm-5.1")
 		cloud.Provider = "tencent-cloud"
-		if err := store.CreateAIModel(ctx, cloud); err != nil {
-			t.Fatalf("CreateAIModel: %v", err)
+		if err := store.CreateProviderModel(ctx, cloud); err != nil {
+			t.Fatalf("CreateProviderModel: %v", err)
 		}
 		key, _ := mustCreateAPIKey(t, store, owner.ID,
 			binding(zhipu.ID, model.ModelRolePrimary, 0),
@@ -438,19 +438,19 @@ func TestResolveModelForKey(t *testing.T) {
 		ctx := testCtx()
 		owner := mustCreateUser(t, store, "owner")
 
-		preset := newTestAIModel("GLM-4-plus")
+		preset := newTestProviderModel("GLM-4-plus")
 		preset.Provider = "example"
-		if err := store.CreateAIModel(ctx, preset); err != nil {
+		if err := store.CreateProviderModel(ctx, preset); err != nil {
 			t.Fatalf("create preset model: %v", err)
 		}
-		lkeap := newTestAIModel("DeepSeek-V3.2")
+		lkeap := newTestProviderModel("DeepSeek-V3.2")
 		lkeap.Provider = "qcloudlkeap"
-		if err := store.CreateAIModel(ctx, lkeap); err != nil {
+		if err := store.CreateProviderModel(ctx, lkeap); err != nil {
 			t.Fatalf("create lkeap model: %v", err)
 		}
-		slashed := newTestAIModel("ZhiJia/GLM-5.1-Plus")
+		slashed := newTestProviderModel("ZhiJia/GLM-5.1-Plus")
 		slashed.Provider = "example"
-		if err := store.CreateAIModel(ctx, slashed); err != nil {
+		if err := store.CreateProviderModel(ctx, slashed); err != nil {
 			t.Fatalf("create slashed model: %v", err)
 		}
 
@@ -486,8 +486,8 @@ func TestResolveModelForKey(t *testing.T) {
 		ctx := testCtx()
 		owner := mustCreateUser(t, store, "owner")
 
-		primary := mustCreateAIModel(t, store, "bound-primary")
-		other := mustCreateAIModel(t, store, "other-model")
+		primary := mustCreateProviderModel(t, store, "bound-primary")
+		other := mustCreateProviderModel(t, store, "other-model")
 		key, _ := mustCreateAPIKey(t, store, owner.ID, binding(primary.ID, model.ModelRolePrimary, 0))
 
 		got, err := store.ResolveModelForKey(ctx, key, other.ModelID)
@@ -504,8 +504,8 @@ func TestResolveModelForKey(t *testing.T) {
 		ctx := testCtx()
 		owner := mustCreateUser(t, store, "owner")
 
-		primary := mustCreateAIModel(t, store, "p")
-		fallback := mustCreateAIModel(t, store, "f")
+		primary := mustCreateProviderModel(t, store, "p")
+		fallback := mustCreateProviderModel(t, store, "f")
 		// fallback 的 sort_order 更小，primary 仍应胜出。
 		key, _ := mustCreateAPIKey(t, store, owner.ID,
 			binding(fallback.ID, model.ModelRoleFallback, 0),
@@ -544,13 +544,13 @@ func TestResolveModelForKey(t *testing.T) {
 		ctx := testCtx()
 		owner := mustCreateUser(t, store, "owner")
 
-		primary := mustCreateAIModel(t, store, "p")
-		fallback := mustCreateAIModel(t, store, "f")
+		primary := mustCreateProviderModel(t, store, "p")
+		fallback := mustCreateProviderModel(t, store, "f")
 		key, _ := mustCreateAPIKey(t, store, owner.ID,
 			binding(primary.ID, model.ModelRolePrimary, 0),
 			binding(fallback.ID, model.ModelRoleFallback, 1),
 		)
-		if _, err := store.UpdateAIModel(ctx, primary.ID, map[string]any{"enabled": false}); err != nil {
+		if _, err := store.UpdateProviderModel(ctx, primary.ID, map[string]any{"enabled": false}); err != nil {
 			t.Fatalf("disable primary: %v", err)
 		}
 

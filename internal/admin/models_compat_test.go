@@ -41,7 +41,7 @@ func TestModelCompatOptions_RoundTrip(t *testing.T) {
 	if got.CompatOptions["responses_route"] != "messages" || got.CompatOptions["max_retries"] != float64(2) {
 		t.Fatalf("compat_options not echoed: %v", got.CompatOptions)
 	}
-	stored, err := store.GetAIModel(context.Background(), got.ID)
+	stored, err := store.GetProviderModel(context.Background(), got.ID)
 	if err != nil {
 		t.Fatalf("get model: %v", err)
 	}

@@ -33,10 +33,10 @@ func TestAIModelPrice_RoundTrip(t *testing.T) {
 		PeakInputMissMicros:    9_000_000,
 		OffpeakInputMissMicros: 4_500_000,
 	}
-	if err := s.CreateAIModelPrice(ctx, p); err != nil {
+	if err := s.CreateProviderModelPrice(ctx, p); err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	got, err := s.ListAIModelPrices(ctx, 1)
+	got, err := s.ListProviderModelPrices(ctx, 1)
 	if err != nil || len(got) != 1 || got[0].OffpeakInputMissMicros != 4_500_000 {
 		t.Fatalf("list = %+v err=%v", got, err)
 	}
@@ -56,29 +56,29 @@ func TestAIModelPrice_UniqueEffectiveAt(t *testing.T) {
 	s := newTestStore(t)
 	ctx := testCtx()
 	at := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
-	if err := s.CreateAIModelPrice(ctx, &model.AIModelPrice{ProviderModelID: 1, Currency: "CNY", EffectiveAt: at}); err != nil {
+	if err := s.CreateProviderModelPrice(ctx, &model.AIModelPrice{ProviderModelID: 1, Currency: "CNY", EffectiveAt: at}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.CreateAIModelPrice(ctx, &model.AIModelPrice{ProviderModelID: 1, Currency: "CNY", EffectiveAt: at}); err == nil {
+	if err := s.CreateProviderModelPrice(ctx, &model.AIModelPrice{ProviderModelID: 1, Currency: "CNY", EffectiveAt: at}); err == nil {
 		t.Fatal("duplicate effective_at must be rejected")
 	}
 	// 另一个模型同生效时刻是不同快照，允许。
-	if err := s.CreateAIModelPrice(ctx, &model.AIModelPrice{ProviderModelID: 2, Currency: "CNY", EffectiveAt: at}); err != nil {
+	if err := s.CreateProviderModelPrice(ctx, &model.AIModelPrice{ProviderModelID: 2, Currency: "CNY", EffectiveAt: at}); err != nil {
 		t.Fatalf("same effective_at on another model: %v", err)
 	}
 }
 
 // 价目列表按 effective_at 倒序（新快照在前）。
-func TestListAIModelPrices_NewestFirst(t *testing.T) {
+func TestListProviderModelPrices_NewestFirst(t *testing.T) {
 	s := newTestStore(t)
 	ctx := testCtx()
 	base := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	for _, at := range []time.Time{base, base.Add(2 * time.Hour), base.Add(time.Hour)} {
-		if err := s.CreateAIModelPrice(ctx, &model.AIModelPrice{ProviderModelID: 7, Currency: "CNY", EffectiveAt: at}); err != nil {
+		if err := s.CreateProviderModelPrice(ctx, &model.AIModelPrice{ProviderModelID: 7, Currency: "CNY", EffectiveAt: at}); err != nil {
 			t.Fatalf("create %s: %v", at, err)
 		}
 	}
-	got, err := s.ListAIModelPrices(ctx, 7)
+	got, err := s.ListProviderModelPrices(ctx, 7)
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -93,36 +93,36 @@ func TestListAIModelPrices_NewestFirst(t *testing.T) {
 }
 
 // 删除价目后不再出现在列表里。
-func TestDeleteAIModelPrice(t *testing.T) {
+func TestDeleteProviderModelPrice(t *testing.T) {
 	s := newTestStore(t)
 	ctx := testCtx()
 	p := &model.AIModelPrice{ProviderModelID: 1, Currency: "CNY", EffectiveAt: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)}
-	if err := s.CreateAIModelPrice(ctx, p); err != nil {
+	if err := s.CreateProviderModelPrice(ctx, p); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DeleteAIModelPrice(ctx, p.ID); err != nil {
+	if err := s.DeleteProviderModelPrice(ctx, p.ID); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
-	if got, _ := s.ListAIModelPrices(ctx, 1); len(got) != 0 {
+	if got, _ := s.ListProviderModelPrices(ctx, 1); len(got) != 0 {
 		t.Fatalf("prices left after delete: %+v", got)
 	}
 }
 
 // 删除模型时其价目在同一事务内级联删除。
-func TestDeleteAIModel_CascadesPrices(t *testing.T) {
+func TestDeleteProviderModel_CascadesPrices(t *testing.T) {
 	s := newTestStore(t)
 	ctx := testCtx()
-	m := &model.AIModel{ModelID: "m", URL: "https://x", Currency: "CNY"}
-	if err := s.CreateAIModel(ctx, m); err != nil {
+	m := &model.ProviderModel{ModelID: "m", URL: "https://x", Currency: "CNY"}
+	if err := s.CreateProviderModel(ctx, m); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.CreateAIModelPrice(ctx, &model.AIModelPrice{ProviderModelID: m.ID, Currency: "CNY", EffectiveAt: time.Now().UTC()}); err != nil {
+	if err := s.CreateProviderModelPrice(ctx, &model.AIModelPrice{ProviderModelID: m.ID, Currency: "CNY", EffectiveAt: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DeleteAIModel(ctx, m.ID); err != nil {
+	if err := s.DeleteProviderModel(ctx, m.ID); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := s.ListAIModelPrices(ctx, m.ID); len(got) != 0 {
+	if got, _ := s.ListProviderModelPrices(ctx, m.ID); len(got) != 0 {
 		t.Fatalf("prices must be deleted with the model: %d left", len(got))
 	}
 }

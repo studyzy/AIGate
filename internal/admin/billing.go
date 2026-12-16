@@ -51,10 +51,10 @@ const maxRateMicros int64 = 1_000_000_000
 // currentPrice 返回模型在 now 时刻生效的价目（取 effective_at 不晚于 now 的最新一条）。
 // 无生效价目时返回 nil；读取失败时返回错误——模型响应宁可报错，也不静默漏掉价目。
 //
-// model.Store 没有单行取价接口，这里复用唯一的数据读取入口 ListAIModelPrices
+// model.Store 没有单行取价接口，这里复用唯一的数据读取入口 ListProviderModelPrices
 // （按 effective_at 倒序）。管理面是低频读写路径，整表读取某模型的价目代价可接受。
 func currentPrice(r *http.Request, store *model.Store, modelID uint) (*priceResponse, error) {
-	rows, err := store.ListAIModelPrices(r.Context(), modelID)
+	rows, err := store.ListProviderModelPrices(r.Context(), modelID)
 	if err != nil {
 		return nil, err
 	}
@@ -111,11 +111,11 @@ func handleListModelPrices(store *model.Store) http.HandlerFunc {
 			httpx.WriteError(w, http.StatusBadRequest, "invalid model id")
 			return
 		}
-		if _, err := store.GetAIModel(r.Context(), id); err != nil {
+		if _, err := store.GetProviderModel(r.Context(), id); err != nil {
 			writeLookupError(w, err, "model")
 			return
 		}
-		rows, err := store.ListAIModelPrices(r.Context(), id)
+		rows, err := store.ListProviderModelPrices(r.Context(), id)
 		if err != nil {
 			writeInternalError(w, err)
 			return
@@ -142,7 +142,7 @@ func handleCreateModelPrice(store *model.Store, src *billing.StoreSource) http.H
 			httpx.WriteError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		m, err := store.GetAIModel(r.Context(), id)
+		m, err := store.GetProviderModel(r.Context(), id)
 		if err != nil {
 			writeLookupError(w, err, "model")
 			return
@@ -175,7 +175,7 @@ func handleCreateModelPrice(store *model.Store, src *billing.StoreSource) http.H
 			OffpeakInputMissMicros: req.OffpeakInputMissMicros,
 			OffpeakOutputMicros:    req.OffpeakOutputMicros,
 		}
-		if err := store.CreateAIModelPrice(r.Context(), p); err != nil {
+		if err := store.CreateProviderModelPrice(r.Context(), p); err != nil {
 			if model.IsNotFound(err) {
 				writeLookupError(w, err, "model")
 				return
@@ -211,7 +211,7 @@ func handleDeleteModelPrice(store *model.Store, src *billing.StoreSource) http.H
 			httpx.WriteError(w, http.StatusNotFound, "price not found")
 			return
 		}
-		if err := store.DeleteAIModelPrice(r.Context(), id); err != nil {
+		if err := store.DeleteProviderModelPrice(r.Context(), id); err != nil {
 			writeInternalError(w, err)
 			return
 		}
@@ -225,12 +225,12 @@ func handleDeleteModelPrice(store *model.Store, src *billing.StoreSource) http.H
 // Store 只提供「按模型列出价目」，没有单行取价接口；管理面是低频写路径，
 // 逐模型扫描的代价可以接受，且不必为本模块给数据层新增查询方法。
 func findPriceOwner(r *http.Request, store *model.Store, priceID uint) (uint, bool, error) {
-	models, err := store.ListAIModels(r.Context())
+	models, err := store.ListProviderModels(r.Context())
 	if err != nil {
 		return 0, false, err
 	}
 	for i := range models {
-		rows, err := store.ListAIModelPrices(r.Context(), models[i].ID)
+		rows, err := store.ListProviderModelPrices(r.Context(), models[i].ID)
 		if err != nil {
 			return 0, false, err
 		}

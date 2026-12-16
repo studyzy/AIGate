@@ -45,7 +45,7 @@ func expireKey(t *testing.T, e *env, keyID uint) {
 // 以及「未过期密钥不受影响、上游不被触达」。
 func TestKeyExpired_RejectedOnBothIngresses(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 
 	expiredKey, expiredToken := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 	expireKey(t, e, expiredKey.ID)
@@ -97,7 +97,7 @@ func TestKeyExpired_RejectedOnBothIngresses(t *testing.T) {
 // TestKeyExpired_EventEmittedOnce 覆盖 key.expired 只在「首次过期拒绝」时发出一次。
 func TestKeyExpired_EventEmittedOnce(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	key, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 	expireKey(t, e, key.ID)
 

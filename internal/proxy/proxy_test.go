@@ -58,7 +58,7 @@ func assertErrorResponse(t *testing.T, resp *http.Response, wantStatus int, want
 
 func TestChatCompletions_Authentication(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	_, validToken := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	disabledKey, disabledToken := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
@@ -96,7 +96,7 @@ func TestChatCompletions_Authentication(t *testing.T) {
 
 func TestChatCompletions_RequestErrors(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
-	bound := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	bound := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	_, boundToken := mustCreateKey(t, e.store, e.user.ID, 0, primary(bound.ID, 0))
 	_, noBindingToken := mustCreateKey(t, e.store, e.user.ID, 0)
 
@@ -126,7 +126,7 @@ func TestChatCompletions_RequestErrors(t *testing.T) {
 
 func TestChatCompletions_EnforceMaxTokens(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	_, cappedToken := mustCreateKey(t, e.store, e.user.ID, 100, primary(m.ID, 0))
 	_, uncappedToken := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
@@ -207,7 +207,7 @@ func TestChatCompletions_EnforceMaxTokens(t *testing.T) {
 // chat 形态由 TestEnforceMaxTokens_ChatShapedMaxOutputTokens 覆盖。
 func TestEnforceMaxTokens_MaxOutputTokens(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	_, cappedToken := mustCreateKey(t, e.store, e.user.ID, 100, primary(m.ID, 0))
 
 	tests := []struct {
@@ -308,7 +308,7 @@ func TestEnforceMaxTokens_MaxOutputTokens(t *testing.T) {
 // 否则严格校验的 openai-completions 上游可能因被塞入的 max_output_tokens 而 400。
 func TestEnforceMaxTokens_ChatShapedMaxOutputTokens(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	_, cappedToken := mustCreateKey(t, e.store, e.user.ID, 100, primary(m.ID, 0))
 
 	tests := []struct {
@@ -378,8 +378,8 @@ func TestEnforceMaxTokens_ChatShapedMaxOutputTokens(t *testing.T) {
 
 func TestChatCompletions_ModelNameReplacement(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
-	primaryModel := mustCreateAIModel(t, e.store, newAIModel("mock-gpt", e.upstream.URL))
-	aliasModel := mustCreateAIModel(t, e.store, newAIModel("vendor/model:free", e.upstream.URL))
+	primaryModel := mustCreateProviderModel(t, e.store, newProviderModel("mock-gpt", e.upstream.URL))
+	aliasModel := mustCreateProviderModel(t, e.store, newProviderModel("vendor/model:free", e.upstream.URL))
 	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
 	// 两个下游名都绑定到同一密钥：解析链按请求里的名字选下游名。
 	plain := mustAddCandidateService(t, e.store, "mock-gpt", primaryModel)
@@ -418,9 +418,9 @@ func TestChatCompletions_ModelNameReplacement(t *testing.T) {
 
 func TestChatCompletions_CustomHeaderPassthrough(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
-	m := newAIModel("mock-a", e.upstream.URL)
+	m := newProviderModel("mock-a", e.upstream.URL)
 	m.CustomHTTPHeaders = `{"X-Feature":"beta"}`
-	mustCreateAIModel(t, e.store, m)
+	mustCreateProviderModel(t, e.store, m)
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	t.Run("matching value is forwarded", func(t *testing.T) {
@@ -453,7 +453,7 @@ func TestChatCompletions_NonStreamingPassthrough(t *testing.T) {
 	// 其余每个字节（含字段顺序与空白）都必须与上游完全一致。
 	t.Run("200 body is echoed verbatim except the model field", func(t *testing.T) {
 		e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
-		m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+		m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 		svc := mustCreateServiceModel(t, e.store, "Downstream-A")
 		mustAddTarget(t, e.store, svc.ID, m.ID, 0)
 		key, token := mustCreateKey(t, e.store, e.user.ID, 0)
@@ -481,7 +481,7 @@ func TestChatCompletions_NonStreamingPassthrough(t *testing.T) {
 	t.Run("429 status and body are forwarded", func(t *testing.T) {
 		const rateLimitedBody = `{"error":{"message":"rate limited","type":"rate_limit_error"}}`
 		e := newEnv(t, respondConstantJSON(http.StatusTooManyRequests, rateLimitedBody))
-		m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+		m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 		_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 		resp := e.postChat(t, token, reqWithModel("mock-a"), nil)
@@ -516,7 +516,7 @@ func TestChatCompletions_Streaming(t *testing.T) {
 			flusher.Flush()
 		}
 	})
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	key, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postChat(t, token, `{"model":"mock-a","stream":true,"messages":[{"role":"user","content":"hi"}]}`, nil)
@@ -570,7 +570,7 @@ func TestChatCompletions_UpstreamUnreachable(t *testing.T) {
 	deadURL := dead.URL
 	dead.Close()
 
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", deadURL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", deadURL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postChat(t, token, reqWithModel("mock-a"), nil)
@@ -594,13 +594,13 @@ func TestChatCompletions_UpstreamUnreachable(t *testing.T) {
 func TestListModels(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
 
-	mixedCase := mustCreateAIModel(t, e.store, newAIModel("Mock-GPT", e.upstream.URL))
-	dupLower := mustCreateAIModel(t, e.store, newAIModel("mock-gpt", e.upstream.URL))
-	// 注意：AIModel.Enabled 带 `default:true`，GORM 在 Create 时会忽略 false 零值，
-	// 因此禁用必须走 UpdateAIModel 的 map 更新（否则会静默落成启用）。
-	disabled := mustCreateAIModel(t, e.store, newAIModel("mock-disabled", e.upstream.URL))
-	if _, err := e.store.UpdateAIModel(ctx(), disabled.ID, map[string]any{"enabled": false}); err != nil {
-		t.Fatalf("disable ai model: %v", err)
+	mixedCase := mustCreateProviderModel(t, e.store, newProviderModel("Mock-GPT", e.upstream.URL))
+	dupLower := mustCreateProviderModel(t, e.store, newProviderModel("mock-gpt", e.upstream.URL))
+	// 注意：ProviderModel.Enabled 带 `default:true`，GORM 在 Create 时会忽略 false 零值，
+	// 因此禁用必须走 UpdateProviderModel 的 map 更新（否则会静默落成启用）。
+	disabled := mustCreateProviderModel(t, e.store, newProviderModel("mock-disabled", e.upstream.URL))
+	if _, err := e.store.UpdateProviderModel(ctx(), disabled.ID, map[string]any{"enabled": false}); err != nil {
+		t.Fatalf("disable provider model: %v", err)
 	}
 
 	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
@@ -667,7 +667,7 @@ func TestListModels(t *testing.T) {
 
 func TestChatCompletions_UsageLogged(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	key, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postChat(t, token, reqWithModel("mock-a"), nil)

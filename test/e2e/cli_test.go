@@ -98,8 +98,8 @@ func TestE2E_CLI_ClosedLoop(t *testing.T) {
 		}
 	})
 
-	// 2. models create --data @file：解析 id，并直连数据库断言 ai_models 落库。
-	t.Run("2. models create and the row exists in ai_models", func(t *testing.T) {
+	// 2. models create --data @file：解析 id，并直连数据库断言 provider_models 落库。
+	t.Run("2. models create and the row exists in provider_models", func(t *testing.T) {
 		file := cliDataFile(t, "model.json", map[string]any{
 			"provider":   "mock",
 			"model_id":   cliModelID,
@@ -119,11 +119,11 @@ func TestE2E_CLI_ClosedLoop(t *testing.T) {
 		modelRowID = created.ID
 
 		var stored string
-		if err := db.QueryRow(`SELECT model_id FROM ai_models WHERE id = ?`, modelRowID).Scan(&stored); err != nil {
-			t.Fatalf("failed to read ai_models row %d directly: %v", modelRowID, err)
+		if err := db.QueryRow(`SELECT model_id FROM provider_models WHERE id = ?`, modelRowID).Scan(&stored); err != nil {
+			t.Fatalf("failed to read provider_models row %d directly: %v", modelRowID, err)
 		}
 		if stored != cliModelID {
-			t.Errorf("ai_models.model_id expected %q, got %q", cliModelID, stored)
+			t.Errorf("provider_models.model_id expected %q, got %q", cliModelID, stored)
 		}
 	})
 
@@ -171,7 +171,7 @@ func TestE2E_CLI_ClosedLoop(t *testing.T) {
 			"name":    "cli-closedloop-key",
 			"user_id": userRowID,
 			"bindings": []map[string]any{
-				{"ai_model_id": modelRowID, "role": "primary"},
+				{"provider_model_id": modelRowID, "role": "primary"},
 			},
 		})
 		code, out, errOut := runCLI(t, cliBin, gw.baseURL, creds, "keys", "create", "--data", "@"+file)
@@ -181,7 +181,7 @@ func TestE2E_CLI_ClosedLoop(t *testing.T) {
 			t.Fatalf("keys create should return id and an sk- token, got %+v (stdout=%q)", created, out)
 		}
 		if len(created.Bindings) != 1 || created.Bindings[0].AIModelID != modelRowID {
-			t.Errorf("keys create should bind ai_model_id=%d, got %+v", modelRowID, created.Bindings)
+			t.Errorf("keys create should bind provider_model_id=%d, got %+v", modelRowID, created.Bindings)
 		}
 		keyRowID, keyTok = created.ID, created.Token
 		creds.secrets = append(creds.secrets, keyTok)

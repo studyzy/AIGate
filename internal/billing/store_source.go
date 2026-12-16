@@ -74,9 +74,9 @@ func (s *StoreSource) Model(ctx context.Context, modelID uint) (ModelInfo, error
 		return mi, nil
 	}
 
-	m, err := s.store.GetAIModel(ctx, modelID)
+	m, err := s.store.GetProviderModel(ctx, modelID)
 	if err != nil {
-		return ModelInfo{}, fmt.Errorf("get ai model %d: %w", modelID, err)
+		return ModelInfo{}, fmt.Errorf("get provider model %d: %w", modelID, err)
 	}
 	mi = ModelInfo{
 		Currency:        m.Currency,
@@ -102,7 +102,7 @@ func (s *StoreSource) Prices(ctx context.Context, modelID uint) ([]DatedPrice, e
 		return cached, nil
 	}
 
-	rows, err := s.store.ListAIModelPrices(ctx, modelID)
+	rows, err := s.store.ListProviderModelPrices(ctx, modelID)
 	if err != nil {
 		return nil, fmt.Errorf("list prices for model %d: %w", modelID, err)
 	}

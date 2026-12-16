@@ -37,10 +37,10 @@ const decisionSystemOneRequestBody = `{
 func newDecisionEnv(t *testing.T, modelType string, respond func(w http.ResponseWriter, r *http.Request)) (*env, string) {
 	t.Helper()
 	e := newEnv(t, respond)
-	m := newAIModel("up-decision", e.upstream.URL+"/v1")
+	m := newProviderModel("up-decision", e.upstream.URL+"/v1")
 	m.ModelType = modelType
 	m.BillingMode = model.BillingModeInputOnly
-	mustCreateAIModel(t, e.store, m)
+	mustCreateProviderModel(t, e.store, m)
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 	return e, token
 }
@@ -130,11 +130,11 @@ func TestDecisionIngress_NonDecisionModel(t *testing.T) {
 
 func TestDecisionIngress_QuotaExceeded(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, decisionSystemOneReply))
-	m := newAIModel("up-decision", e.upstream.URL+"/v1")
+	m := newProviderModel("up-decision", e.upstream.URL+"/v1")
 	m.ModelType = model.ModelTypeSystemOne
 	m.BillingMode = model.BillingModeInputOnly
 	m.QuotaDay = 100
-	mustCreateAIModel(t, e.store, m)
+	mustCreateProviderModel(t, e.store, m)
 	// 当日已用满 100 token：模型级日配额随即拒绝。
 	if err := e.store.UpsertDailyUsage(ctx(), &model.LLMUsageLog{
 		UserID: e.user.ID, ProviderModelID: m.ID, Model: m.ModelID, PromptTokens: 100,
@@ -200,9 +200,9 @@ func TestDecisionIngress_DecisionsToSystemOne(t *testing.T) {
 // chat 系入口的候选集排除决策协议模型：只剩决策上游时 400，不能落到 GetProvider 的 chat 兜底。
 func TestChatRejectsDecisionModel(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, `{}`))
-	m := newAIModel("up-decision", e.upstream.URL+"/v1")
+	m := newProviderModel("up-decision", e.upstream.URL+"/v1")
 	m.ModelType = model.ModelTypeSystemOne
-	mustCreateAIModel(t, e.store, m)
+	mustCreateProviderModel(t, e.store, m)
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postChat(t, token, `{"model":"up-decision","messages":[{"role":"user","content":"hi"}]}`, nil)
@@ -217,9 +217,9 @@ func TestChatRejectsDecisionModel(t *testing.T) {
 
 func TestMessagesRejectsDecisionModel(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, `{}`))
-	m := newAIModel("up-decision", e.upstream.URL+"/v1")
+	m := newProviderModel("up-decision", e.upstream.URL+"/v1")
 	m.ModelType = model.ModelTypeDecisions
-	mustCreateAIModel(t, e.store, m)
+	mustCreateProviderModel(t, e.store, m)
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postDecision(t, "/v1/messages", token,
@@ -235,9 +235,9 @@ func TestMessagesRejectsDecisionModel(t *testing.T) {
 
 func TestResponsesRejectsDecisionModel(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, `{}`))
-	m := newAIModel("up-decision", e.upstream.URL+"/v1")
+	m := newProviderModel("up-decision", e.upstream.URL+"/v1")
 	m.ModelType = model.ModelTypeSystemOne
-	mustCreateAIModel(t, e.store, m)
+	mustCreateProviderModel(t, e.store, m)
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postDecision(t, "/v1/responses", token, `{"model":"up-decision","input":"hi","store":false}`)
@@ -276,10 +276,10 @@ func TestDecisionIngress_InputOnlyUsage(t *testing.T) {
 // per_token 计费：如实记录上游返回的 completion。
 func TestDecisionIngress_PerTokenUsage(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, decisionSystemOneReply))
-	m := newAIModel("up-decision", e.upstream.URL+"/v1")
+	m := newProviderModel("up-decision", e.upstream.URL+"/v1")
 	m.ModelType = model.ModelTypeSystemOne
 	m.BillingMode = model.BillingModePerToken
-	mustCreateAIModel(t, e.store, m)
+	mustCreateProviderModel(t, e.store, m)
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postDecision(t, "/v1/systemone", token, decisionSystemOneRequestBody)

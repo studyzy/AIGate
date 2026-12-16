@@ -132,26 +132,25 @@ func (a *autoEnv) bindKey(t *testing.T, ids ...uint) (*model.APIKey, string) {
 }
 
 // mustCreateDecisionModel 入库一个决策协议模型（指向决策上游）。
-func (a *autoEnv) mustCreateDecisionModel(t *testing.T, modelID string) *model.AIModel {
+func (a *autoEnv) mustCreateDecisionModel(t *testing.T, modelID string) *model.ProviderModel {
 	t.Helper()
-	m := &model.AIModel{
+	m := &model.ProviderModel{
 		Provider:          "mock-decider",
 		ModelID:           modelID,
 		ModelName:         "name-" + modelID,
 		URL:               a.decision.URL + "/v1",
-		APIKey:            "decider-secret",
 		ModelType:         model.ModelTypeDecisions,
 		CustomHTTPHeaders: "",
 		QuotaDay:          -1,
 		Enabled:           true,
 	}
-	return mustCreateAIModel(t, a.store, m)
+	return mustCreateProviderModel(t, a.store, m)
 }
 
 // mustCreateChatModel 入库一个 chat 模型（指向同一个 mock 上游）。
-func (a *autoEnv) mustCreateChatModel(t *testing.T, modelID string) *model.AIModel {
+func (a *autoEnv) mustCreateChatModel(t *testing.T, modelID string) *model.ProviderModel {
 	t.Helper()
-	return mustCreateAIModel(t, a.store, newAIModel(modelID, a.upstream.URL+"/v1"))
+	return mustCreateProviderModel(t, a.store, newProviderModel(modelID, a.upstream.URL+"/v1"))
 }
 
 // autoPriceTime 是价目快照的生效时刻：取一个过去的固定时间，确保"当前"必然取到它。
@@ -170,7 +169,7 @@ func (a *autoEnv) addPrice(t *testing.T, aiModelID uint, priceMicros int64) {
 		PeakOutputMicros:       priceMicros,
 		OffpeakOutputMicros:    priceMicros,
 	}
-	if err := a.store.CreateAIModelPrice(ctx(), p); err != nil {
+	if err := a.store.CreateProviderModelPrice(ctx(), p); err != nil {
 		t.Fatalf("create model price: %v", err)
 	}
 }
@@ -536,8 +535,8 @@ func TestDecisionStrategyDescribeReferencesProviderModels(t *testing.T) {
 			continue
 		}
 		found = true
-		if !strings.Contains(f.Description, "provider_models") || strings.Contains(f.Description, "ai_models") {
-			t.Fatalf("decision_model_id description = %q, want provider_models", f.Description)
+		if !strings.Contains(f.Description, "provider_models") || strings.Contains(f.Description, "ai_models") { // renamed:asserts-absence
+			t.Fatalf("decision_model_id description = %q, want provider_models and no ai_models", f.Description) // renamed:asserts-absence
 		}
 	}
 	if !found {

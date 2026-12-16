@@ -382,7 +382,7 @@ func TestCountCredentialRefs(t *testing.T) {
 		t.Fatalf("CountCredentialRefs after delete = (%d, %v), want 1", n, err)
 	}
 	// 解除模型引用后归零（删除凭据的前置条件）。
-	if _, err := store.UpdateAIModel(ctx, m.ID, map[string]any{"credential_id": 0}); err != nil {
+	if _, err := store.UpdateProviderModel(ctx, m.ID, map[string]any{"credential_id": 0}); err != nil {
 		t.Fatalf("detach: %v", err)
 	}
 	if n, err := store.CountCredentialRefs(ctx, cred.ID); err != nil || n != 0 {

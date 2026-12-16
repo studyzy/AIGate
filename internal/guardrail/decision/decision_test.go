@@ -137,7 +137,7 @@ func configJSON(t *testing.T, checks []check, maxInputChars int, timeout string)
 	return configJSONForModel(t, 21, checks, maxInputChars, timeout)
 }
 
-// configJSONForModel 用真实的 ai_models.id 构造配置，供集成用例经 Store 取数。
+// configJSONForModel 用真实的 provider_models.id 构造配置，供集成用例经 Store 取数。
 func configJSONForModel(t *testing.T, modelID uint, checks []check, maxInputChars int, timeout string) string {
 	t.Helper()
 	m := map[string]any{"model_id": modelID, "checks": checks}
@@ -668,7 +668,7 @@ func TestDecisionWrongModelTypeInStore(t *testing.T) {
 	store := newIntegrationStore(t)
 	up := newDecisionUpstream(t, predicateAnswers(0.9))
 	modelID := seedDecisionModel(t, store, up.srv.URL+"/v1")
-	if _, err := store.UpdateAIModel(context.Background(), modelID, map[string]any{
+	if _, err := store.UpdateProviderModel(context.Background(), modelID, map[string]any{
 		"model_type": protocol.TypeOpenAICompletions,
 	}); err != nil {
 		t.Fatalf("update model_type: %v", err)
@@ -765,12 +765,11 @@ func newIntegrationStore(t *testing.T) *model.Store {
 // 并按明文 api_key 同时入库一条凭据（上游密钥只经 credential_id 取首条 header 密钥）。
 func seedDecisionModel(t *testing.T, store *model.Store, url string) uint {
 	t.Helper()
-	m := &model.AIModel{
+	m := &model.ProviderModel{
 		Provider:          "test",
 		ModelID:           "decider-1",
 		ModelName:         "decider",
 		URL:               url,
-		APIKey:            "decider-secret",
 		ModelType:         protocol.TypeOpenAIDecisions,
 		CustomHTTPHeaders: `{}`,
 		CompatOptions:     `{}`,
@@ -779,7 +778,7 @@ func seedDecisionModel(t *testing.T, store *model.Store, url string) uint {
 	}
 	cred := &model.Credential{Name: "decider-cred", Enabled: true}
 	if err := cred.SetSecrets([]model.SecretItem{
-		{Key: "Authorization", Value: m.APIKey, Location: model.SecretLocationHeader},
+		{Key: "Authorization", Value: "decider-secret", Location: model.SecretLocationHeader},
 	}); err != nil {
 		t.Fatalf("set credential secrets: %v", err)
 	}
@@ -787,7 +786,7 @@ func seedDecisionModel(t *testing.T, store *model.Store, url string) uint {
 		t.Fatalf("create credential: %v", err)
 	}
 	m.CredentialID = cred.ID
-	if err := store.CreateAIModel(context.Background(), m); err != nil {
+	if err := store.CreateProviderModel(context.Background(), m); err != nil {
 		t.Fatalf("create decision model: %v", err)
 	}
 	return m.ID
@@ -897,7 +896,7 @@ func TestDecisionRealChainSSRF(t *testing.T) {
 
 	// 换成回环 fake 上游，同一条真实 provider 链路应能成功发出 /v1/decisions 请求。
 	up := newDecisionUpstream(t, predicateAnswers(0.9))
-	if _, err := store.UpdateAIModel(context.Background(), modelID, map[string]any{"url": up.srv.URL + "/v1"}); err != nil {
+	if _, err := store.UpdateProviderModel(context.Background(), modelID, map[string]any{"url": up.srv.URL + "/v1"}); err != nil {
 		t.Fatalf("update decision model url: %v", err)
 	}
 	v := mustEvaluate(t, k, cfg, "real chain text")

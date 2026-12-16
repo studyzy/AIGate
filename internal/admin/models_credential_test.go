@@ -93,9 +93,9 @@ func TestCreateModel_WithCredentialRef(t *testing.T) {
 
 	modelID := createModelWithCredential(t, srv, adminToken, "gpt-cred", cred.ID)
 
-	got, err := store.GetAIModel(context.Background(), modelID)
+	got, err := store.GetProviderModel(context.Background(), modelID)
 	if err != nil {
-		t.Fatalf("GetAIModel: %v", err)
+		t.Fatalf("GetProviderModel: %v", err)
 	}
 	if got.CredentialID != cred.ID {
 		t.Fatalf("persisted credential_id = %d, want %d", got.CredentialID, cred.ID)
@@ -137,7 +137,7 @@ func TestUpdateModel_CredentialRef(t *testing.T) {
 	modelID := createModel(t, srv, adminToken, "gpt-update-cred", model.ModelTypeOpenAI)
 
 	ctx := context.Background()
-	if m, err := store.GetAIModel(ctx, modelID); err != nil || m.CredentialID != 0 {
+	if m, err := store.GetProviderModel(ctx, modelID); err != nil || m.CredentialID != 0 {
 		t.Fatalf("initial credential_id = %v (err=%v), want 0", m, err)
 	}
 
@@ -147,7 +147,7 @@ func TestUpdateModel_CredentialRef(t *testing.T) {
 	if resp := mustDecode[modelCredResp](t, raw); resp.CredentialID != cred.ID {
 		t.Fatalf("update response credential_id = %d, want %d", resp.CredentialID, cred.ID)
 	}
-	if m, err := store.GetAIModel(ctx, modelID); err != nil || m.CredentialID != cred.ID {
+	if m, err := store.GetProviderModel(ctx, modelID); err != nil || m.CredentialID != cred.ID {
 		t.Fatalf("persisted credential_id after update = %v (err=%v), want %d", m, err, cred.ID)
 	}
 
@@ -161,7 +161,7 @@ func TestUpdateModel_CredentialRef(t *testing.T) {
 		map[string]any{"credential_id": 999999},
 	)
 	assertStatus(t, status, http.StatusBadRequest, raw)
-	if m, _ := store.GetAIModel(ctx, modelID); m.CredentialID != cred.ID {
+	if m, _ := store.GetProviderModel(ctx, modelID); m.CredentialID != cred.ID {
 		t.Fatalf("invalid update changed credential_id: %d", m.CredentialID)
 	}
 
@@ -279,7 +279,7 @@ func TestModelCredential_DecryptFailureFailsRequest(t *testing.T) {
 }
 
 // TestCreateModel_StoresNoAPIKey 覆盖模型行不再保存任何上游密钥（BYOK 与模型自带 key 均已删除）：
-// 直读原始列必须为空串，上游密钥只经 credential_id 引用。
+// provider_models 上根本没有密钥列，上游密钥只经 credential_id 引用。
 func TestCreateModel_StoresNoAPIKey(t *testing.T) {
 	srv, _, dsn, adminToken := credServer(t)
 	withTestMasterKey(t, testMasterKey)
@@ -287,11 +287,18 @@ func TestCreateModel_StoresNoAPIKey(t *testing.T) {
 	modelID := createModel(t, srv, adminToken, "gpt-enc-row", model.ModelTypeOpenAI)
 
 	db := openRawDB(t, dsn)
-	var row model.AIModel
+	var row model.ProviderModel
 	if err := db.First(&row, modelID).Error; err != nil {
 		t.Fatalf("read raw model row: %v", err)
 	}
-	if row.APIKey != "" {
-		t.Fatalf("model row must not persist an api_key, got %q", row.APIKey)
+	// 列级断言：即使有人把密钥写进别的字段，这条也不会通过。
+	var cols int
+	if err := db.Raw(
+		"SELECT COUNT(*) FROM pragma_table_info('provider_models') WHERE name IN ('api_key','user_key_required')",
+	).Scan(&cols).Error; err != nil {
+		t.Fatalf("inspect provider_models columns: %v", err)
+	}
+	if cols != 0 {
+		t.Fatalf("provider_models still carries %d removed secret column(s)", cols)
 	}
 }

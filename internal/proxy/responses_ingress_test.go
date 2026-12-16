@@ -42,9 +42,9 @@ const okResponsesBody = `{"id":"resp_upstream_1","object":"response","model":"mo
 	`"content":[{"type":"output_text","text":"native answer"}]}],` +
 	`"usage":{"input_tokens":4,"output_tokens":6,"total_tokens":10}}`
 
-// newResponsesAIModel 构造一个 openai-responses 类型的上游模型（未入库）。
-func newResponsesAIModel(modelID, upstreamURL string) *model.AIModel {
-	m := newAIModel(modelID, upstreamURL)
+// newResponsesProviderModel 构造一个 openai-responses 类型的上游模型（未入库）。
+func newResponsesProviderModel(modelID, upstreamURL string) *model.ProviderModel {
+	m := newProviderModel(modelID, upstreamURL)
 	m.ModelType = model.ModelTypeResponses
 	// Responses 上游路径已含 /v1，baseURL 直接拼接 /responses。
 	m.URL = upstreamURL + "/v1"
@@ -155,7 +155,7 @@ func waitUpstreamBody(t *testing.T, e *env, want int) map[string]any {
 
 func TestResponsesIngress_BasicCompletion(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, responsesOKChatBody))
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postResponses(t, token, `{"model":"mock-a","input":"hi"}`)
@@ -204,7 +204,7 @@ func TestResponsesIngress_BasicCompletion(t *testing.T) {
 
 func TestResponsesIngress_MissingAPIKey(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, responsesOKChatBody))
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	t.Run("no Authorization header", func(t *testing.T) {
@@ -234,7 +234,7 @@ func TestResponsesIngress_MissingAPIKey(t *testing.T) {
 
 func TestResponsesIngress_QuotaExceeded(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, responsesOKChatBody))
-	m := mustCreateAIModel(t, e.store, newAIModel("quota-m", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("quota-m", e.upstream.URL))
 	key, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	// 预置一条该密钥的用量，使密钥级 day=1 限额立即超限。
@@ -278,7 +278,7 @@ func TestResponsesIngress_QuotaExceeded(t *testing.T) {
 // （直通路径不经 chat 转换，第 6 步不参与）。
 func TestResponsesIngress_KeyMaxTokensCap(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, responsesOKChatBody))
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	const keyLimit = 16
 	// 显式不限的组：排除全局默认配额规则对本用例的干扰（否则请求会在上游前被拦下或改值）。
 	unlimited := &model.Group{Name: "responses-unlimited", TokenQuotaRules: `[]`}
@@ -336,7 +336,7 @@ const upstreamErrorBody = `{"error":{"message":"max_tokens: 999999 exceeds the m
 // 也造成「同一请求流式与非流式行为不一致」。
 func TestResponsesIngress_UpstreamErrorBodyPassedThrough(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusBadRequest, upstreamErrorBody))
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postResponses(t, token, `{"model":"mock-a","input":"hi"}`)
@@ -358,7 +358,7 @@ func TestResponsesIngress_UpstreamErrorWithoutBody(t *testing.T) {
 	e := newEnv(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable) // 无 body
 	})
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postResponses(t, token, `{"model":"mock-a","input":"hi"}`)
@@ -401,7 +401,7 @@ func TestResponsesIngress_UpstreamErrorWithoutBody(t *testing.T) {
 //	  直接缺失，本用例变红——那时兜底压制才是唯一在起作用的一道。
 func TestResponsesIngress_ChatUpstreamCapOnlyOnce(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, responsesOKChatBody))
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	const keyLimit = 16
 	unlimited := &model.Group{Name: "responses-chat-cap", TokenQuotaRules: `[]`}
 	if err := e.store.CreateGroup(ctx(), unlimited); err != nil {
@@ -433,7 +433,7 @@ func TestResponsesIngress_ChatUpstreamCapOnlyOnce(t *testing.T) {
 
 func TestResponsesIngress_PassthroughToResponsesUpstream(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okResponsesBody))
-	m := mustCreateAIModel(t, e.store, newResponsesAIModel("mock-responses", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newResponsesProviderModel("mock-responses", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postResponses(t, token, `{"model":"mock-responses","input":"hi","store":true}`)
@@ -475,7 +475,7 @@ func TestResponsesIngress_PassthroughToResponsesUpstream(t *testing.T) {
 // 因此只有「§5.4.1 第 4 步对 Responses 形态 body 压制」能把它收敛到上限。
 func TestResponsesIngress_PassthroughCapsMaxOutputTokens(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okResponsesBody))
-	m := mustCreateAIModel(t, e.store, newResponsesAIModel("mock-responses", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newResponsesProviderModel("mock-responses", e.upstream.URL))
 	unlimited := &model.Group{Name: "responses-passthrough-unlimited", TokenQuotaRules: `[]`}
 	if err := e.store.CreateGroup(ctx(), unlimited); err != nil {
 		t.Fatalf("create group: %v", err)
@@ -518,7 +518,7 @@ func TestResponsesIngress_PassthroughCapsMaxOutputTokens(t *testing.T) {
 // 因此改写而不是保留；background:true 的完整验收见 responses_background_test.go。
 func TestResponsesIngress_BackgroundAbsentIsSynchronous(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, responsesOKChatBody))
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	for name, body := range map[string]string{
@@ -566,7 +566,7 @@ func respondChatSSE() func(http.ResponseWriter, *http.Request) {
 
 func TestResponsesIngress_Streaming(t *testing.T) {
 	e := newEnv(t, respondChatSSE())
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postResponses(t, token, `{"model":"mock-a","input":"hi","stream":true}`)
@@ -648,7 +648,7 @@ func TestResponsesIngress_StreamingWithoutDeltas_stillCompletes(t *testing.T) {
 		_, _ = w.Write([]byte("data: [DONE]\n\n"))
 		w.(http.Flusher).Flush()
 	})
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postResponses(t, token, `{"model":"mock-a","input":"hi","stream":true}`)
@@ -696,7 +696,7 @@ func TestResponsesIngress_StreamingPassthroughKeepsUpstreamDone(t *testing.T) {
 		_, _ = w.Write([]byte(responsesSSEStream + "data: [DONE]\n\n"))
 		w.(http.Flusher).Flush()
 	})
-	m := mustCreateAIModel(t, e.store, newResponsesAIModel("mock-responses", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newResponsesProviderModel("mock-responses", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postResponses(t, token, `{"model":"mock-responses","input":"hi","stream":true}`)
@@ -723,7 +723,7 @@ func TestResponsesIngress_StreamingPassthrough(t *testing.T) {
 		_, _ = w.Write([]byte(responsesSSEStream))
 		w.(http.Flusher).Flush()
 	})
-	m := mustCreateAIModel(t, e.store, newResponsesAIModel("mock-responses", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newResponsesProviderModel("mock-responses", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postResponses(t, token, `{"model":"mock-responses","input":"hi","stream":true}`)

@@ -178,9 +178,9 @@ func TestUserKeyModel_API(t *testing.T) {
 	}
 
 	// 库侧也已无该列：直接按 id 读回不含 BYOK 语义（Enabled 等常规字段仍可用）。
-	stored, err := store.GetAIModel(context.Background(), m.ID)
+	stored, err := store.GetProviderModel(context.Background(), m.ID)
 	if err != nil {
-		t.Fatalf("GetAIModel: %v", err)
+		t.Fatalf("GetProviderModel: %v", err)
 	}
 	if stored.ModelID != "byok-model" {
 		t.Fatalf("stored model_id = %q", stored.ModelID)

@@ -59,7 +59,7 @@ const (
 	matrixIngressResponses = "responses"
 )
 
-// 上游协议标识（取值即 ai_models.model_type，见 internal/protocol）。
+// 上游协议标识（取值即 provider_models.model_type，见 internal/protocol）。
 const (
 	matrixUpstreamChat      = model.ModelTypeOpenAI
 	matrixUpstreamAnthropic = model.ModelTypeAnthropic
@@ -96,11 +96,11 @@ type matrixUpstream struct {
 	name string
 	// paths 是本协议在 mock 上落地的路径；请求打到别的路径即判定为矩阵错位。
 	paths []string
-	// apiModel 把 mock 地址换算成该协议在 ai_models.url 里应填的值。
+	// apiModel 把 mock 地址换算成该协议在 provider_models.url 里应填的值。
 	//
 	// 关键约定：Provider 一律在「配置的 URL」后**直接拼接**自己的路径
 	// （provider 各 baseURL 的 TrimRight(apiBase, "/") + 路径），URL 不会被补 /v1；
-	// 而 ai_models.model_type 的常量注释约定「OpenAI 兼容端点 URL 含 /v1」，
+	// 而 provider_models.model_type 的常量注释约定「OpenAI 兼容端点 URL 含 /v1」，
 	// 即配置值本来就带 /v1。故这里从 mock 地址剥掉「/v1 + 协议路径」得到配置值，
 	// 拼回去正好命中 mock。写错约定（例如多塞一个 /v1）会让请求落到 /v1/v1/...，
 	// mock 回 404，该格立刻变红——这正是本用例要暴露的路径错位。
@@ -398,9 +398,9 @@ func TestMatrix_AllNineCells(t *testing.T) {
 	modelIDs := make(map[string]string, len(matrixUpstreams))
 	for _, up := range matrixUpstreams {
 		modelID := "up-" + up.name
-		m := newAIModel(modelID, up.apiModel(upstream.url))
+		m := newProviderModel(modelID, up.apiModel(upstream.url))
 		m.ModelType = up.name
-		mustCreateAIModel(t, e.store, m)
+		mustCreateProviderModel(t, e.store, m)
 		_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 		modelIDs[up.name] = modelID
 		tokens[up.name] = token

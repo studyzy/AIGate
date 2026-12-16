@@ -181,10 +181,10 @@ func TestDecisionMatrix_FourCells(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.ingress.name, func(t *testing.T) {
 			e := newEnv(t, upstream)
-			m := newAIModel("up-"+tc.upstreamType, e.upstream.URL+"/v1")
+			m := newProviderModel("up-"+tc.upstreamType, e.upstream.URL+"/v1")
 			m.ModelType = tc.upstreamType
 			m.BillingMode = model.BillingModeInputOnly
-			mustCreateAIModel(t, e.store, m)
+			mustCreateProviderModel(t, e.store, m)
 			_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 			resp := e.postDecision(t, tc.ingress.path, token, fmt.Sprintf(tc.ingress.bodyFmt, m.ModelID))

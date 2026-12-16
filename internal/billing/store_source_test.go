@@ -42,12 +42,12 @@ func newTestStore(t *testing.T) *model.Store {
 func TestStoreSource_ModelAndPriceCaches(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
-	m := &model.AIModel{ModelID: "m", URL: "https://x", Currency: "CNY", EnablePeakPricing: true, UseUpstreamCost: true}
-	if err := store.CreateAIModel(ctx, m); err != nil {
+	m := &model.ProviderModel{ModelID: "m", URL: "https://x", Currency: "CNY", EnablePeakPricing: true, UseUpstreamCost: true}
+	if err := store.CreateProviderModel(ctx, m); err != nil {
 		t.Fatal(err)
 	}
 	at := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
-	if err := store.CreateAIModelPrice(ctx, &model.AIModelPrice{ProviderModelID: m.ID, Currency: "CNY",
+	if err := store.CreateProviderModelPrice(ctx, &model.AIModelPrice{ProviderModelID: m.ID, Currency: "CNY",
 		EffectiveAt: at, PeakOutputMicros: 8_000_000}); err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func TestStoreSource_ModelAndPriceCaches(t *testing.T) {
 		t.Fatalf("prices = %d", len(first))
 	}
 	// 不失效：仍返回缓存
-	store.CreateAIModelPrice(ctx, &model.AIModelPrice{ProviderModelID: m.ID, Currency: "CNY",
+	store.CreateProviderModelPrice(ctx, &model.AIModelPrice{ProviderModelID: m.ID, Currency: "CNY",
 		EffectiveAt: at.Add(time.Hour), PeakOutputMicros: 9_000_000})
 	if cached, _ := src.Prices(ctx, m.ID); len(cached) != 1 {
 		t.Fatalf("cache should still hold 1, got %d", len(cached))
@@ -75,7 +75,7 @@ func TestStoreSource_ModelAndPriceCaches(t *testing.T) {
 func TestStoreSource_PriceScheduleParsed(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
-	if err := store.CreateAIModelPrice(ctx, &model.AIModelPrice{ProviderModelID: 1, Currency: "CNY",
+	if err := store.CreateProviderModelPrice(ctx, &model.AIModelPrice{ProviderModelID: 1, Currency: "CNY",
 		EffectiveAt: time.Now().UTC(),
 		PeakHours:   `{"timezone":"Asia/Shanghai","windows":[{"days":[1],"start":"09:00","end":"12:00"}]}`}); err != nil {
 		t.Fatal(err)
@@ -113,7 +113,7 @@ func TestStoreSource_InvalidateModelClearsRowAndPrices(t *testing.T) {
 	ctx := context.Background()
 	at := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	for _, id := range []string{"a", "b"} {
-		if err := store.CreateAIModel(ctx, &model.AIModel{ModelID: id, URL: "https://x", Currency: "CNY"}); err != nil {
+		if err := store.CreateProviderModel(ctx, &model.ProviderModel{ModelID: id, URL: "https://x", Currency: "CNY"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -122,7 +122,7 @@ func TestStoreSource_InvalidateModelClearsRowAndPrices(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, mid := range []uint{1, 2} {
-		if err := store.CreateAIModelPrice(ctx, &model.AIModelPrice{ProviderModelID: mid, Currency: "CNY",
+		if err := store.CreateProviderModelPrice(ctx, &model.AIModelPrice{ProviderModelID: mid, Currency: "CNY",
 			EffectiveAt: at, PeakOutputMicros: 1_000_000}); err != nil {
 			t.Fatal(err)
 		}
@@ -134,10 +134,10 @@ func TestStoreSource_InvalidateModelClearsRowAndPrices(t *testing.T) {
 	}
 
 	// 改模型行的计价开关并追加价目，失效前必须仍读缓存。
-	if _, err := store.UpdateAIModel(ctx, 1, map[string]any{"currency": "USD"}); err != nil {
+	if _, err := store.UpdateProviderModel(ctx, 1, map[string]any{"currency": "USD"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.CreateAIModelPrice(ctx, &model.AIModelPrice{ProviderModelID: 1, Currency: "USD",
+	if err := store.CreateProviderModelPrice(ctx, &model.AIModelPrice{ProviderModelID: 1, Currency: "USD",
 		EffectiveAt: at.Add(time.Hour), PeakOutputMicros: 2_000_000}); err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +251,7 @@ func TestStoreSource_MissingModelAndBrokenSchedule(t *testing.T) {
 	}
 
 	at := time.Now().UTC()
-	if err := store.CreateAIModelPrice(ctx, &model.AIModelPrice{ProviderModelID: 7, Currency: "CNY",
+	if err := store.CreateProviderModelPrice(ctx, &model.AIModelPrice{ProviderModelID: 7, Currency: "CNY",
 		EffectiveAt: at, PeakHours: `{"timezone":`}); err != nil {
 		t.Fatal(err)
 	}

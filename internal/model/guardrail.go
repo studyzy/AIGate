@@ -335,7 +335,7 @@ func validateGuardrailBindings(bindings []GuardrailBinding) error {
 
 // ensureGuardrailTargetExists 校验 model/key 绑定的目标行存在（site 无需校验）。
 //
-// model 作用域的目标是下游 service_models.id，不是上游 ai_models.id。
+// model 作用域的目标是下游 service_models.id，不是上游 provider_models.id。
 func ensureGuardrailTargetExists(tx *gorm.DB, b GuardrailBinding) error {
 	switch b.Scope {
 	case GuardrailScopeModel:

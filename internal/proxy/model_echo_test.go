@@ -31,7 +31,7 @@ import (
 // TestChatResponseEchoesDownstreamName 覆盖 chat 非流式响应体的 model 回显。
 func TestChatResponseEchoesDownstreamName(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
-	m := mustCreateAIModel(t, e.store, newAIModel("up-chat", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("up-chat", e.upstream.URL))
 	svc := mustCreateServiceModel(t, e.store, "Public-Chat")
 	mustAddTarget(t, e.store, svc.ID, m.ID, 0)
 	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
@@ -79,7 +79,7 @@ func TestChatStreamEchoesDownstreamName(t *testing.T) {
 			}
 		}
 	})
-	m := mustCreateAIModel(t, e.store, newAIModel("up-stream", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("up-stream", e.upstream.URL))
 	svc := mustCreateServiceModel(t, e.store, "Public-Stream")
 	mustAddTarget(t, e.store, svc.ID, m.ID, 0)
 	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
@@ -136,7 +136,7 @@ func TestAnthropicStreamEchoesDownstreamName(t *testing.T) {
 			}
 		}
 	})
-	m := mustCreateAIModel(t, e.store, newAnthropicAIModel("claude-up", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newAnthropicProviderModel("claude-up", e.upstream.URL))
 	svc := mustCreateServiceModel(t, e.store, "Public-Anthropic")
 	mustAddTarget(t, e.store, svc.ID, m.ID, 0)
 	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
@@ -194,7 +194,7 @@ func TestAnthropicStreamEchoSurvivesSplitReads(t *testing.T) {
 				}
 			}
 		})
-		m := mustCreateAIModel(t, e.store, newAnthropicAIModel("claude-up", e.upstream.URL))
+		m := mustCreateProviderModel(t, e.store, newAnthropicProviderModel("claude-up", e.upstream.URL))
 		svc := mustCreateServiceModel(t, e.store, "Split-Anthropic")
 		mustAddTarget(t, e.store, svc.ID, m.ID, 0)
 		key, token := mustCreateKey(t, e.store, e.user.ID, 0)

@@ -147,7 +147,7 @@ func findGroupByName(groups []model.Group, name string) *model.Group {
 	return nil
 }
 
-func findProviderModel(models []model.AIModel, modelID string) *model.AIModel {
+func findProviderModel(models []model.ProviderModel, modelID string) *model.ProviderModel {
 	for i := range models {
 		if models[i].ModelID == modelID {
 			return &models[i]
@@ -226,9 +226,9 @@ func TestImportFiveSegments(t *testing.T) {
 	}
 
 	// 2) 上游模型：引用凭据、不再保存任何模型自带密钥。
-	models, err := store.ListAIModels(ctx)
+	models, err := store.ListProviderModels(ctx)
 	if err != nil {
-		t.Fatalf("ListAIModels: %v", err)
+		t.Fatalf("ListProviderModels: %v", err)
 	}
 	m1 := findProviderModel(models, "m1")
 	if m1 == nil {
@@ -239,9 +239,6 @@ func TestImportFiveSegments(t *testing.T) {
 	}
 	if m1.CredentialID != credentials[0].ID {
 		t.Fatalf("m1.credential_id = %d, want %d", m1.CredentialID, credentials[0].ID)
-	}
-	if m1.APIKey != "" {
-		t.Fatalf("m1.api_key should stay empty, got %q", m1.APIKey)
 	}
 	if m1.QuotaDay != -1 || !m1.Enabled {
 		t.Fatalf("m1 quota_day=%d enabled=%v, want -1/true", m1.QuotaDay, m1.Enabled)
@@ -319,9 +316,9 @@ func TestImportCredentialsBeforeProviderModels(t *testing.T) {
 	if err != nil || len(credentials) != 1 {
 		t.Fatalf("credentials = %+v, err = %v", credentials, err)
 	}
-	models, err := store.ListAIModels(ctx)
+	models, err := store.ListProviderModels(ctx)
 	if err != nil {
-		t.Fatalf("ListAIModels: %v", err)
+		t.Fatalf("ListProviderModels: %v", err)
 	}
 	if len(models) != 1 {
 		t.Fatalf("models = %+v, want only the resolvable one", models)
@@ -355,7 +352,7 @@ func TestImportIdempotency(t *testing.T) {
 	groups, _ := store.ListGroups(ctx)
 	users, _ := store.ListUsers(ctx)
 	credentials, _ := store.ListCredentials(ctx)
-	models, _ := store.ListAIModels(ctx)
+	models, _ := store.ListProviderModels(ctx)
 	services, _ := store.ListServiceModels(ctx)
 	keys, _ := store.ListAPIKeys(ctx)
 	targets := 0
@@ -439,7 +436,7 @@ func TestImportDryRun(t *testing.T) {
 	groups, _ := store.ListGroups(ctx)
 	users, _ := store.ListUsers(ctx)
 	credentials, _ := store.ListCredentials(ctx)
-	models, _ := store.ListAIModels(ctx)
+	models, _ := store.ListProviderModels(ctx)
 	services, _ := store.ListServiceModels(ctx)
 	keys, _ := store.ListAPIKeys(ctx)
 	if len(groups) != 0 || len(credentials) != 0 || len(models) != 0 || len(services) != 0 || len(keys) != 0 {
@@ -826,7 +823,7 @@ func TestImport_AcceptsOpenAIResponsesModelType(t *testing.T) {
 	if want := (importSummaryResp{Created: 1}); resp.Summary != want {
 		t.Fatalf("summary = %+v, want %+v", resp.Summary, want)
 	}
-	models, err := store.ListAIModels(ctx)
+	models, err := store.ListProviderModels(ctx)
 	if err != nil || len(models) != 1 {
 		t.Fatalf("responses model not persisted: models=%+v err=%v", models, err)
 	}

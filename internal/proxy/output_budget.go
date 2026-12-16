@@ -17,7 +17,7 @@ import "aigate/internal/model"
 
 // 本文件：把「模型配置里声明的输出/上下文上限」变成真实的转发约束。
 //
-// 背景：ai_models.context_window / max_output_tokens 原先只是展示字段，不参与转发；
+// 背景：provider_models.context_window / max_output_tokens 原先只是展示字段，不参与转发；
 // 客户端（如 Codex）会按模型能力自报 max_output_tokens，一旦管理端把它配成远超上游
 // 实际能力的值（例如 1024000），上游就会直接 400（max_tokens 超限 / 输入+输出超窗口），
 // 而网关只会看到一个笼统的 400。这里在转发前做两道收敛：

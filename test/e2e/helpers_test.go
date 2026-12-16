@@ -236,7 +236,7 @@ type createKeyResponse struct {
 	Token            string `json:"token"`
 	ProxyTokenPrefix string `json:"proxy_token_prefix"`
 	Bindings         []struct {
-		AIModelID int64 `json:"ai_model_id"`
+		AIModelID int64 `json:"provider_model_id"`
 		HasKey    bool  `json:"has_key"`
 	} `json:"bindings"`
 }
@@ -452,7 +452,7 @@ func createPrice(t *testing.T, baseURL string, modelID int64, payload map[string
 
 	var out struct {
 		ID        int64 `json:"id"`
-		AIModelID int64 `json:"ai_model_id"`
+		AIModelID int64 `json:"provider_model_id"`
 	}
 	adminCLI(t, requireEnv(t, envCLIBinKey), baseURL, &out,
 		"prices", "create", "--id", fmt.Sprintf("%d", modelID),

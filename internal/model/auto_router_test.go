@@ -20,28 +20,27 @@ import (
 )
 
 // ListKeyCandidates 的候选口径必须与 /v1/models 的可见集一致（见 design §7.1）：
-// 只含已启用、且 user_key_required 模型确实带绑定密钥的绑定，按 sort_order 升序。
+// 只含已启用的模型，按 sort_order 升序。
 func TestListKeyCandidates_MatchesVisibleSet(t *testing.T) {
 	store := newTestStore(t)
 	ctx := testCtx()
 
 	owner := mustCreateUser(t, store, "owner")
 
-	primary := mustCreateAIModel(t, store, "primary-model")
-	cheap := mustCreateAIModel(t, store, "cheap-model")
+	primary := mustCreateProviderModel(t, store, "primary-model")
+	cheap := mustCreateProviderModel(t, store, "cheap-model")
 
 	// 已禁用：两侧都不该出现。
-	disabled := mustCreateAIModel(t, store, "disabled-model")
-	if _, err := store.UpdateAIModel(ctx, disabled.ID, map[string]any{"enabled": false}); err != nil {
+	disabled := mustCreateProviderModel(t, store, "disabled-model")
+	if _, err := store.UpdateProviderModel(ctx, disabled.ID, map[string]any{"enabled": false}); err != nil {
 		t.Fatalf("disable model: %v", err)
 	}
 
-	// user_key_required 且绑定行无密钥：可被 ResolveModelForKey 匹配到，但解析必然
-	// 失败（ErrBindingKeyMissing）。候选池必须跳过它，否则决策模型会选中一个随后报错的目标。
-	needsKey := newTestAIModel("needs-key-model")
-	needsKey.UserKeyRequired = true
-	if err := store.CreateAIModel(ctx, needsKey); err != nil {
-		t.Fatalf("create user_key_required model: %v", err)
+	// 已启用但没有任何凭据：仍是可解析候选（CredentialID=0 表示本地上游无需鉴权），
+	// 因此必须进候选池——「缺凭据」不再是候选池的过滤条件。
+	needsKey := newTestProviderModel("no-credential-model")
+	if err := store.CreateProviderModel(ctx, needsKey); err != nil {
+		t.Fatalf("create credential-less model: %v", err)
 	}
 
 	key, _ := mustCreateAPIKey(t, store, owner.ID,
@@ -60,7 +59,8 @@ func TestListKeyCandidates_MatchesVisibleSet(t *testing.T) {
 	for _, c := range cands {
 		got = append(got, c.ModelID)
 	}
-	want := []string{"primary-model", "cheap-model"} // 按 sort_order：0 然后 5
+	// sort_order 升序：0(primary) → 5(cheap) → 6(no-credential)。
+	want := []string{"primary-model", "cheap-model", "no-credential-model"}
 	if len(got) != len(want) {
 		t.Fatalf("candidates = %v, want %v", got, want)
 	}
@@ -80,9 +80,9 @@ func TestListKeyCandidates_MatchesVisibleSet(t *testing.T) {
 			len(infos), len(cands))
 	}
 	for i := range infos {
-		if infos[i].AIModelID != cands[i].AIModelID {
+		if infos[i].AIModelID != cands[i].ProviderModelID {
 			t.Fatalf("pool mismatch at %d: models api %d, candidates %d",
-				i, infos[i].AIModelID, cands[i].AIModelID)
+				i, infos[i].AIModelID, cands[i].ProviderModelID)
 		}
 	}
 
@@ -92,25 +92,22 @@ func TestListKeyCandidates_MatchesVisibleSet(t *testing.T) {
 	}
 }
 
-// user_key_required 且绑定行**有**密钥的模型应当进候选池（它确实可解析）。
-func TestListKeyCandidates_IncludesUserKeyRequiredWithKey(t *testing.T) {
+// 引用凭据的模型同样进候选池（凭据是否可用只在解析时判定，不进候选池口径）。
+func TestListKeyCandidates_IncludesCredentialModel(t *testing.T) {
 	store := newTestStore(t)
 	ctx := testCtx()
 
 	owner := mustCreateUser(t, store, "owner")
-	primary := mustCreateAIModel(t, store, "primary-model")
+	primary := mustCreateProviderModel(t, store, "primary-model")
 
-	needsKey := newTestAIModel("needs-key-model")
-	needsKey.UserKeyRequired = true
-	if err := store.CreateAIModel(ctx, needsKey); err != nil {
-		t.Fatalf("create user_key_required model: %v", err)
+	withCred := newTestProviderModel("with-credential-model")
+	if err := store.CreateProviderModel(ctx, withCred); err != nil {
+		t.Fatalf("create credential model: %v", err)
 	}
 
-	withKey := binding(needsKey.ID, model.ModelRoleFallback, 3)
-	withKey.APIKey = "sk-user-provided"
 	key, _ := mustCreateAPIKey(t, store, owner.ID,
 		binding(primary.ID, model.ModelRolePrimary, 0),
-		withKey,
+		binding(withCred.ID, model.ModelRoleFallback, 3),
 	)
 
 	cands, err := store.ListKeyCandidates(ctx, key.ID)
@@ -129,8 +126,8 @@ func TestResolvePrimaryForKey_IgnoresRequestedName(t *testing.T) {
 	ctx := testCtx()
 
 	owner := mustCreateUser(t, store, "owner")
-	primary := mustCreateAIModel(t, store, "primary-model")
-	cheap := mustCreateAIModel(t, store, "cheap-model")
+	primary := mustCreateProviderModel(t, store, "primary-model")
+	cheap := mustCreateProviderModel(t, store, "cheap-model")
 	key, _ := mustCreateAPIKey(t, store, owner.ID,
 		binding(primary.ID, model.ModelRolePrimary, 0),
 		binding(cheap.ID, model.ModelRoleFallback, 5),

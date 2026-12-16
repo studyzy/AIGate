@@ -42,16 +42,27 @@ func newInternalCallStore(t *testing.T) *model.Store {
 	return store
 }
 
-// insertInternalCallModel 入库一条模型（同时按明文 api_key 入库一条凭据），返回自增 ID。
-// 上游密钥只经 credential_id 实时取凭据首条 header 密钥，模型自身 api_key 已不参与解析。
-func insertInternalCallModel(t *testing.T, store *model.Store, mut func(*model.AIModel)) uint {
+// insertInternalCallModel 入库一条模型（同时以默认明文密钥入库一条凭据），返回自增 ID。
+// 上游密钥只经 credential_id 实时取凭据首条 header 密钥，模型行已不保存任何密钥。
+func insertInternalCallModel(t *testing.T, store *model.Store, mut func(*model.ProviderModel)) uint {
 	t.Helper()
-	m := &model.AIModel{
+	return insertInternalCallModelSecret(t, store, "sk-internalcall-test", mut)
+}
+
+// insertInternalCallModelSecret 与 insertInternalCallModel 同形，但显式指定凭据里的明文密钥。
+// 需要断言「解析出的 key 来自凭据」的用例用它把不同密钥区分开。
+func insertInternalCallModelSecret(
+	t *testing.T,
+	store *model.Store,
+	secret string,
+	mut func(*model.ProviderModel),
+) uint {
+	t.Helper()
+	m := &model.ProviderModel{
 		Provider:    "test-provider",
 		ModelID:     "judge-model",
 		ModelName:   "judge-model",
 		URL:         "http://127.0.0.1:1/v1",
-		APIKey:      "sk-internalcall-test",
 		ModelType:   protocol.TypeOpenAICompletions,
 		BillingMode: model.BillingModePerToken,
 		Enabled:     true,
@@ -61,7 +72,7 @@ func insertInternalCallModel(t *testing.T, store *model.Store, mut func(*model.A
 	}
 	cred := &model.Credential{Name: "cred-" + m.ModelID, Enabled: true}
 	if err := cred.SetSecrets([]model.SecretItem{
-		{Key: "Authorization", Value: m.APIKey, Location: model.SecretLocationHeader},
+		{Key: "Authorization", Value: secret, Location: model.SecretLocationHeader},
 	}); err != nil {
 		t.Fatalf("set credential secrets: %v", err)
 	}
@@ -69,15 +80,15 @@ func insertInternalCallModel(t *testing.T, store *model.Store, mut func(*model.A
 		t.Fatalf("create credential: %v", err)
 	}
 	m.CredentialID = cred.ID
-	// AIModel.Enabled 带 gorm default:true，Create 时 false 会被默认值替换；
+	// ProviderModel.Enabled 带 gorm default:true，Create 时 false 会被默认值替换；
 	// 停用模型只能建好后再更新（与数据面管理模型的方式一致）。
 	wantDisabled := !m.Enabled
-	if err := store.CreateAIModel(context.Background(), m); err != nil {
-		t.Fatalf("create ai model: %v", err)
+	if err := store.CreateProviderModel(context.Background(), m); err != nil {
+		t.Fatalf("create provider model: %v", err)
 	}
 	if wantDisabled {
-		if _, err := store.UpdateAIModel(context.Background(), m.ID, map[string]any{"enabled": false}); err != nil {
-			t.Fatalf("disable ai model: %v", err)
+		if _, err := store.UpdateProviderModel(context.Background(), m.ID, map[string]any{"enabled": false}); err != nil {
+			t.Fatalf("disable provider model: %v", err)
 		}
 	}
 	return m.ID
@@ -89,11 +100,11 @@ func TestResolveChatModelRejects(t *testing.T) {
 
 	cases := []struct {
 		name string
-		mut  func(*model.AIModel)
+		mut  func(*model.ProviderModel)
 	}{
-		{"disabled", func(m *model.AIModel) { m.Enabled = false }},
-		{"decision protocol", func(m *model.AIModel) { m.ModelType = protocol.TypeOpenAIDecisions }},
-		{"systemone protocol", func(m *model.AIModel) { m.ModelType = protocol.TypeSystemOne }},
+		{"disabled", func(m *model.ProviderModel) { m.Enabled = false }},
+		{"decision protocol", func(m *model.ProviderModel) { m.ModelType = protocol.TypeOpenAIDecisions }},
+		{"systemone protocol", func(m *model.ProviderModel) { m.ModelType = protocol.TypeSystemOne }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -109,15 +120,14 @@ func TestResolveChatModelRejects(t *testing.T) {
 	}
 
 	t.Run("enabled chat model accepted", func(t *testing.T) {
-		id := insertInternalCallModel(t, store, func(m *model.AIModel) {
+		id := insertInternalCallModelSecret(t, store, "sk-resolved-by-store", func(m *model.ProviderModel) {
 			m.ModelID = "enabled-chat"
-			m.APIKey = "sk-resolved-by-store"
 		})
 		got, err := guardrail.ResolveChatModel(ctx, store, id)
 		if err != nil {
 			t.Fatalf("ResolveChatModel(%d) 失败: %v", id, err)
 		}
-		// 第二步取数必须真的拿到已解析的凭据，而非 GetAIModel 的落库密文/空 key。
+		// 第二步取数必须真的拿到已解析的凭据，而非 GetProviderModel 的落库密文/空 key。
 		if got.AIModelID != id || got.ModelID != "enabled-chat" || got.APIKey != "sk-resolved-by-store" {
 			t.Fatalf("Resolved = %+v, 期望已解析的模型与明文 key", got)
 		}
@@ -140,23 +150,21 @@ func TestResolveChatModelRejects(t *testing.T) {
 	})
 }
 
-// TestResolveChatModelNoUserKeyRequiredCheck 钉住裁决 38：内部直连删掉
-// user_key_required 这道校验后，上游即使带该标记也照常解析成功。
+// TestResolveChatModelUsesCredentialSecretOnly 钉住裁决 38：内部直连解析出的上游密钥
+// **只**来自 credential_id 指向凭据的首条 header 密钥。
 //
-// 理由：BYOK 退役后凭据只经 credential_id 取首条 header 密钥，
-// user_key_required 既不是拒绝条件、也不影响凭据解析。
-func TestResolveChatModelNoUserKeyRequiredCheck(t *testing.T) {
+// BYOK 已整体退役：模型行与绑定行都不再有密钥列，因此「自备 Key 是否阻断解析」这类用例
+// 失去对象（字段已不存在、无法构造）；剩下的不变量就是本条——凭据明文原样经 Resolved 交出。
+func TestResolveChatModelUsesCredentialSecretOnly(t *testing.T) {
 	ctx := context.Background()
 	store := newInternalCallStore(t)
 
-	id := insertInternalCallModel(t, store, func(m *model.AIModel) {
-		m.ModelID = "byok-legacy-chat"
-		m.APIKey = "sk-credential-only"
-		m.UserKeyRequired = true
+	id := insertInternalCallModelSecret(t, store, "sk-credential-only", func(m *model.ProviderModel) {
+		m.ModelID = "credential-only-chat"
 	})
 	got, err := guardrail.ResolveChatModel(ctx, store, id)
 	if err != nil {
-		t.Fatalf("带 user_key_required 标记的模型应可解析: %v", err)
+		t.Fatalf("引用凭据的模型应可解析: %v", err)
 	}
 	if got.ProviderModelID != id || got.APIKey != "sk-credential-only" {
 		t.Fatalf("Resolved = %+v, want provider model %d 与凭据明文", got, id)
@@ -169,7 +177,7 @@ func TestResolveChatModelNoUserKeyRequiredCheck(t *testing.T) {
 
 // TestGuardrailConfigModelIDRepoint 钉住两类配置的维度分工（裁决 37/38）：
 // 护栏 kind 配置的 model_id（裁判 / 决策 / enrichment 模型）仍按**上游**
-// provider model（现表名 ai_models）口径解析，与 Meta.ServiceModelID 的**下游**
+// provider model（现表名 provider_models）口径解析，与 Meta.ServiceModelID 的**下游**
 // 维度互不影响——全新安装后 config.model_id 需要按 provider model ID 重配。
 func TestGuardrailConfigModelIDRepoint(t *testing.T) {
 	ctx := context.Background()
@@ -184,7 +192,7 @@ func TestGuardrailConfigModelIDRepoint(t *testing.T) {
 			t.Fatalf("create service model: %v", err)
 		}
 	}
-	id := insertInternalCallModel(t, store, func(m *model.AIModel) {
+	id := insertInternalCallModel(t, store, func(m *model.ProviderModel) {
 		m.ModelID = "repoint-upstream"
 	})
 
@@ -214,7 +222,7 @@ func TestResolveDecisionModelRejects(t *testing.T) {
 		}
 	})
 	t.Run("disabled decision rejected", func(t *testing.T) {
-		id := insertInternalCallModel(t, store, func(m *model.AIModel) {
+		id := insertInternalCallModel(t, store, func(m *model.ProviderModel) {
 			m.ModelType = protocol.TypeSystemOne
 			m.Enabled = false
 		})
@@ -222,19 +230,8 @@ func TestResolveDecisionModelRejects(t *testing.T) {
 			t.Fatal("停用的决策模型应拒绝")
 		}
 	})
-	t.Run("user_key_required decision rejected", func(t *testing.T) {
-		id := insertInternalCallModel(t, store, func(m *model.AIModel) {
-			m.ModelType = protocol.TypeSystemOne
-			m.UserKeyRequired = true
-		})
-		// BYOK 退役后 user_key_required 既非拒绝条件、也不影响凭据解析：
-		// 凭据只经 credential_id 取首条 header 密钥（设计裁决 38）。
-		if _, err := guardrail.ResolveDecisionModel(ctx, store, id); err != nil {
-			t.Fatalf("user_key_required 不再阻断决策模型解析: %v", err)
-		}
-	})
 	t.Run("decision protocol accepted", func(t *testing.T) {
-		id := insertInternalCallModel(t, store, func(m *model.AIModel) {
+		id := insertInternalCallModel(t, store, func(m *model.ProviderModel) {
 			m.ModelType = protocol.TypeOpenAIDecisions
 		})
 		got, err := guardrail.ResolveDecisionModel(ctx, store, id)

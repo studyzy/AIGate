@@ -991,12 +991,12 @@ func TestGuardrailTemplateEnrichmentFailureIs502(t *testing.T) {
 	t.Cleanup(upstream.Close)
 
 	srv, store, token, _ := newGuardrailServer(t)
-	m := &model.AIModel{
+	m := &model.ProviderModel{
 		Provider: "test-provider", ModelID: "enrich-model", ModelName: "enrich-model",
-		URL: upstream.URL + "/v1", APIKey: "sk-enrich-test",
+		URL:       upstream.URL + "/v1",
 		ModelType: protocol.TypeOpenAICompletions, BillingMode: model.BillingModePerToken, Enabled: true,
 	}
-	if err := store.CreateAIModel(context.Background(), m); err != nil {
+	if err := store.CreateProviderModel(context.Background(), m); err != nil {
 		t.Fatalf("create enrichment model: %v", err)
 	}
 

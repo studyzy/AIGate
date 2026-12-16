@@ -83,32 +83,32 @@ func calendarDate(t time.Time) time.Time {
 	return localDate(t)
 }
 
-// CreateAIModelPrice 追加一份价目快照（同一模型同一 effective_at 唯一）。
-func (s *Store) CreateAIModelPrice(ctx context.Context, p *AIModelPrice) error {
+// CreateProviderModelPrice 追加一份价目快照（同一模型同一 effective_at 唯一）。
+func (s *Store) CreateProviderModelPrice(ctx context.Context, p *AIModelPrice) error {
 	if p.CreatedAt.IsZero() {
 		p.CreatedAt = time.Now().UTC()
 	}
 	if err := s.db.WithContext(ctx).Create(p).Error; err != nil {
-		return fmt.Errorf("create ai model price: %w", err)
+		return fmt.Errorf("create provider model price: %w", err)
 	}
 	return nil
 }
 
-// ListAIModelPrices 列出某上游模型的全部价目快照，按 effective_at 倒序（新快照在前）。
-func (s *Store) ListAIModelPrices(ctx context.Context, providerModelID uint) ([]AIModelPrice, error) {
+// ListProviderModelPrices 列出某上游模型的全部价目快照，按 effective_at 倒序（新快照在前）。
+func (s *Store) ListProviderModelPrices(ctx context.Context, providerModelID uint) ([]AIModelPrice, error) {
 	var prices []AIModelPrice
 	if err := s.db.WithContext(ctx).
 		Where("provider_model_id = ?", providerModelID).
 		Order("effective_at DESC").Find(&prices).Error; err != nil {
-		return nil, fmt.Errorf("list ai model prices: %w", err)
+		return nil, fmt.Errorf("list provider model prices: %w", err)
 	}
 	return prices, nil
 }
 
-// DeleteAIModelPrice 按 ID 删除一份价目快照（删除不存在的行不算错误）。
-func (s *Store) DeleteAIModelPrice(ctx context.Context, id uint) error {
+// DeleteProviderModelPrice 按 ID 删除一份价目快照（删除不存在的行不算错误）。
+func (s *Store) DeleteProviderModelPrice(ctx context.Context, id uint) error {
 	if err := s.db.WithContext(ctx).Delete(&AIModelPrice{}, id).Error; err != nil {
-		return fmt.Errorf("delete ai model price: %w", err)
+		return fmt.Errorf("delete provider model price: %w", err)
 	}
 	return nil
 }

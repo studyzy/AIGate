@@ -16,7 +16,7 @@
 // 保证单一事实源、避免字面量在多处漂移。
 package protocol
 
-// 上游协议类型取值（对应 ai_models.model_type 列）。
+// 上游协议类型取值（对应 provider_models.model_type 列）。
 const (
 	// TypeOpenAICompletions 是 OpenAI 兼容端点（URL 含 /v1，转发时拼 /chat/completions）。
 	TypeOpenAICompletions = "openai-completions"

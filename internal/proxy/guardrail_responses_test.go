@@ -33,7 +33,7 @@ import (
 // bindResponsesPassthrough 入库一个 openai-responses 模型并绑定到新密钥。
 func bindResponsesPassthrough(t *testing.T, e *env) string {
 	t.Helper()
-	m := mustCreateAIModel(t, e.store, newResponsesAIModel("mock-responses", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newResponsesProviderModel("mock-responses", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 	return token
 }
@@ -131,7 +131,7 @@ func TestResponsesMaskUpstreamSeesMasked(t *testing.T) {
 
 	t.Run("chat-conversion", func(t *testing.T) {
 		e := newMaskEnv(t, responsesOKChatBody)
-		m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+		m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 		_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 		resp := e.postResponses(t, token, strings.Replace(requestBody, "%s", "mock-a", 1))
 		defer resp.Body.Close()

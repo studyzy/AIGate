@@ -76,9 +76,9 @@ type UsageLogRow struct {
 	Latency                int    `json:"latency"`
 	// Currency 为本行金额的计价币种，取平台结算币种：明细表不冗余币种，
 	// 而两列金额中 cost_platform_micros 已按记账时刻汇率统一到结算币种、恒可相加，
-	// 故这里报告结算币种而非模型币种（后者需 join ai_models，且与结算金额不同币种）。
+	// 故这里报告结算币种而非模型币种（后者需 join provider_models，且与结算金额不同币种）。
 	Currency string `json:"currency"`
-	// CostVendorMicros 记账时的模型币种金额（微元）；币种见 ai_models.currency，本行 Currency 不适用于它。
+	// CostVendorMicros 记账时的模型币种金额（微元）；币种见 provider_models.currency，本行 Currency 不适用于它。
 	CostVendorMicros int64 `json:"cost_vendor_micros"`
 	// CostPlatformMicros 记账时的平台结算币种金额（微元）；与 Currency 同币种。
 	CostPlatformMicros int64 `json:"cost_platform_micros"`

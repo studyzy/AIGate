@@ -119,14 +119,20 @@ func mustCreateUser(t *testing.T, store *model.Store, name string) *model.User {
 	return u
 }
 
-// newAIModel 构造一个字段齐全、默认启用的 OpenAI 兼容模型配置（未入库）。
-func newAIModel(modelID, upstreamURL string) *model.AIModel {
-	return &model.AIModel{
+// testUpstreamSecret 是夹具默认写入凭据的上游密钥明文。
+// 模型行已不保存密钥，因此该值只存在于凭据里；若干用例靠它断言转发头。
+const testUpstreamSecret = "upstream-secret"
+
+// newProviderModel 构造一个字段齐全、默认启用的 OpenAI 兼容模型配置（未入库）。
+//
+// modelSecrets 是并行 map（按模型指针）记录该模型应写入凭据的明文密钥：
+// ProviderModel 已无密钥字段，夹具不能再用实体的字段承载它。
+func newProviderModel(modelID, upstreamURL string) *model.ProviderModel {
+	return &model.ProviderModel{
 		Provider:          "mock-provider",
 		ModelID:           modelID,
 		ModelName:         "name-" + modelID,
 		URL:               upstreamURL,
-		APIKey:            "upstream-secret",
 		ModelType:         model.ModelTypeOpenAI,
 		CustomHTTPHeaders: "",
 		QuotaDay:          -1,
@@ -134,15 +140,15 @@ func newAIModel(modelID, upstreamURL string) *model.AIModel {
 	}
 }
 
-// mustCreateAIModel 入库模型并返回实体。
-// 上游密钥只经 credential_id 取凭据首条 header 密钥，故按模型的明文 api_key 同时入库
-// 一条凭据；未配置密钥的模型不引用凭据（转发时不带鉴权头）。
-func mustCreateAIModel(t *testing.T, store *model.Store, m *model.AIModel) *model.AIModel {
+// mustCreateProviderModel 入库模型并返回实体。
+// 上游密钥只经 credential_id 取凭据首条 header 密钥，因此这里按 testUpstreamSecret
+// 同时入库一条凭据；显式指定了 CredentialID 的模型沿用调用方的凭据。
+func mustCreateProviderModel(t *testing.T, store *model.Store, m *model.ProviderModel) *model.ProviderModel {
 	t.Helper()
-	if m.CredentialID == 0 && m.APIKey != "" {
+	if m.CredentialID == 0 {
 		cred := &model.Credential{Name: "cred-" + m.ModelID, Enabled: true}
 		if err := cred.SetSecrets([]model.SecretItem{
-			{Key: "Authorization", Value: m.APIKey, Location: model.SecretLocationHeader},
+			{Key: "Authorization", Value: testUpstreamSecret, Location: model.SecretLocationHeader},
 		}); err != nil {
 			t.Fatalf("set credential secrets for %q: %v", m.ModelID, err)
 		}
@@ -151,8 +157,19 @@ func mustCreateAIModel(t *testing.T, store *model.Store, m *model.AIModel) *mode
 		}
 		m.CredentialID = cred.ID
 	}
-	if err := store.CreateAIModel(ctx(), m); err != nil {
-		t.Fatalf("create ai model %q: %v", m.ModelID, err)
+	if err := store.CreateProviderModel(ctx(), m); err != nil {
+		t.Fatalf("create provider model %q: %v", m.ModelID, err)
+	}
+	return m
+}
+
+// mustCreateProviderModelNoCredential 入库模型但**不**创建凭据：
+// 模拟「本地上游无需鉴权」的配置（CredentialID=0），转发时不带鉴权值。
+func mustCreateProviderModelNoCredential(t *testing.T, store *model.Store, m *model.ProviderModel) *model.ProviderModel {
+	t.Helper()
+	m.CredentialID = 0
+	if err := store.CreateProviderModel(ctx(), m); err != nil {
+		t.Fatalf("create provider model %q: %v", m.ModelID, err)
 	}
 	return m
 }
@@ -194,9 +211,9 @@ func seedServiceRoute(t *testing.T, store *model.Store, keyID uint, bindings []m
 	seen := make(map[uint]struct{}, len(bindings))
 	ids := make([]uint, 0, len(bindings))
 	for _, b := range bindings {
-		m, err := store.GetAIModel(ctx(), b.AIModelID)
+		m, err := store.GetProviderModel(ctx(), b.AIModelID)
 		if err != nil {
-			t.Fatalf("get ai model %d for service route: %v", b.AIModelID, err)
+			t.Fatalf("get provider model %d for service route: %v", b.AIModelID, err)
 		}
 		svc, err := store.GetServiceModelByNameKey(ctx(), model.NormalizeServiceModelName(m.ModelID))
 		if err != nil {
@@ -265,7 +282,7 @@ func fallback(aiModelID uint, order int) model.APIKeyModel {
 // mustAddCandidateService 入库一个下游名，并把给定上游按顺序加成 global 关联边
 // （priority = 下标，越小越先）。不绑定密钥：绑定由调用方经 mustBindServiceModels 完成，
 // 因为一个密钥可以同时绑定多个下游名。
-func mustAddCandidateService(t *testing.T, store *model.Store, name string, models ...*model.AIModel) *model.ServiceModel {
+func mustAddCandidateService(t *testing.T, store *model.Store, name string, models ...*model.ProviderModel) *model.ServiceModel {
 	t.Helper()
 	svc := mustCreateServiceModel(t, store, name)
 	for i, m := range models {
@@ -276,7 +293,7 @@ func mustAddCandidateService(t *testing.T, store *model.Store, name string, mode
 
 // seedCandidateChain 为下游名 name 建一条「按给定顺序」的候选链并绑定到密钥，
 // 是候选集内 fallback 用例的夹具：候选集只来自关联边，不再依赖旧 api_key_models 绑定顺序。
-func seedCandidateChain(t *testing.T, store *model.Store, key *model.APIKey, name string, models ...*model.AIModel) {
+func seedCandidateChain(t *testing.T, store *model.Store, key *model.APIKey, name string, models ...*model.ProviderModel) {
 	t.Helper()
 	svc := mustAddCandidateService(t, store, name, models...)
 	mustBindServiceModels(t, store, key.ID, svc.ID)

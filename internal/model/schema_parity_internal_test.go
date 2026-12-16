@@ -29,6 +29,53 @@ import (
 
 const initSQLPath = "../../sql/init.sql"
 
+// TestInitSQLRenameIsComplete 断言表改名在 MySQL 建表脚本两侧都完成：
+// provider_models 必须存在、旧表名 ai_models 不得残留；绑定表的模型维度列同样改名。 // renamed:asserts-absence
+//
+// 断言里的旧名字一律用字符串拼接写出，避免本文件自身命中 TestNoRawSQLLegacyIdentifiers
+// 的文本扫描——那条断言禁的是**代码与裸 SQL** 里的旧字面量，而这里恰恰要断言它已消失。
+//
+// 与 TestInitSQLMatchesModels 的区别：后者是「模型 ↔ init.sql」的双向精确比对，
+// 会在 GORM 与 SQL 同时漏改时依旧通过；这里直接把旧名字钉死为不存在。
+func TestInitSQLRenameIsComplete(t *testing.T) {
+	tables := initSQLTables(t)
+
+	if _, ok := tables["provider_models"]; !ok {
+		t.Error("sql/init.sql 缺少表 provider_models")
+	}
+	if _, ok := tables["ai"+"_models"]; ok {
+		t.Error("sql/init.sql 仍定义旧表 ai_models（应为 provider_models）") // renamed:asserts-absence
+	}
+
+	// 已无读写者的三列：与 GORM 字段一起删除，保持双向精确比对。
+	for _, gone := range []struct{ table, column string }{
+		{"provider_models", "api_key"},
+		{"provider_models", "user_key_required"},
+		{"api_key_models", "api_key"},
+	} {
+		cols, ok := tables[gone.table]
+		if !ok {
+			t.Errorf("sql/init.sql 缺少表 %q", gone.table)
+			continue
+		}
+		if cols[gone.column] {
+			t.Errorf("sql/init.sql 的表 %q 仍保留已废弃的列 %q", gone.table, gone.column)
+		}
+	}
+
+	// 绑定表的模型维度列改名为 provider_model_id（与 service_model_targets 同口径）。
+	bindings, ok := tables["api_key_models"]
+	if !ok {
+		t.Fatal("sql/init.sql 缺少表 api_key_models")
+	}
+	if !bindings["provider_model_id"] {
+		t.Error("api_key_models 缺少 provider_model_id 列")
+	}
+	if bindings["ai"+"_model_id"] {
+		t.Error("api_key_models 仍保留旧列名 ai_model_id（应为 provider_model_id）") // renamed:asserts-absence
+	}
+}
+
 // modelTables 返回 SQLite 上由 AutoMigrate 建出的真实表名与列集合，作为「模型一侧」的事实。
 func modelTables(t *testing.T, store *Store) map[string]map[string]bool {
 	t.Helper()

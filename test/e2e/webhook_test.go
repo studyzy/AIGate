@@ -366,7 +366,7 @@ func TestE2E_Webhook_Delivery(t *testing.T) {
 		expiredKey := createKey(t, gw.baseURL, map[string]any{
 			"name": "m4-expired-key", "user_id": 1,
 			"expires_at": time.Now().Add(-time.Minute).UTC().Format(time.RFC3339),
-			"bindings":   []map[string]any{{"ai_model_id": modelID, "role": "primary"}},
+			"bindings":   []map[string]any{{"provider_model_id": modelID, "role": "primary"}},
 		})
 		if expiredKey.Token == "" {
 			t.Fatal("keys create response is missing the one-time plaintext token")

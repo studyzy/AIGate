@@ -127,7 +127,7 @@ func newSteerableEnv(
 // 必须落库一行，且响应回显 "store": true。
 func TestResponseState_StoreDefaultIsTrue(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, responsesOKChatBody))
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postResponses(t, token, `{"model":"mock-a","input":"hello default store"}`)
@@ -166,7 +166,7 @@ func TestResponseState_StoreDefaultIsTrue(t *testing.T) {
 // TestResponseState_StoreFalseDoesNotPersist：store:false 不落库，回显 false。
 func TestResponseState_StoreFalseDoesNotPersist(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, responsesOKChatBody))
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postResponses(t, token, `{"model":"mock-a","input":"hi","store":false}`)
@@ -193,7 +193,7 @@ func TestResponseState_StorageDisabledByConfig(t *testing.T) {
 				t.Fatalf("SetResponseStorage(false): %v", err)
 			}
 		})
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	t.Run("default store becomes false and is not persisted", func(t *testing.T) {
@@ -243,7 +243,7 @@ func TestResponseState_InvalidStoreRejected(t *testing.T) {
 						t.Fatalf("SetResponseStorage: %v", err)
 					}
 				})
-			m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+			m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 			_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 			for _, body := range []string{
@@ -269,7 +269,7 @@ func TestResponseState_StorageNullIsDefault(t *testing.T) {
 				t.Fatalf("SetResponseStorage(false): %v", err)
 			}
 		})
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postResponses(t, token, `{"model":"mock-a","input":"hi","store":null}`)
@@ -288,7 +288,7 @@ func TestResponseState_StorageNullIsDefault(t *testing.T) {
 // 上游收到的 messages 必须同时包含第一轮的 input 与第一轮的 assistant 输出。
 func TestResponseState_PreviousResponseIDContinues(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, responsesAnswerBody("first answer")))
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	first := e.postResponses(t, token, `{"model":"mock-a","input":"turn one question"}`)
@@ -325,7 +325,7 @@ func TestResponseState_PreviousResponseIDContinues(t *testing.T) {
 // 但不产生新行（design §5.6「请求侧行为」表；与 OpenAI 语义一致）。
 func TestResponseState_PreviousIDWithStoreFalseStillReadsParent(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, responsesAnswerBody("first answer")))
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	first := e.postResponses(t, token, `{"model":"mock-a","input":"turn one question"}`)
@@ -357,7 +357,7 @@ func TestResponseState_PreviousIDWithStoreFalseStillReadsParent(t *testing.T) {
 // 第二轮带上第一轮的历史，且两行落在同一 conversation_id 上。
 func TestResponseState_ConversationContinues(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, responsesAnswerBody("first answer")))
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	first := e.postResponses(t, token,
@@ -393,7 +393,7 @@ func TestResponseState_ConversationContinues(t *testing.T) {
 // TestResponseState_BothIDAndConversationRejected：两者同时出现 → 400（OpenAI 语义：互斥）。
 func TestResponseState_BothIDAndConversationRejected(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, responsesOKChatBody))
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postResponses(t, token,
@@ -408,7 +408,7 @@ func TestResponseState_BothIDAndConversationRejected(t *testing.T) {
 // TestResponseState_ExpiredIs404：行被按保留期清理后，再用该 id 必须 404。
 func TestResponseState_ExpiredIs404(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, responsesOKChatBody))
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	first := e.postResponses(t, token, `{"model":"mock-a","input":"old turn"}`)
@@ -568,7 +568,7 @@ func waitGone(t *testing.T, store *model.Store, id string) {
 // 必须 404；且响应体与「id 根本不存在」逐字一致，不透露该 id 是否存在。
 func TestResponseState_CrossUserIsolation(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, responsesOKChatBody))
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	_, tokenA := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	owner := e.postResponses(t, tokenA, `{"model":"mock-a","input":"secret question"}`)
@@ -618,7 +618,7 @@ func TestResponseState_CrossUserIsolation(t *testing.T) {
 // TestResponseState_StreamingPersists：流式路径在流结束后落一行，items 含本轮问与答。
 func TestResponseState_StreamingPersists(t *testing.T) {
 	e := newEnv(t, respondChatSSE())
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postResponses(t, token, `{"model":"mock-a","stream":true,"input":"stream question"}`)
@@ -667,7 +667,7 @@ func TestResponseState_StreamingPassthroughKeepsFirstTerminal(t *testing.T) {
 			"\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}\n\n"))
 		w.(http.Flusher).Flush()
 	})
-	m := mustCreateAIModel(t, e.store, newResponsesAIModel("mock-responses", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newResponsesProviderModel("mock-responses", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postResponses(t, token, `{"model":"mock-responses","input":"hi","stream":true}`)
@@ -755,7 +755,7 @@ func TestResponseState_StreamingInterruptedDoesNotPersist(t *testing.T) {
 		_, _ = w.Write([]byte("data: " + strings.Repeat("x", 2*1024*1024) + "\n\n"))
 		w.(http.Flusher).Flush()
 	})
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postResponses(t, token, `{"model":"mock-a","stream":true,"input":"interrupted question"}`)
@@ -786,7 +786,7 @@ func TestResponseState_StreamingInterruptedDoesNotPersist(t *testing.T) {
 // openai-responses 上游的 body 里 store 必须是 false（数据面最小化）。
 func TestResponseState_UpstreamStoreForcedFalse(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okResponsesBody))
-	m := mustCreateAIModel(t, e.store, newResponsesAIModel("mock-responses", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newResponsesProviderModel("mock-responses", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postResponses(t, token, `{"model":"mock-responses","input":"hi","store":true}`)
@@ -832,7 +832,7 @@ func TestResponseState_CleanEOFStreamEndsCompleted(t *testing.T) {
 		w.(http.Flusher).Flush()
 		// 正常返回：连接干净关闭，没有 [DONE]。
 	})
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postResponses(t, token, `{"model":"mock-a","stream":true,"input":"clean eof"}`)
@@ -860,7 +860,7 @@ func TestResponseState_ReadErrorStreamEndsFailed(t *testing.T) {
 		_, _ = w.Write([]byte("data: " + strings.Repeat("x", 2*1024*1024) + "\n\n"))
 		w.(http.Flusher).Flush()
 	})
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postResponses(t, token, `{"model":"mock-a","stream":true,"input":"read error"}`)

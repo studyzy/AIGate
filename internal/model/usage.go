@@ -42,7 +42,7 @@ type LLMUsageLog struct {
 	PromptCacheWriteTokens int    `gorm:"not null;default:0"`
 	StatusCode             int    `gorm:"not null;default:0"`
 	Latency                int    `gorm:"not null;default:0"` // 毫秒
-	// CostVendorMicros 模型币种金额（微元）；币种不在此表冗余，报表关联 ai_models.currency。
+	// CostVendorMicros 模型币种金额（微元）；币种不在此表冗余，报表关联 provider_models.currency。
 	CostVendorMicros int64 `gorm:"not null;default:0"`
 	// CostPlatformMicros 平台结算币种金额（微元）；记账时刻按汇率定死，之后改汇率不影响历史行。
 	CostPlatformMicros int64 `gorm:"not null;default:0"`

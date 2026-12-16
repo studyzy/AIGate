@@ -110,7 +110,7 @@ func TestTargetUniqueConstraint(t *testing.T) {
 	if err := store.CreateServiceModel(ctx, svc); err != nil {
 		t.Fatalf("create service model: %v", err)
 	}
-	upstream := mustCreateAIModel(t, store, "upstream")
+	upstream := mustCreateProviderModel(t, store, "upstream")
 
 	first := &model.ServiceModelTarget{
 		ServiceModelID: svc.ID, ProviderModelID: upstream.ID,
@@ -145,7 +145,7 @@ func TestCreateDisabledServiceModelAndTarget(t *testing.T) {
 		t.Errorf("service model created with Enabled=false is enabled after create")
 	}
 
-	upstream := mustCreateAIModel(t, store, "off-upstream")
+	upstream := mustCreateProviderModel(t, store, "off-upstream")
 	target := &model.ServiceModelTarget{
 		ServiceModelID: svc.ID, ProviderModelID: upstream.ID,
 		Scope: model.RouterScopeGlobal, Enabled: false,
@@ -206,7 +206,7 @@ func TestUpdateServiceModelTargetFieldTypesAndNoMutation(t *testing.T) {
 	if err := store.CreateServiceModel(ctx, svc); err != nil {
 		t.Fatalf("create service model: %v", err)
 	}
-	upstream := mustCreateAIModel(t, store, "scoped-upstream")
+	upstream := mustCreateProviderModel(t, store, "scoped-upstream")
 	target := &model.ServiceModelTarget{
 		ServiceModelID: svc.ID, ProviderModelID: upstream.ID,
 		Scope: model.RouterScopeGlobal, Enabled: true,
@@ -265,7 +265,7 @@ func TestDeleteServiceModelCascades(t *testing.T) {
 	store := newTestStore(t)
 	ctx := testCtx()
 	owner := mustCreateUser(t, store, "cascade-owner")
-	up := mustCreateAIModel(t, store, "cascade-up")
+	up := mustCreateProviderModel(t, store, "cascade-up")
 
 	svc := &model.ServiceModel{Name: "Cascade-Downstream", Enabled: true, RoutingStrategy: "decision"}
 	if err := store.CreateServiceModel(ctx, svc); err != nil {
@@ -325,7 +325,7 @@ func TestDeleteServiceModelCascades(t *testing.T) {
 		}
 	}
 	// 上游模型本身不受影响（它是独立实体，可能服务其它下游名）。
-	if _, err := store.GetAIModel(ctx, up.ID); err != nil {
+	if _, err := store.GetProviderModel(ctx, up.ID); err != nil {
 		t.Errorf("provider model must survive downstream delete: %v", err)
 	}
 	// 下游模型行已删。

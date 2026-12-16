@@ -97,9 +97,9 @@ func newGuardrailEnv(
 }
 
 // bindMockModel 入库一个指向 mock 上游的模型并绑定到一枚新密钥。
-func bindMockModel(t *testing.T, e *env, modelID string) (*model.AIModel, *model.APIKey, string) {
+func bindMockModel(t *testing.T, e *env, modelID string) (*model.ProviderModel, *model.APIKey, string) {
 	t.Helper()
-	m := mustCreateAIModel(t, e.store, newAIModel(modelID, e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel(modelID, e.upstream.URL))
 	key, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 	return m, key, token
 }

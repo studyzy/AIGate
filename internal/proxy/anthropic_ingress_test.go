@@ -32,7 +32,7 @@ import (
 
 func TestAnthropicIngress_Authentication(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okAnthropicMessage))
-	m := mustCreateAIModel(t, e.store, newAnthropicAIModel("mock-claude", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newAnthropicProviderModel("mock-claude", e.upstream.URL))
 	_, validToken := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	t.Run("x-api-key accepted", func(t *testing.T) {
@@ -70,7 +70,7 @@ func TestAnthropicIngress_Authentication(t *testing.T) {
 
 func TestAnthropicIngress_Validation(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okAnthropicMessage))
-	m := mustCreateAIModel(t, e.store, newAnthropicAIModel("mock-claude", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newAnthropicProviderModel("mock-claude", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	t.Run("missing model", func(t *testing.T) {
@@ -120,7 +120,7 @@ func TestAnthropicIngress_Validation(t *testing.T) {
 
 func TestAnthropicIngress_QuotaExceeded(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okAnthropicMessage))
-	m := mustCreateAIModel(t, e.store, newAnthropicAIModel("mock-claude", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newAnthropicProviderModel("mock-claude", e.upstream.URL))
 
 	group := &model.Group{Name: "anthropic-limited", TokenQuotaRules: `[{"mode":"day","limit":5}]`}
 	if err := e.store.CreateGroup(ctx(), group); err != nil {
@@ -175,7 +175,7 @@ func TestAnthropicIngress_QuotaExceeded(t *testing.T) {
 func TestAnthropicIngress_Passthrough(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okAnthropicMessage))
 	// 上游 model_id 与客户端请求名不同（大小写 + slug 差异），用于断言模型名替换。
-	m := mustCreateAIModel(t, e.store, newAnthropicAIModel("claude-x/legacy:beta", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newAnthropicProviderModel("claude-x/legacy:beta", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	t.Run("cache_control fidelity, model replacement and headers", func(t *testing.T) {
@@ -246,7 +246,7 @@ func TestAnthropicIngress_Passthrough(t *testing.T) {
 // 除 message_start 的 model 字段回显下游名外逐字一致（设计 §7 回显口径）。
 func TestAnthropicIngress_PassthroughStreaming(t *testing.T) {
 	e := newEnv(t, respondSSE(anthropicSSEChunks))
-	m := mustCreateAIModel(t, e.store, newAnthropicAIModel("mock-claude", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newAnthropicProviderModel("mock-claude", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postMessagesAPIKey(
@@ -273,7 +273,7 @@ func TestAnthropicIngress_PassthroughStreaming(t *testing.T) {
 
 func TestAnthropicIngress_ConversionNonStreaming(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okOpenAIChatForAnthropic))
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-gpt", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-gpt", e.upstream.URL))
 	svc := mustCreateServiceModel(t, e.store, "mock-gpt")
 	mustAddTarget(t, e.store, svc.ID, m.ID, 0)
 	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
@@ -323,7 +323,7 @@ func TestAnthropicIngress_ConversionNonStreaming(t *testing.T) {
 
 func TestAnthropicIngress_ConversionStreaming(t *testing.T) {
 	e := newEnv(t, respondSSE(openAIStreamChunks))
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-gpt", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-gpt", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postMessagesAPIKey(t, token,
@@ -384,7 +384,7 @@ func TestAnthropicIngress_UpstreamUnreachable(t *testing.T) {
 
 	t.Run("conversion path returns 502", func(t *testing.T) {
 		e := newEnv(t, respondConstantJSON(http.StatusOK, okOpenAIChatForAnthropic))
-		m := mustCreateAIModel(t, e.store, newAIModel("mock-gpt", deadURL))
+		m := mustCreateProviderModel(t, e.store, newProviderModel("mock-gpt", deadURL))
 		_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 		resp := e.postMessagesAPIKey(t, token, anthropicReq("mock-gpt", 64))
@@ -396,7 +396,7 @@ func TestAnthropicIngress_UpstreamUnreachable(t *testing.T) {
 
 	t.Run("passthrough path returns 502", func(t *testing.T) {
 		e := newEnv(t, respondConstantJSON(http.StatusOK, okAnthropicMessage))
-		m := mustCreateAIModel(t, e.store, newAnthropicAIModel("mock-claude", deadURL))
+		m := mustCreateProviderModel(t, e.store, newAnthropicProviderModel("mock-claude", deadURL))
 		_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 		resp := e.postMessagesAPIKey(t, token, anthropicReq("mock-claude", 64))
@@ -414,7 +414,7 @@ func TestAnthropicIngress_UpstreamUnreachable(t *testing.T) {
 func TestAnthropicIngress_UsageLogged(t *testing.T) {
 	t.Run("conversion path non-streaming", func(t *testing.T) {
 		e := newEnv(t, respondConstantJSON(http.StatusOK, okOpenAIChatForAnthropic))
-		m := mustCreateAIModel(t, e.store, newAIModel("mock-gpt", e.upstream.URL))
+		m := mustCreateProviderModel(t, e.store, newProviderModel("mock-gpt", e.upstream.URL))
 		key, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 		resp := e.postMessagesAPIKey(t, token, anthropicReq("mock-gpt", 64))
@@ -441,7 +441,7 @@ func TestAnthropicIngress_UsageLogged(t *testing.T) {
 
 	t.Run("conversion path streaming", func(t *testing.T) {
 		e := newEnv(t, respondSSE(openAIStreamChunks))
-		m := mustCreateAIModel(t, e.store, newAIModel("mock-gpt", e.upstream.URL))
+		m := mustCreateProviderModel(t, e.store, newProviderModel("mock-gpt", e.upstream.URL))
 		key, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 		resp := e.postMessagesAPIKey(t, token,
@@ -461,7 +461,7 @@ func TestAnthropicIngress_UsageLogged(t *testing.T) {
 
 	t.Run("passthrough path non-streaming", func(t *testing.T) {
 		e := newEnv(t, respondConstantJSON(http.StatusOK, okAnthropicMessage))
-		m := mustCreateAIModel(t, e.store, newAnthropicAIModel("mock-claude", e.upstream.URL))
+		m := mustCreateProviderModel(t, e.store, newAnthropicProviderModel("mock-claude", e.upstream.URL))
 		key, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 		resp := e.postMessagesAPIKey(t, token, anthropicReq("mock-claude", 64))

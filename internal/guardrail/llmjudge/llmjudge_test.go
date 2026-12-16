@@ -133,19 +133,18 @@ func newJudgeFixture(t *testing.T) *judgeFixture {
 	}
 	t.Cleanup(func() { _ = store.Close() })
 
-	m := &model.AIModel{
+	m := &model.ProviderModel{
 		Provider:    "test-provider",
 		ModelID:     "judge-model",
 		ModelName:   "judge-model",
 		URL:         u.server.URL + "/v1",
-		APIKey:      "sk-judge-test",
 		ModelType:   protocol.TypeOpenAICompletions,
 		BillingMode: model.BillingModePerToken,
 		Enabled:     true,
 	}
 	cred := &model.Credential{Name: "judge-cred", Enabled: true}
 	if err := cred.SetSecrets([]model.SecretItem{
-		{Key: "Authorization", Value: m.APIKey, Location: model.SecretLocationHeader},
+		{Key: "Authorization", Value: "sk-judge-test", Location: model.SecretLocationHeader},
 	}); err != nil {
 		t.Fatalf("set credential secrets: %v", err)
 	}
@@ -153,7 +152,7 @@ func newJudgeFixture(t *testing.T) *judgeFixture {
 		t.Fatalf("create credential: %v", err)
 	}
 	m.CredentialID = cred.ID
-	if err := store.CreateAIModel(context.Background(), m); err != nil {
+	if err := store.CreateProviderModel(context.Background(), m); err != nil {
 		t.Fatalf("create judge model: %v", err)
 	}
 	k, err := guardrail.Open("llm_judge", &guardrail.Deps{Store: store})

@@ -66,7 +66,7 @@ func handleModelConnectivity(store *model.Store) http.HandlerFunc {
 			httpx.WriteError(w, http.StatusBadRequest, "invalid model id")
 			return
 		}
-		m, err := store.GetAIModel(r.Context(), id)
+		m, err := store.GetProviderModel(r.Context(), id)
 		if err != nil {
 			writeLookupError(w, err, "model")
 			return

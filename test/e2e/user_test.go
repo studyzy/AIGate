@@ -67,7 +67,7 @@ func TestE2E_User_SelfServiceKeys(t *testing.T) {
 
 		seed := createKey(t, gw.baseURL, map[string]any{
 			"name": "m3b-self-seed", "user_id": u.ID,
-			"bindings": []map[string]any{{"ai_model_id": credModelRowID, "role": "primary"}},
+			"bindings": []map[string]any{{"provider_model_id": credModelRowID, "role": "primary"}},
 		})
 		if seed.Token == "" {
 			t.Fatal("the admin-issued key for U is missing its one-time plaintext token")
@@ -133,7 +133,7 @@ func TestE2E_User_SelfServiceKeys(t *testing.T) {
 			body := createKeysRaw(t, gw.baseURL, map[string]any{
 				"name": "m3b-byok-key", "user_id": 1,
 				"bindings": []map[string]any{
-					{"ai_model_id": byokModelID, "role": "primary", "api_key": "sk-byok-e2e"},
+					{"provider_model_id": byokModelID, "role": "primary", "api_key": "sk-byok-e2e"},
 				},
 			})
 			if bytes.Contains(body, []byte("sk-byok-e2e")) {
@@ -161,7 +161,7 @@ func TestE2E_User_SelfServiceKeys(t *testing.T) {
 			// 缺绑定密钥的密钥：数据面 400、带专用文案。
 			body = createKeysRaw(t, gw.baseURL, map[string]any{
 				"name": "m3b-byok-key2", "user_id": 1,
-				"bindings": []map[string]any{{"ai_model_id": byokModelID, "role": "primary"}},
+				"bindings": []map[string]any{{"provider_model_id": byokModelID, "role": "primary"}},
 			})
 			var noKeyKey createKeyResponse
 			if err := json.Unmarshal(body, &noKeyKey); err != nil || noKeyKey.Token == "" {

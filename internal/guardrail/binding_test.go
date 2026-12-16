@@ -54,14 +54,14 @@ func mustCreateBindingServiceModel(t *testing.T, store *model.Store, name string
 }
 
 // mustCreateBindingUpstream 入库一个启用的上游模型。
-func mustCreateBindingUpstream(t *testing.T, store *model.Store, modelID string) *model.AIModel {
+func mustCreateBindingUpstream(t *testing.T, store *model.Store, modelID string) *model.ProviderModel {
 	t.Helper()
-	m := &model.AIModel{
+	m := &model.ProviderModel{
 		Provider: "test", ModelID: modelID, ModelName: modelID,
 		URL: "https://upstream.test/v1", ModelType: model.ModelTypeOpenAI,
 		QuotaDay: -1, Enabled: true, CustomHTTPHeaders: "{}", CompatOptions: "{}",
 	}
-	if err := store.CreateAIModel(context.Background(), m); err != nil {
+	if err := store.CreateProviderModel(context.Background(), m); err != nil {
 		t.Fatalf("create upstream %q: %v", modelID, err)
 	}
 	return m
@@ -140,7 +140,7 @@ func TestGuardrailBindingSurvivesCandidateDrift(t *testing.T) {
 	if err := store.CreateAPIKey(ctx, key, nil); err != nil {
 		t.Fatalf("create api key: %v", err)
 	}
-	for _, up := range []*model.AIModel{upA, upB} {
+	for _, up := range []*model.ProviderModel{upA, upB} {
 		if err := store.CreateServiceModelTarget(ctx, &model.ServiceModelTarget{
 			ServiceModelID: svc.ID, ProviderModelID: up.ID,
 			Scope: model.RouterScopeGlobal, ScopeID: 0, Priority: 0, Enabled: true,
@@ -161,7 +161,7 @@ func TestGuardrailBindingSurvivesCandidateDrift(t *testing.T) {
 	}
 
 	// 漂移：停用 A（上游被停用是候选集变化的真实来源），路由只剩 B。
-	if _, err := store.UpdateAIModel(ctx, upA.ID, map[string]any{"enabled": false}); err != nil {
+	if _, err := store.UpdateProviderModel(ctx, upA.ID, map[string]any{"enabled": false}); err != nil {
 		t.Fatalf("disable upstream a: %v", err)
 	}
 	after, err := store.MatchTargets(ctx, svc.ID, key)

@@ -367,7 +367,7 @@ func responsesTextOf(resp map[string]any) string {
 // setupBackground 建模型与两把密钥（本人 / 他人），返回本人在用的 token 与他人 token。
 func setupBackground(t *testing.T, e *env) (string, string) {
 	t.Helper()
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 	other := mustCreateUser(t, e.store, "other")
 	_, otherToken := mustCreateKey(t, e.store, other.ID, 0, primary(m.ID, 0))
@@ -564,7 +564,7 @@ func TestResponseBackground_StreamingCompletes(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.WriteString(w, backgroundStreamSSE)
 	})
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postResponses(t, token, `{"model":"mock-a","input":"stream bg","background":true,"stream":true}`)
@@ -641,7 +641,7 @@ func TestResponseBackground_CancelAfterTimeoutStaysCancelled(t *testing.T) {
 		respondChatGate(gate, responsesOKChatBody),
 		func(h *proxy.Handler) { _ = h.SetResponseBackgroundTimeout(time.Nanosecond) })
 	t.Cleanup(gate.closeGate)
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	id, _ := postBackground(t, e, token, "queued cancel")
@@ -791,7 +791,7 @@ func TestResponseBackground_LifecycleRequiresAuth(t *testing.T) {
 // background:false 是缺省语义，照常走同步路径。
 func TestResponseBackground_RequiresStore(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, responsesOKChatBody))
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postResponses(t, token, `{"model":"mock-a","input":"hi","background":true,"store":false}`)
@@ -820,7 +820,7 @@ func TestResponseBackground_StorageDisabled(t *testing.T) {
 	e := newSteerableEnv(t,
 		respondConstantJSON(http.StatusOK, responsesOKChatBody),
 		func(h *proxy.Handler) { _ = h.SetResponseStorage(false) })
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postResponses(t, token, `{"model":"mock-a","input":"hi","background":true}`)
@@ -836,7 +836,7 @@ func TestResponseBackground_StorageDisabled(t *testing.T) {
 // TestResponseBackground_InvalidBackground：background 非布尔 → 400。
 func TestResponseBackground_InvalidBackground(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, responsesOKChatBody))
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postResponses(t, token, `{"model":"mock-a","input":"hi","background":"yes"}`)
@@ -856,7 +856,7 @@ func TestResponseBackground_TimeoutFails(t *testing.T) {
 		respondChatGate(gate, responsesOKChatBody),
 		func(h *proxy.Handler) { h.SetResponseBackgroundTimeout(100 * time.Millisecond) })
 	t.Cleanup(gate.closeGate)
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	id, _ := postBackground(t, e, token, "slow upstream")
@@ -901,7 +901,7 @@ func TestResponseBackground_UpstreamErrorFails(t *testing.T) {
 // 完成——被拒的请求不能在表里留下永久 queued 的孤儿行，也不能进上游。
 func TestResponseBackground_PreflightRejectionHasNoRow(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, responsesOKChatBody))
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	// model 未被密钥绑定 → resolveAndCheckQuota 回 400。
@@ -1071,7 +1071,7 @@ func TestResponseBackground_CancelBeforeStartSkipsUpstream(t *testing.T) {
 		respondChatGate(gate, responsesOKChatBody),
 		func(h *proxy.Handler) { _ = h.SetResponseBackgroundTimeout(time.Nanosecond) })
 	t.Cleanup(gate.closeGate)
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	id, _ := postBackground(t, e, token, "cancel before start")
@@ -1228,7 +1228,7 @@ func TestResponseBackground_DeletedRowSkipsUpstream(t *testing.T) {
 		respondChatGate(gate, responsesOKChatBody),
 		func(h *proxy.Handler) { _ = h.SetResponseBackgroundTimeout(time.Minute) })
 	t.Cleanup(gate.closeGate)
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	id, _ := postBackground(t, e, token, "delete before start")
@@ -1273,7 +1273,7 @@ func TestResponsesIngress_StreamingErrorStillLogsUsage(t *testing.T) {
 		_, _ = w.Write([]byte("data: " + strings.Repeat("x", 2*1024*1024) + "\n\n"))
 		w.(http.Flusher).Flush()
 	})
-	m := mustCreateAIModel(t, e.store, newAIModel("mock-a", e.upstream.URL))
+	m := mustCreateProviderModel(t, e.store, newProviderModel("mock-a", e.upstream.URL))
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
 	resp := e.postResponses(t, token, `{"model":"mock-a","input":"hi","stream":true}`)
