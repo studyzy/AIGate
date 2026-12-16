@@ -47,6 +47,9 @@ CREATE TABLE IF NOT EXISTS `provider_models` (
     `effort_levels`       VARCHAR(128)    NOT NULL DEFAULT '',
     -- compat_options: per-model upstream compatibility options (JSON object); '' or '{}' = none
     `compat_options`      TEXT            NOT NULL,
+    -- rpm_limit / tpm_limit: per-upstream requests/tokens per minute; 0 = unlimited
+    `rpm_limit`           INT             NOT NULL DEFAULT 0,
+    `tpm_limit`           INT             NOT NULL DEFAULT 0,
     `created_at`          DATETIME(3)     NOT NULL,
     `updated_at`          DATETIME(3)     NOT NULL,
     PRIMARY KEY (`id`),
@@ -66,6 +69,9 @@ CREATE TABLE IF NOT EXISTS `api_keys` (
     `enabled`      TINYINT(1)      NOT NULL DEFAULT 1,
     `expires_at`   DATETIME(3)     NULL DEFAULT NULL,
     `expired_at`   DATETIME(3)     NULL DEFAULT NULL,
+    -- rpm_limit / tpm_limit: per-key requests/tokens per minute; 0 = unlimited
+    `rpm_limit`    INT             NOT NULL DEFAULT 0,
+    `tpm_limit`    INT             NOT NULL DEFAULT 0,
     `created_at`   DATETIME(3)     NOT NULL,
     `updated_at`   DATETIME(3)     NOT NULL,
     PRIMARY KEY (`id`),
@@ -492,4 +498,20 @@ CREATE TABLE IF NOT EXISTS `api_key_service_models` (
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_api_key_service_model` (`api_key_id`, `service_model_id`),
     KEY `idx_api_key_service_models_service_model_id` (`service_model_id`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- Per-key rate limits scoped to a downstream service model (0 = unlimited). Keyed by
+-- service_model_id so renaming the downstream name does not lose the configuration;
+-- rows are removed in the same transaction when the key or the service model is deleted.
+CREATE TABLE IF NOT EXISTS `api_key_model_rate_limits` (
+    `id`               BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `api_key_id`       BIGINT UNSIGNED NOT NULL,
+    `service_model_id` BIGINT UNSIGNED NOT NULL,
+    `rpm_limit`        INT             NOT NULL DEFAULT 0,
+    `tpm_limit`        INT             NOT NULL DEFAULT 0,
+    `created_at`       DATETIME(3)     NOT NULL,
+    `updated_at`       DATETIME(3)     NOT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_api_key_model_rate_limits` (`api_key_id`, `service_model_id`),
+    KEY `idx_api_key_model_rate_limits_service_model_id` (`service_model_id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;

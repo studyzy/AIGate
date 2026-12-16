@@ -22,8 +22,9 @@ migration and no dual-write or legacy JSON compatibility layer.
   `GET /admin/provider-models/{id}/prices`, and `current_price` now use the
   `base { input_nanos, output_nanos, cache_read_nanos, cache_write_nanos } + rates[]`
   shape; the old six response columns no longer exist, and the six old request fields are
-  no longer read (unknown JSON fields are ignored, so an old payload produces an empty
-  `base` of zeros and `rates: []` — switch clients to `base + rates`).
+  no longer read (unknown JSON fields are ignored; an old payload without `base` now
+  returns `400` because all four `base` fields are required — switch clients to
+  `base + rates`).
   Every `*_nanos` field is a non-negative decimal **string** in JSON (a bare JSON number is
   rejected with 400). Rate resolution picks the largest `context_min_tokens <= prompt_tokens`
   tier first, then an exact `period` over the `""` wildcard, falling back to the component's
@@ -58,8 +59,9 @@ migration and no dual-write or legacy JSON compatibility layer.
   columns). If a model only configured `peak`/`offpeak` rows while its base price is `0`,
   requests are now billed `0`. With `enable_peak_pricing=true`, peak/off-peak resolution is
   unchanged and an unevaluable schedule still fails closed to `peak`.
-- **Schema: 25 tables, no in-place upgrade.** `sql/init.sql` now creates **25 tables**
-  (was 23): new `ai_model_price_rates` and `ai_model_price_corrections`;
+- **Schema: 26 tables, no in-place upgrade.** `sql/init.sql` now creates **26 tables**
+  (was 24 in 0.3.1): the 23 base tables, `api_key_model_rate_limits` from 0.3.1, and the
+  new `ai_model_price_rates` and `ai_model_price_corrections`;
   `llm_usage_logs` adds `price_id`, `pricing_period`, `pricing_source`, and
   `fx_rate_micros`; cost columns are renamed as above. MySQL instances (0.3.x or older) are
   **not supported for in-place upgrade** — back up, re-initialize from the new
@@ -74,15 +76,15 @@ migration and no dual-write or legacy JSON compatibility layer.
   request requires explicit `peak_hours`, `base`, and `rates` (omitted or `null`
   fields are 400; the full price is replaced) and rejects `provider_model_id`, `currency`
   or `effective_at` if present (400). It returns `200` with
-  `{"price": ..., "affected_usage_count": N, "skipped_upstream_count": M}`; unknown price
+  `{"price": ..., "affected_usage_count": N, "skipped_upstream_count": M, "resynced_usage_count": R}`; unknown price
   is `404`. In a single transaction it rewrites the snapshot header and replaces all rate
   rows, recomputes `pricing_source='computed'` usage rows (`upstream`-reported rows keep
   their amounts and are counted as skipped), re-evaluates `pricing_period` when
   `peak_hours` changed for previously peak-enabled rows (keeping `""` for peak-disabled
   rows), converts platform amounts with the recorded `fx_rate_micros`, applies deltas to
   existing `daily_usage_summaries` rows for quota-counting usage, and appends an
-  `ai_model_price_corrections` audit row with normalized before/after snapshot JSON, both
-  counts, and `corrected_at`. Any failure rolls everything back; the model's pricing cache
+  `ai_model_price_corrections` audit row with normalized before/after snapshot JSON, the
+  usage counts, and `corrected_at`. Any failure rolls everything back; the model's pricing cache
   is invalidated after commit. Correcting a snapshot with no usage still updates the
   snapshot with counts `0`. Price **adjustments** remain append-only snapshots and never
   rewrite history.
@@ -93,6 +95,16 @@ migration and no dual-write or legacy JSON compatibility layer.
   `price snapshot has billed usage; correct it instead of deleting` when any usage row
   references the snapshot; unreferenced snapshots remain deletable, and correction audit
   rows are never deleted with the price or model.
+- **Model group price endpoints follow the nanos contract.**
+  `POST /admin/provider-model-groups/{id}/prices` accepts the same `base` + `rates`
+  string-nanos body as single-model create (all four `base` fields and each rate's
+  `amount_nanos` are required). `DELETE /admin/provider-model-groups/{id}/prices/{price_id}`
+  deletes the snapshots and their rate rows for every variant and returns `409` when any
+  variant snapshot is referenced by usage. New
+  `POST /admin/provider-model-groups/{id}/prices/{price_id}/correct` requires explicit
+  `peak_hours`, `base`, and `rates`, corrects every variant snapshot at that effective time,
+  recomputes historical computed usage, and returns
+  `{"models": [...], "affected_usage_count": N, "skipped_upstream_count": M, "resynced_usage_count": R}`.
 - **Context-length tiers and independent cache-write pricing** are expressible through
   `rates` rows without adding columns. The WebUI price editor edits four base prices plus
   extension rows, warns when peak pricing is disabled (only base and wildcard rows apply)
@@ -100,6 +112,34 @@ migration and no dual-write or legacy JSON compatibility layer.
   free), supports the "append adjustment" vs "correct and recompute history" flows with a
   confirmation dialog, and disables deleting snapshots with `usage_count > 0`. Usage and
   quota views render nanos using string/BigInt arithmetic.
+
+## [0.3.1] - 2026-12-16
+
+### Added
+
+- **Credentials page and reference counts.** The console adds a credentials page (list with name,
+  masked API Key, model/MCP reference counts and status, name search, create/edit/delete).
+  Credential responses now include read-only `model_refs` and `mcp_refs` (row counts referencing
+  provider models and MCP servers); credential names are unique after trimming and
+  case-insensitive comparison on create and rename (`400 credential name already exists`).
+- **Provider model group endpoints.** `POST /admin/provider-model-groups`,
+  `PUT`/`DELETE /admin/provider-model-groups/{id}`,
+  `POST /admin/provider-model-groups/{id}/prices`,
+  `DELETE /admin/provider-model-groups/{id}/prices/{price_id}`, and
+  `POST /admin/provider-model-groups/{id}/variants` manage `(provider, model_id)` groups and their
+  credential variants transactionally: group updates sync model-level fields across variants,
+  price writes/deletes apply to every variant, variant creation copies the representative's
+  model-level fields and current effective price, and deleting a group is refused with 409 while
+  any variant is a service-model target. `GET /admin/provider-models` now populates
+  `current_price`.
+- **Provider page aggregation and multi-credential UI.** The providers page aggregates model
+  entries by `(provider, model_id)`, expands them into credential variants, allows selecting
+  existing/new/no credentials, edits model-level display name/capabilities/prices once with
+  transactional sync to all variants, maintains each variant's credential/URL/enabled state and
+  connectivity test, and shows credential names in service-model upstream candidates.
+- **Anonymous model discovery.** `POST /admin/provider-models/discover` allows `credential_id=0`
+  with an empty `api_key` to query the upstream `/models` anonymously without sending an
+  `Authorization` header; `api_key` is retained for compatibility.
 
 ## [0.3.0] - 2026-12-16
 
@@ -119,7 +159,7 @@ automatic migration and no dual-write compatibility layer.
   `llm_usage_logs` / `daily_usage_summaries` gain `service_model_id` and rename
   `ai_model_id` → `provider_model_id`; `ai_model_prices` renames its `ai_model_id` →
   `provider_model_id`; `api_key_models`/BYOK columns (`user_key_required`, binding `api_key`,
-  `role`, `sort_order`) are gone. `sql/init.sql` now creates **23 tables** (was 22 — the
+  `role`, `sort_order`) are gone. `sql/init.sql` then created **23 tables** (was 22 — the
   three guardrail/MCP tables stay; `model_routers`/`api_key_models` are removed).
 - **Upgrading**: existing MySQL instances are **not** supported for in-place upgrade — back
   up, re-install with the new `sql/init.sql`, and re-create downstream names and routing
@@ -188,6 +228,42 @@ automatic migration and no dual-write compatibility layer.
 - Import payload with `credentials` and `service_models`/`targets` sections; preview result
   is now `{service_model_id, strategy, provider_model_id, model_id, model_name, cause, detail}`
   with no `fallback` field (`cause` uses `first_candidate`).
+- **Rate limiting on the three inference ingresses.** `POST /v1/chat/completions`,
+  `POST /v1/messages` and `POST /v1/responses` now enforce three independent 60-second
+  fixed-window bucket groups (RPM and TPM each): key overall (`api_keys.rpm_limit` /
+  `tpm_limit`), key × downstream service model (new `api_key_model_rate_limits` table,
+  exposed as `model_rpm_limit` / `model_tpm_limit` maps keyed by downstream
+  `service_models.name`), and upstream provider model (`provider_models.rpm_limit` /
+  `tpm_limit`, counted against the `provider_model_id` actually selected). `0` = unlimited.
+  RPM is counted once per request and never refunded; TPM reserves the input estimate plus
+  an output reserve (default 1024) and settles against real usage at request end
+  (multi-return / less-make-up). An upstream whose bucket is full is skipped for the next
+  candidate; all full with no attempt → `429` (breaker-only skips keep `502`), and
+  `background:true` Responses reserves the primary upstream before creating the queued row.
+  `/v1/decisions`, `/v1/systemone`, internal routing decision calls, the MCP plane and
+  `GET /v1/models` are not rate limited.
+- **Shared Redis counters and 429 semantics.** New `-redis-url` / `AIGATE_REDIS_URL`
+  (default empty): without Redis the limiter is in-process and enforced per instance only
+  (startup warning `redis is not configured; rate limits are enforced per instance only`);
+  `redis://` / `rediss://` share counters across replicas through `aigate:rl:`-prefixed
+  keys with a 60 s TTL, and an invalid URL rejects startup (`invalid redis-url: ...`).
+  A failed startup Ping only warns; Redis command errors fail open with `slog.Warn` and no
+  failover to in-process counting. Rate limiting is **always** `429` with `Retry-After`
+  (seconds, ≥ 1), unrelated to `-quota-exceeded-status`; OpenAI-style error body on
+  chat/responses, Anthropic `rate_limit_error` envelope on `/v1/messages`, with messages
+  `Key rate limit exceeded (rpm|tpm)`, `Key model rate limit exceeded (rpm|tpm)` and
+  `Upstream model rate limit exceeded`. No `X-RateLimit-*` headers or new webhook events.
+- **Schema, admin fields and console.** `sql/init.sql` now creates **24 tables** (was 23),
+  adding `api_key_model_rate_limits`; `sql/20261216-rate-limit.sql` is the upgrade-only,
+  non-idempotent MySQL script. Admin key CRUD accepts/returns `rpm_limit`, `tpm_limit`,
+  `model_rpm_limit`, `model_tpm_limit` (negatives → 400 with English messages, unknown
+  downstream names → 400; PUT maps are per-metric whole replacements), provider-model CRUD
+  accepts `rpm_limit` / `tpm_limit`, the keys page gains RPM/TPM inputs plus a per-model
+  limit editor and the provider models page gains RPM/TPM inputs. Import is deliberately
+  not extended this release. Limits are read in real time so changes take effect
+  immediately; deleting/disabling keys or models needs no bucket cleanup (60 s TTL).
+  All fields are optional with default `0` = unlimited, so this remains backwards
+  compatible in both API and configuration.
 
 ### Removed
 

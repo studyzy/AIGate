@@ -136,6 +136,37 @@ export function KeysPage() {
   );
 }
 
+// 按模型限流的编辑行：name 是下游模型名，两个上限用数字承接，保存时合并成完整 map。
+type ModelLimitRow = { name: string; rpm: number; tpm: number };
+
+/** rowsFromLimits 把回显的两张 map 合成行：任一指标非零的模型都要出现，避免编辑时丢配置。 */
+function rowsFromLimits(rpm: Record<string, number>, tpm: Record<string, number>): ModelLimitRow[] {
+  return [...new Set([...Object.keys(rpm), ...Object.keys(tpm)])].map((name) => ({
+    name,
+    rpm: rpm[name] ?? 0,
+    tpm: tpm[name] ?? 0,
+  }));
+}
+
+/** toLimit 把输入收敛成非负整数：服务端拒绝负值与小数。 */
+function toLimit(value: number): number {
+  return Number.isFinite(value) ? Math.max(0, Math.trunc(value)) : 0;
+}
+
+/** limitsFromRows 把行还原成两张完整 map：空模型名与两值皆 0 的行不提交。 */
+function limitsFromRows(rows: ModelLimitRow[]) {
+  const model_rpm_limit: Record<string, number> = {};
+  const model_tpm_limit: Record<string, number> = {};
+  for (const row of rows) {
+    if (!row.name) continue;
+    const rpm = toLimit(row.rpm);
+    const tpm = toLimit(row.tpm);
+    if (rpm > 0) model_rpm_limit[row.name] = rpm;
+    if (tpm > 0) model_tpm_limit[row.name] = tpm;
+  }
+  return { model_rpm_limit, model_tpm_limit };
+}
+
 function KeyDrawer({
   apiKey,
   users,
@@ -161,16 +192,26 @@ function KeyDrawer({
     group_id: apiKey?.group_id ?? 0,
     max_tokens: apiKey?.max_tokens ?? 0,
     token_quota_rules: apiKey?.token_quota_rules ?? "",
+    rpm_limit: apiKey?.rpm_limit ?? 0,
+    tpm_limit: apiKey?.tpm_limit ?? 0,
+    model_rpm_limit: { ...(apiKey?.model_rpm_limit ?? {}) },
+    model_tpm_limit: { ...(apiKey?.model_tpm_limit ?? {}) },
     expires_at: apiKey?.expires_at ?? null,
     bindings: (apiKey?.bindings ?? []).map((b: KeyServiceModelBinding) => ({ service_model_id: b.service_model_id })),
     mcp_servers: (apiKey?.mcp_servers ?? []).map((g) => ({ server_id: g.server_id, allowed_tools: [...g.allowed_tools] })),
   });
+  // 编辑行从回显值初始化；保存时按行重建完整 map（PUT 语义为按指标整体替换）。
+  const [modelRows, setModelRows] = useState<ModelLimitRow[]>(() =>
+    rowsFromLimits(form.model_rpm_limit ?? {}, form.model_tpm_limit ?? {}));
 
   const save = useApiMutation([["keys"], ["usage-summary"]], () => {
     const payload = {
       ...form,
       expires_at: form.expires_at ? new Date(form.expires_at).toISOString() : null,
       bindings: form.bindings.filter((b) => b.service_model_id > 0),
+      rpm_limit: toLimit(form.rpm_limit),
+      tpm_limit: toLimit(form.tpm_limit),
+      ...limitsFromRows(modelRows),
     };
     // mcp_servers 是全量替换且只在编辑态接受：只提交 server_id 与 allowed_tools。
     if (apiKey) {
@@ -198,6 +239,8 @@ function KeyDrawer({
       ...f,
       bindings: f.bindings.map((b, i) => (i === index ? { ...b, ...patch } : b)),
     }));
+  const setModelRow = (index: number, patch: Partial<ModelLimitRow>) =>
+    setModelRows((rows) => rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
 
   return (
     <Drawer
@@ -242,6 +285,28 @@ function KeyDrawer({
         <Field label={t("key.maxTokens")}>
           <Input type="number" min={0} value={form.max_tokens} onChange={(e) => set("max_tokens", Number(e.target.value))} />
         </Field>
+        <div className="flex items-end gap-3">
+          <div className="flex-1">
+            <Field label={t("key.rpm")} hint={t("model.rpmHint")}>
+              <Input
+                type="number"
+                min={0}
+                value={form.rpm_limit}
+                onChange={(e) => set("rpm_limit", Number(e.target.value))}
+              />
+            </Field>
+          </div>
+          <div className="flex-1">
+            <Field label={t("key.tpm")}>
+              <Input
+                type="number"
+                min={0}
+                value={form.tpm_limit}
+                onChange={(e) => set("tpm_limit", Number(e.target.value))}
+              />
+            </Field>
+          </div>
+        </div>
         <Field label={t("key.expiresAt")} hint={t("common.never")}>
           <Input
             type="date"
@@ -288,6 +353,54 @@ function KeyDrawer({
             }
           >
             {t("key.addBinding")}
+          </Button>
+        </div>
+        <div className="space-y-2">
+          <div className="text-sm font-medium text-slate-700">{t("key.modelRateLimits")}</div>
+          {modelRows.map((row, index) => (
+            <div key={index} className="grid grid-cols-[1.6fr_1fr_1fr_auto] gap-2">
+              <Select
+                value={row.name}
+                data-testid={"model-limit-name-" + index}
+                onChange={(e) => setModelRow(index, { name: e.target.value })}
+              >
+                <option value="">{t("key.selectModel")}</option>
+                {(serviceModels.data?.service_models ?? []).map((m) => (
+                  <option key={m.id} value={m.name}>
+                    {m.name}
+                  </option>
+                ))}
+              </Select>
+              <Input
+                type="number"
+                min={0}
+                value={row.rpm}
+                placeholder={t("key.rpm")}
+                data-testid={"model-limit-rpm-" + index}
+                onChange={(e) => setModelRow(index, { rpm: Number(e.target.value) })}
+              />
+              <Input
+                type="number"
+                min={0}
+                value={row.tpm}
+                placeholder={t("key.tpm")}
+                data-testid={"model-limit-tpm-" + index}
+                onChange={(e) => setModelRow(index, { tpm: Number(e.target.value) })}
+              />
+              <Button
+                variant="ghost"
+                className="text-red-600"
+                onClick={() => setModelRows((rows) => rows.filter((_, i) => i !== index))}
+              >
+                ×
+              </Button>
+            </div>
+          ))}
+          <Button
+            variant="secondary"
+            onClick={() => setModelRows((rows) => [...rows, { name: "", rpm: 0, tpm: 0 }])}
+          >
+            {t("key.addModelLimit")}
           </Button>
         </div>
         {apiKey ? (

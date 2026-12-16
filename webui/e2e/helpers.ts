@@ -9,6 +9,16 @@ export async function login(page: Page) {
   await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
 }
 
+/** createCredentialInDialog 在供应商抽屉里新建凭据并等待其自动勾选。 */
+export async function createCredentialInDialog(page: Page, name: string) {
+  await page.getByRole("button", { name: "New credential" }).click();
+  const dialog = page.getByRole("dialog", { name: "New credential" });
+  await dialog.getByLabel("Name").fill(name);
+  await dialog.getByLabel("API key").fill("sk-mock");
+  await dialog.getByRole("button", { name: "Create" }).click();
+  await expect(page.getByRole("checkbox", { name, exact: true })).toBeChecked();
+}
+
 /**
  * seed 用 API 准备基础资源，避免每个用例都走一遍 UI。
  *

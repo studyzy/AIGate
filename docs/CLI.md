@@ -9,15 +9,18 @@ wrapping of the data-plane `/v1/*` inference endpoints. Response bodies are writ
 verbatim, diagnostics go only to stderr, and exit codes are fixed so shell scripts, `make`,
 and CI can consume the tool directly.
 
-The command count is deliberately **not** the route count: the gateway registers **86**
-admin routes (`internal/admin/register.go`) — the **85** routes from 0.3.0 plus the new
-`POST /admin/model-prices/{id}/correct` endpoint — and `aigatectl` wraps **56** of them. The
-30 admin routes without a command are the **22 MCP-gateway and guardrail endpoints**
-(`/admin/mcp/*` ×8, `/admin/guardrails*` ×12, `/admin/guardrail-runs*` ×2 — driven by the
-console and by MCP clients instead), the **3 request-log endpoints**
+The command count is deliberately **not** the route count: the gateway registers **93**
+admin routes (`internal/admin/register.go`) — the **85** routes from 0.3.0, the **6**
+model-group routes from 0.3.1, and the **2** price-correction endpoints from 0.4.0
+(`POST /admin/model-prices/{id}/correct` and
+`POST /admin/provider-model-groups/{id}/prices/{price_id}/correct`) — and `aigatectl` wraps
+**56** of them. The 37 admin routes without a command are the **22 MCP-gateway and guardrail
+endpoints** (`/admin/mcp/*` ×8, `/admin/guardrails*` ×12, `/admin/guardrail-runs*` ×2 —
+driven by the console and by MCP clients instead), the **3 request-log endpoints**
 (`/admin/request-logs*`, console-only), the **4 service-model target endpoints**
-(`/admin/service-models/{id}/targets*`, managed by the console's edge editor) and the
-**1 price-correction endpoint** (`POST /admin/model-prices/{id}/correct`, driven by the
+(`/admin/service-models/{id}/targets*`, managed by the console's edge editor), the **6
+model-group endpoints** (`/admin/provider-model-groups*`, driven by the console's
+model-group and price editor) and the **2 price-correction endpoints** (driven by the
 console's price drawer). Each command still maps to exactly one existing HTTP endpoint,
 so the server keeps its single API surface.
 
@@ -290,8 +293,9 @@ cat credential.json | aigatectl credentials create --data -     # or read from s
   stray header line.
 - `prices list` / `prices create` take the **provider-model** id, while `prices delete` takes the
   **price-row** id (`/admin/model-prices/{id}`); the two are not interchangeable.
-  Price correction (`POST /admin/model-prices/{id}/correct`) is not wrapped by `aigatectl`
-  and is driven through the admin API or console.
+  Price correction (`POST /admin/model-prices/{id}/correct`) and group price correction
+  (`POST /admin/provider-model-groups/{id}/prices/{price_id}/correct`) are not wrapped by
+  `aigatectl` and are driven through the admin API or console.
 - `calendar delete --id` is the only command whose `--id` is not a positive integer: it is
   a `YYYY-MM-DD` date string sent verbatim as a single path segment. Every other command
   still rejects a non-integer `--id` locally before dispatch.

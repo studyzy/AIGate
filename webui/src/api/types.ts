@@ -16,6 +16,7 @@ export interface ProviderModel {
   model_type: string;
   billing_mode: string;
   custom_http_headers: Record<string, string> | null;
+  compat_options?: Record<string, unknown>;
   quota_day: number;
   enabled: boolean;
   /** 模型计价币种（ISO 4217 三位大写）；空串表示未配置，不参与金额记账。 */
@@ -28,6 +29,10 @@ export interface ProviderModel {
   context_window: number;
   /** 模型级输出上限；0 表示未配置，>0 时与密钥级上限取较小者。 */
   max_output_tokens: number;
+  /** 每分钟请求数上限；0 表示不限（60 秒窗口）。 */
+  rpm_limit: number;
+  /** 每分钟 token 数上限；0 表示不限（60 秒窗口）。 */
+  tpm_limit: number;
   /** 是否支持图片输入（能力声明，当前不拦截）。 */
   supports_image: boolean;
   /** 支持的 reasoning_effort 等级（升序）；未配置时为空数组。 */
@@ -49,6 +54,27 @@ export interface ProviderModelInput {
   custom_http_headers?: Record<string, string>;
   quota_day?: number;
   enabled?: boolean;
+  currency?: string;
+  enable_peak_pricing?: boolean;
+  use_upstream_cost?: boolean;
+  context_window?: number;
+  max_output_tokens?: number;
+  rpm_limit?: number;
+  tpm_limit?: number;
+  supports_image?: boolean;
+  effort_levels?: string[];
+}
+
+export interface ProviderModelGroupInput extends Omit<ProviderModelInput, "credential_id"> {
+  credential_ids: ID[];
+}
+
+export interface ProviderModelGroupUpdate {
+  model_name?: string;
+  model_type?: string;
+  billing_mode?: string;
+  custom_http_headers?: Record<string, string>;
+  quota_day?: number;
   currency?: string;
   enable_peak_pricing?: boolean;
   use_upstream_cost?: boolean;
@@ -125,9 +151,10 @@ export interface PriceCorrectionInput {
 }
 
 export interface PriceCorrectionResp {
-  price: ProviderModelPrice;
+  models: ProviderModel[];
   affected_usage_count: number;
   skipped_upstream_count: number;
+  resynced_usage_count: number;
 }
 
 /** BillingCalendarDay 是计费日历的一天：is_workday 为 false 强制判为非高峰。 */
@@ -173,6 +200,8 @@ export interface Credential {
   name: string;
   description: string;
   secrets: SecretItem[];
+  model_refs: number;
+  mcp_refs: number;
   enabled: boolean;
   created_at: string;
   updated_at: string;
@@ -211,6 +240,14 @@ export interface ApiKey {
   proxy_token_prefix: string;
   max_tokens: number;
   token_quota_rules: string;
+  /** 每分钟请求数上限；0 表示不限（60 秒窗口）。 */
+  rpm_limit: number;
+  /** 每分钟 token 数上限；0 表示不限（60 秒窗口）。 */
+  tpm_limit: number;
+  /** 按下游模型名的每分钟请求数上限；只含非零项，未配置时为 {}。 */
+  model_rpm_limit: Record<string, number>;
+  /** 按下游模型名的每分钟 token 数上限；只含非零项，未配置时为 {}。 */
+  model_tpm_limit: Record<string, number>;
   enabled: boolean;
   expires_at: string | null;
   expired_at: string | null;
@@ -233,6 +270,12 @@ export interface KeyInput {
   group_id: ID;
   max_tokens: number;
   token_quota_rules?: string;
+  rpm_limit: number;
+  tpm_limit: number;
+  /** 按下游模型名的每分钟请求数上限；PUT 时按指标整体替换。 */
+  model_rpm_limit?: Record<string, number>;
+  /** 按下游模型名的每分钟 token 数上限；PUT 时按指标整体替换。 */
+  model_tpm_limit?: Record<string, number>;
   expires_at?: string | null;
   bindings: BindingRequest[];
   /** 仅管理面 PUT 接受：非 nil 时全量替换授权（空数组 = 清空）。 */

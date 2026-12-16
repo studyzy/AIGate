@@ -256,50 +256,12 @@ func handleCreateModelPrice(store *model.Store, src *billing.StoreSource) http.H
 			writeLookupError(w, err, "model")
 			return
 		}
-		currency, ok := resolvePriceCurrency(req.Currency, m.Currency)
-		if !ok {
-			httpx.WriteError(w, http.StatusBadRequest,
-				"currency must be a 3-letter ISO 4217 code (or set one on the model first)")
-			return
-		}
-		effectiveAt, err := time.Parse(time.RFC3339, strings.TrimSpace(req.EffectiveAt))
-		if err != nil {
-			httpx.WriteError(w, http.StatusBadRequest, "effective_at must be an RFC3339 timestamp")
-			return
-		}
-		peakHours, msg := normalizePeakHours(req.PeakHours)
+		p, rates, msg := parsePriceCreateRequest(req, m.Currency)
 		if msg != "" {
 			httpx.WriteError(w, http.StatusBadRequest, msg)
 			return
 		}
-		base, msg := priceBaseFromRequest(req.Base)
-		if msg != "" {
-			httpx.WriteError(w, http.StatusBadRequest, msg)
-			return
-		}
-		rates, msg := priceRatesFromRequest(req.Rates)
-		if msg != "" {
-			httpx.WriteError(w, http.StatusBadRequest, msg)
-			return
-		}
-		if err := model.ValidatePriceRates(rates); err != nil {
-			if model.IsValidationError(err) {
-				httpx.WriteError(w, http.StatusBadRequest, err.Error())
-				return
-			}
-			writeInternalError(w, err)
-			return
-		}
-		p := &model.AIModelPrice{
-			ProviderModelID:     id,
-			Currency:            currency,
-			EffectiveAt:         effectiveAt,
-			PeakHours:           peakHours,
-			BaseInputNanos:      base.InputNanos,
-			BaseOutputNanos:     base.OutputNanos,
-			BaseCacheReadNanos:  base.CacheReadNanos,
-			BaseCacheWriteNanos: base.CacheWriteNanos,
-		}
+		p.ProviderModelID = id
 		if err := store.CreateProviderModelPrice(r.Context(), p, rates); err != nil {
 			if model.IsNotFound(err) {
 				writeLookupError(w, err, "model")
@@ -311,7 +273,7 @@ func handleCreateModelPrice(store *model.Store, src *billing.StoreSource) http.H
 			}
 			if isDuplicateWriteError(err) {
 				httpx.WriteError(w, http.StatusConflict,
-					fmt.Sprintf("a price for model %d already exists at %s", id, effectiveAt.UTC().Format(time.RFC3339)))
+					fmt.Sprintf("a price for model %d already exists at %s", id, p.EffectiveAt.UTC().Format(time.RFC3339)))
 				return
 			}
 			writeInternalError(w, err)
@@ -320,6 +282,42 @@ func handleCreateModelPrice(store *model.Store, src *billing.StoreSource) http.H
 		invalidateModel(src, id)
 		httpx.WriteJSON(w, http.StatusCreated, toPriceResponse(model.PriceSnapshot{Price: *p, Rates: rates}, 0))
 	}
+}
+
+// parsePriceCreateRequest 校验价目创建请求并构造规则头与费率行（ProviderModelID 由调用方填）。
+func parsePriceCreateRequest(req priceCreateRequest, modelCurrency string) (*model.AIModelPrice, []model.AIModelPriceRate, string) {
+	currency, ok := resolvePriceCurrency(req.Currency, modelCurrency)
+	if !ok {
+		return nil, nil, "currency must be a 3-letter ISO 4217 code (or set one on the model first)"
+	}
+	effectiveAt, err := time.Parse(time.RFC3339, strings.TrimSpace(req.EffectiveAt))
+	if err != nil {
+		return nil, nil, "effective_at must be an RFC3339 timestamp"
+	}
+	peakHours, msg := normalizePeakHours(req.PeakHours)
+	if msg != "" {
+		return nil, nil, msg
+	}
+	base, msg := priceBaseFromRequest(req.Base)
+	if msg != "" {
+		return nil, nil, msg
+	}
+	rates, msg := priceRatesFromRequest(req.Rates)
+	if msg != "" {
+		return nil, nil, msg
+	}
+	if err := model.ValidatePriceRates(rates); err != nil {
+		return nil, nil, err.Error()
+	}
+	return &model.AIModelPrice{
+		Currency:            currency,
+		EffectiveAt:         effectiveAt,
+		PeakHours:           peakHours,
+		BaseInputNanos:      base.InputNanos,
+		BaseOutputNanos:     base.OutputNanos,
+		BaseCacheReadNanos:  base.CacheReadNanos,
+		BaseCacheWriteNanos: base.CacheWriteNanos,
+	}, rates, ""
 }
 
 // handleDeleteModelPrice 实现 `DELETE /admin/model-prices/{id}`。

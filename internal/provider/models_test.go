@@ -325,3 +325,70 @@ func TestListModels_MalformedBodyIsUpstreamClient(t *testing.T) {
 		t.Fatalf("kind = %v, want %v", connErr.Kind, provider.ErrUpstreamClient)
 	}
 }
+
+// TestListModels_EmptyKeyOmitsAuthHeaders 覆盖空密钥匿名拉取时不发送鉴权头。
+func TestListModels_EmptyKeyOmitsAuthHeaders(t *testing.T) {
+	provider.SetAllowPrivateUpstreams(true)
+	t.Cleanup(func() { provider.SetAllowPrivateUpstreams(false) })
+
+	cases := []struct {
+		name      string
+		modelType string
+		body      string
+		check     func(t *testing.T, h http.Header)
+	}{
+		{
+			name: "openai", modelType: protocol.TypeOpenAICompletions, body: `{"data":[]}`,
+			check: func(t *testing.T, h http.Header) {
+				if h.Get("Authorization") != "" {
+					t.Fatalf("Authorization = %q, want empty", h.Get("Authorization"))
+				}
+			},
+		},
+		{
+			name: "anthropic", modelType: protocol.TypeAnthropicMessages, body: `{"data":[]}`,
+			check: func(t *testing.T, h http.Header) {
+				if h.Get("x-api-key") != "" {
+					t.Fatalf("x-api-key = %q, want empty", h.Get("x-api-key"))
+				}
+				if h.Get("anthropic-version") == "" {
+					t.Fatal("anthropic-version must still be set")
+				}
+			},
+		},
+		{
+			name: "gemini", modelType: protocol.TypeGeminiGenerateContent, body: `{"models":[]}`,
+			check: func(t *testing.T, h http.Header) {
+				if h.Get("x-goog-api-key") != "" {
+					t.Fatalf("x-goog-api-key = %q, want empty", h.Get("x-goog-api-key"))
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotHeaders := make(chan http.Header, 1)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotHeaders <- r.Header.Clone()
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+			url := srv.URL + "/v1"
+			if tc.modelType == protocol.TypeAnthropicMessages {
+				url = srv.URL
+			}
+			if tc.modelType == protocol.TypeGeminiGenerateContent {
+				url = srv.URL + "/v1beta"
+			}
+			if _, err := provider.ListModels(context.Background(), tc.modelType, "", url); err != nil {
+				t.Fatalf("ListModels: %v", err)
+			}
+			select {
+			case h := <-gotHeaders:
+				tc.check(t, h)
+			default:
+				t.Fatal("upstream received no request")
+			}
+		})
+	}
+}

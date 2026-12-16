@@ -122,11 +122,17 @@ func buildPriceCorrectionSnapshot(h model.AIModelPrice, base BasePrice, rates []
 	return string(raw), nil
 }
 
-// CorrectPrice 修正一条价目快照并回溯重算引用它的历史自算用量。
-//
-// 所有 DB 操作经 store.WithTx 的 tx-scoped Store 在同一事务内执行；
-// 任一步失败整个事务回滚（包括审计行）。提交后由调用方失效对应模型缓存。
-func CorrectPrice(ctx context.Context, store *model.Store, priceID uint, in PriceCorrection) (PriceCorrectionResult, error) {
+// PriceGroupCorrectionResult 是一次模型组价目纠错的结果：汇总组内同生效时刻各快照的重算计数，
+// PriceIDs 为本次纠错的快照 ID（按行 ID 升序），PeakHoursChanged 按快照 ID 标记时段是否变化。
+type PriceGroupCorrectionResult struct {
+	AffectedUsageCount   int64
+	SkippedUpstreamCount int64
+	PriceIDs             []uint
+	PeakHoursChanged     map[uint]bool
+}
+
+// normalizePriceCorrection 校验纠错参数并规范化 peak_hours，返回供事务内复用的模型费率行与新时段计划。
+func normalizePriceCorrection(in PriceCorrection) (PriceCorrection, []model.AIModelPriceRate, PeakSchedule, error) {
 	modelRates := make([]model.AIModelPriceRate, 0, len(in.Rates))
 	for _, r := range in.Rates {
 		modelRates = append(modelRates, model.AIModelPriceRate{
@@ -137,105 +143,161 @@ func CorrectPrice(ctx context.Context, store *model.Store, priceID uint, in Pric
 		})
 	}
 	if err := model.ValidatePriceRates(modelRates); err != nil {
-		return PriceCorrectionResult{}, err
+		return PriceCorrection{}, nil, PeakSchedule{}, err
 	}
 	if in.Base.Input < 0 || in.Base.Output < 0 || in.Base.CacheRead < 0 || in.Base.CacheWrite < 0 {
-		return PriceCorrectionResult{}, model.NewValidationError("base prices must not be negative")
+		return PriceCorrection{}, nil, PeakSchedule{}, model.NewValidationError("base prices must not be negative")
 	}
 	normalizedPeakHours, err := NormalizePeakHours(in.PeakHours)
 	if err != nil {
-		return PriceCorrectionResult{}, model.NewValidationError("invalid peak_hours: %v", err)
+		return PriceCorrection{}, nil, PeakSchedule{}, model.NewValidationError("invalid peak_hours: %v", err)
 	}
 	newSchedule, err := ParsePeakSchedule(normalizedPeakHours)
 	if err != nil {
-		return PriceCorrectionResult{}, model.NewValidationError("invalid peak_hours: %v", err)
+		return PriceCorrection{}, nil, PeakSchedule{}, model.NewValidationError("invalid peak_hours: %v", err)
 	}
 	in.PeakHours = normalizedPeakHours
+	return in, modelRates, newSchedule, nil
+}
 
+// CorrectPrice 修正一条价目快照并回溯重算引用它的历史自算用量。
+//
+// 所有 DB 操作经 store.WithTx 的 tx-scoped Store 在同一事务内执行；
+// 任一步失败整个事务回滚（包括审计行）。提交后由调用方失效对应模型缓存。
+func CorrectPrice(ctx context.Context, store *model.Store, priceID uint, in PriceCorrection) (PriceCorrectionResult, error) {
+	in, modelRates, newSchedule, err := normalizePriceCorrection(in)
+	if err != nil {
+		return PriceCorrectionResult{}, err
+	}
 	var res PriceCorrectionResult
 	err = store.WithTx(ctx, func(tx *model.Store) error {
-		oldHeader, err := tx.GetProviderModelPriceForUpdate(ctx, priceID)
-		if err != nil {
-			return err
-		}
-		oldRates, err := tx.ListAIModelPriceRates(ctx, priceID)
-		if err != nil {
-			return err
-		}
-		beforeJSON, err := buildPriceCorrectionSnapshot(oldHeader, BasePrice{
-			Input:      oldHeader.BaseInputNanos,
-			Output:     oldHeader.BaseOutputNanos,
-			CacheRead:  oldHeader.BaseCacheReadNanos,
-			CacheWrite: oldHeader.BaseCacheWriteNanos,
-		}, convertRates(oldRates))
-		if err != nil {
-			return err
-		}
-
-		unexpected, err := tx.CountUnexpectedPricingSource(ctx, priceID)
-		if err != nil {
-			return err
-		}
-		if unexpected > 0 {
-			return fmt.Errorf("price %d is referenced by %d usage logs with unexpected pricing_source", priceID, unexpected)
-		}
-		skippedUpstream, err := tx.CountUsageLogsByPriceSource(ctx, priceID, model.PricingSourceUpstream)
-		if err != nil {
-			return err
-		}
-
-		if err := tx.UpdateAIModelPriceForCorrection(ctx, priceID, in.PeakHours,
-			in.Base.Input, in.Base.Output, in.Base.CacheRead, in.Base.CacheWrite); err != nil {
-			return err
-		}
-		if err := tx.ReplaceAIModelPriceRates(ctx, priceID, modelRates); err != nil {
-			return err
-		}
-
-		peakChanged := oldHeader.PeakHours != in.PeakHours
-		res.PeakHoursChanged = peakChanged
-		var cal Calendar
-		if peakChanged {
-			cal, err = loadCorrectionCalendar(ctx, tx, priceID)
-			if err != nil {
-				return err
-			}
-		}
-		affected, err := recomputeComputedUsage(ctx, tx, priceID, usageRecalcConfig{
-			base:            in.Base,
-			rates:           in.Rates,
-			recheckPeak:     peakChanged,
-			schedule:        newSchedule,
-			calendar:        cal,
-			updateUnchanged: true,
-		})
-		if err != nil {
-			return err
-		}
-		res.AffectedUsageCount = affected
-		res.SkippedUpstreamCount = skippedUpstream
-
-		afterHeader := oldHeader
-		afterHeader.PeakHours = in.PeakHours
-		afterJSON, err := buildPriceCorrectionSnapshot(afterHeader, in.Base, in.Rates)
-		if err != nil {
-			return err
-		}
-		rec := &model.AIModelPriceCorrection{
-			PriceID:              priceID,
-			ProviderModelID:      oldHeader.ProviderModelID,
-			BeforeJSON:           beforeJSON,
-			AfterJSON:            afterJSON,
-			AffectedUsageCount:   res.AffectedUsageCount,
-			SkippedUpstreamCount: res.SkippedUpstreamCount,
-			CorrectedAt:          time.Now().UTC(),
-		}
-		return tx.InsertAIModelPriceCorrection(ctx, rec)
+		var txErr error
+		res, txErr = correctPriceInTx(ctx, tx, priceID, in, modelRates, newSchedule)
+		return txErr
 	})
 	if err != nil {
 		return PriceCorrectionResult{}, err
 	}
 	return res, nil
+}
+
+// correctPriceInTx 在既有事务内纠正单条价目快照、重算历史自算用量并写审计行。
+func correctPriceInTx(ctx context.Context, tx *model.Store, priceID uint, in PriceCorrection, modelRates []model.AIModelPriceRate, newSchedule PeakSchedule) (PriceCorrectionResult, error) {
+	var res PriceCorrectionResult
+	oldHeader, err := tx.GetProviderModelPriceForUpdate(ctx, priceID)
+	if err != nil {
+		return res, err
+	}
+	oldRates, err := tx.ListAIModelPriceRates(ctx, priceID)
+	if err != nil {
+		return res, err
+	}
+	beforeJSON, err := buildPriceCorrectionSnapshot(oldHeader, BasePrice{
+		Input:      oldHeader.BaseInputNanos,
+		Output:     oldHeader.BaseOutputNanos,
+		CacheRead:  oldHeader.BaseCacheReadNanos,
+		CacheWrite: oldHeader.BaseCacheWriteNanos,
+	}, convertRates(oldRates))
+	if err != nil {
+		return res, err
+	}
+
+	unexpected, err := tx.CountUnexpectedPricingSource(ctx, priceID)
+	if err != nil {
+		return res, err
+	}
+	if unexpected > 0 {
+		return res, fmt.Errorf("price %d is referenced by %d usage logs with unexpected pricing_source", priceID, unexpected)
+	}
+	skippedUpstream, err := tx.CountUsageLogsByPriceSource(ctx, priceID, model.PricingSourceUpstream)
+	if err != nil {
+		return res, err
+	}
+
+	if err := tx.UpdateAIModelPriceForCorrection(ctx, priceID, in.PeakHours,
+		in.Base.Input, in.Base.Output, in.Base.CacheRead, in.Base.CacheWrite); err != nil {
+		return res, err
+	}
+	if err := tx.ReplaceAIModelPriceRates(ctx, priceID, modelRates); err != nil {
+		return res, err
+	}
+
+	peakChanged := oldHeader.PeakHours != in.PeakHours
+	res.PeakHoursChanged = peakChanged
+	var cal Calendar
+	if peakChanged {
+		cal, err = loadCorrectionCalendar(ctx, tx, priceID)
+		if err != nil {
+			return res, err
+		}
+	}
+	affected, err := recomputeComputedUsage(ctx, tx, priceID, usageRecalcConfig{
+		base:            in.Base,
+		rates:           in.Rates,
+		recheckPeak:     peakChanged,
+		schedule:        newSchedule,
+		calendar:        cal,
+		updateUnchanged: true,
+	})
+	if err != nil {
+		return res, err
+	}
+	res.AffectedUsageCount = affected
+	res.SkippedUpstreamCount = skippedUpstream
+
+	afterHeader := oldHeader
+	afterHeader.PeakHours = in.PeakHours
+	afterJSON, err := buildPriceCorrectionSnapshot(afterHeader, in.Base, in.Rates)
+	if err != nil {
+		return res, err
+	}
+	rec := &model.AIModelPriceCorrection{
+		PriceID:              priceID,
+		ProviderModelID:      oldHeader.ProviderModelID,
+		BeforeJSON:           beforeJSON,
+		AfterJSON:            afterJSON,
+		AffectedUsageCount:   res.AffectedUsageCount,
+		SkippedUpstreamCount: res.SkippedUpstreamCount,
+		CorrectedAt:          time.Now().UTC(),
+	}
+	if err := tx.InsertAIModelPriceCorrection(ctx, rec); err != nil {
+		return res, err
+	}
+	return res, nil
+}
+
+// CorrectPriceGroup 在同一事务内纠正模型组内与 priceID 同一生效时刻的全部价目快照，
+// 逐变体重算历史自算用量并写各自审计行；任一变体失败则整体回滚（all-or-nothing）。
+func CorrectPriceGroup(ctx context.Context, store *model.Store, groupID, priceID uint, in PriceCorrection) (PriceGroupCorrectionResult, error) {
+	in, modelRates, newSchedule, err := normalizePriceCorrection(in)
+	if err != nil {
+		return PriceGroupCorrectionResult{}, err
+	}
+	var out PriceGroupCorrectionResult
+	err = store.WithTx(ctx, func(tx *model.Store) error {
+		prices, err := tx.ListProviderModelPriceGroupAt(ctx, groupID, priceID)
+		if err != nil {
+			return err
+		}
+		out.PriceIDs = make([]uint, 0, len(prices))
+		out.PeakHoursChanged = make(map[uint]bool, len(prices))
+		for i := range prices {
+			pid := prices[i].ID
+			res, err := correctPriceInTx(ctx, tx, pid, in, modelRates, newSchedule)
+			if err != nil {
+				return err
+			}
+			out.PriceIDs = append(out.PriceIDs, pid)
+			out.PeakHoursChanged[pid] = res.PeakHoursChanged
+			out.AffectedUsageCount += res.AffectedUsageCount
+			out.SkippedUpstreamCount += res.SkippedUpstreamCount
+		}
+		return nil
+	})
+	if err != nil {
+		return PriceGroupCorrectionResult{}, err
+	}
+	return out, nil
 }
 
 // usageRecalcConfig 描述一次按当前价目快照重算自算用量的参数。

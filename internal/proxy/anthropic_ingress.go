@@ -264,6 +264,15 @@ func (h *Handler) handleAnthropicMessages(w http.ResponseWriter, r *http.Request
 	}
 	isStream, _ := reqBody["stream"].(bool)
 
+	// 密钥限流准入（设计 §5.4a）：用 prepareForward 改写后的 OpenAI 形状 body 计算预留，
+	// 排在护栏 pre_call 之前；超限已写出 Anthropic 风格 429，直接返回。
+	st, ok := h.admitKeyRateLimit(w, r, key, resolved, openAIBody)
+	if !ok {
+		return
+	}
+	r = r.WithContext(withRateLimitState(r.Context(), st))
+	defer st.refundUnsettled()
+
 	// 7. 护栏 pre_call（设计 §5.2）：引擎为 nil 时原样返回，后续路径与接入前一致。
 	pre, ok := h.runAnthropicPreCall(w, r, key, resolved, reqBody,
 		rawBody, rewrittenBody, openAIBody, isStream)
@@ -576,15 +585,27 @@ func (h *Handler) forwardAnthropicWithFallback(
 	ctx := r.Context()
 	chain := h.fallbackChainFor(ctx, primary, openAIBody)
 	tried := map[uint]bool{}
+	sel := &fallbackSelection{}
+	st := rateLimitStateFromContext(ctx)
+	reserved := int64(0)
+	if st != nil {
+		reserved = st.reserve()
+	}
 
 	for attempt := 0; ; attempt++ {
-		target := h.nextFallbackTarget(chain, tried)
+		// 候选选择处同时占用上游桶；被限流跳过的候选也已标记进 tried（预检与失败语义一致）。
+		target := h.nextAttemptTarget(ctx, chain, tried, sel, reserved)
 		if target == nil {
+			// 一次尝试都没发出、且至少跳过过一个满的上游桶：回 429 而非既有 502。
+			if !sel.attempted && sel.rateLimited {
+				h.writeRateLimitExceeded(w, r, msgUpstreamRateLimit, sel.effectiveRetryAfter())
+				return
+			}
 			abortGuardrailSink(w, nil)
 			writeAnthropicError(w, http.StatusBadGateway, kindAPIError, msgUpstreamConnect)
 			return
 		}
-		tried[target.ProviderModelID] = true
+		sel.attempted = true
 		// 每次上游尝试开始时计数：失败尝试通常不经过记账点，只能在这里计入。
 		callback.ObserveAttempt(ctx)
 		// 响应头必须在首字节之前写：流式路线开始写 SSE 之后就没有机会再改了。
@@ -625,6 +646,9 @@ func (h *Handler) forwardAnthropicWithFallback(
 			slog.Warn("anthropic upstream unavailable, falling back",
 				"model", target.ModelID, "status", outcome.failure.status,
 				"error", outcome.failure.err, "attempt", attempt)
+			if st != nil {
+				st.refundUpstream()
+			}
 			continue
 		}
 		if outcome.err != nil && !outcome.committed {

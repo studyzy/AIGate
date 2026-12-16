@@ -202,6 +202,14 @@ type modelResp struct {
 	CompatOptions     map[string]any    `json:"compat_options"`
 	QuotaDay          int               `json:"quota_day"`
 	Enabled           bool              `json:"enabled"`
+	CredentialID      uint              `json:"credential_id"`
+	BillingMode       string            `json:"billing_mode"`
+	Currency          string            `json:"currency"`
+	ContextWindow     int               `json:"context_window"`
+	MaxOutputTokens   int               `json:"max_output_tokens"`
+	SupportsImage     bool              `json:"supports_image"`
+	EffortLevels      []string          `json:"effort_levels"`
+	CurrentPrice      *priceResp        `json:"current_price"`
 	CreatedAt         string            `json:"created_at"`
 	UpdatedAt         string            `json:"updated_at"`
 }
@@ -220,20 +228,24 @@ type bindingResp struct {
 }
 
 type keyResp struct {
-	ID               uint          `json:"id"`
-	Name             string        `json:"name"`
-	UserID           uint          `json:"user_id"`
-	GroupID          uint          `json:"group_id"`
-	ProxyTokenPrefix string        `json:"proxy_token_prefix"`
-	MaxTokens        int           `json:"max_tokens"`
-	TokenQuotaRules  string        `json:"token_quota_rules"`
-	Enabled          bool          `json:"enabled"`
-	ExpiresAt        *string       `json:"expires_at"`
-	ExpiredAt        *string       `json:"expired_at"`
-	CreatedAt        string        `json:"created_at"`
-	UpdatedAt        string        `json:"updated_at"`
-	Bindings         []bindingResp `json:"bindings"`
-	Token            string        `json:"token"`
+	ID               uint           `json:"id"`
+	Name             string         `json:"name"`
+	UserID           uint           `json:"user_id"`
+	GroupID          uint           `json:"group_id"`
+	ProxyTokenPrefix string         `json:"proxy_token_prefix"`
+	MaxTokens        int            `json:"max_tokens"`
+	RPMLimit         int            `json:"rpm_limit"`
+	TPMLimit         int            `json:"tpm_limit"`
+	ModelRPMLimit    map[string]int `json:"model_rpm_limit"`
+	ModelTPMLimit    map[string]int `json:"model_tpm_limit"`
+	TokenQuotaRules  string         `json:"token_quota_rules"`
+	Enabled          bool           `json:"enabled"`
+	ExpiresAt        *string        `json:"expires_at"`
+	ExpiredAt        *string        `json:"expired_at"`
+	CreatedAt        string         `json:"created_at"`
+	UpdatedAt        string         `json:"updated_at"`
+	Bindings         []bindingResp  `json:"bindings"`
+	Token            string         `json:"token"`
 }
 
 type keyListResp struct {

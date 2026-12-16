@@ -216,6 +216,9 @@ var newTableUniqueKeys = map[string]map[string]map[string]bool{
 			"price_id": true, "component": true, "period": true, "context_min_tokens": true,
 		},
 	},
+	"api_key_model_rate_limits": {
+		"uk_api_key_model_rate_limits": {"api_key_id": true, "service_model_id": true},
+	},
 }
 
 // initSQLUniqueKeys 解析 sql/init.sql 的 UNIQUE KEY 声明（只保留有唯一键的表）。
@@ -325,7 +328,7 @@ func sameCols(a, b map[string]bool) bool {
 	return true
 }
 
-// TestInitSQLUniqueKeys 断言新表与计费快照表的唯一键在 MySQL 建表脚本与 GORM 模型两侧同名同列。
+// TestInitSQLUniqueKeys 断言下游实体表、计费快照表与限流表的唯一键在 MySQL 建表脚本与 GORM 模型两侧同名同列。
 func TestInitSQLUniqueKeys(t *testing.T) {
 	store, err := Open(DBTypeSQLite, "file:"+filepath.Join(t.TempDir(), "schema.db")+"?_pragma=foreign_keys(0)")
 	if err != nil {

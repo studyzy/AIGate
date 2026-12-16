@@ -34,6 +34,12 @@ type KeyResponse struct {
 	GroupID          uint   `json:"group_id"`
 	ProxyTokenPrefix string `json:"proxy_token_prefix"`
 	MaxTokens        int    `json:"max_tokens"`
+	// RPMLimit / TPMLimit 密钥整体每分钟请求数 / token 上限（0 = 不限）。
+	RPMLimit int `json:"rpm_limit"`
+	TPMLimit int `json:"tpm_limit"`
+	// ModelRPMLimit / ModelTPMLimit 按下游名给出上限：只含非零项，未配置为 {}。
+	ModelRPMLimit map[string]int `json:"model_rpm_limit"`
+	ModelTPMLimit map[string]int `json:"model_tpm_limit"`
 	// TokenQuotaRules 密钥级周期配额（空串 = 未配置/不限制）；仅管理面可写，用户面只读。
 	TokenQuotaRules string                          `json:"token_quota_rules"`
 	Enabled         bool                            `json:"enabled"`
@@ -64,14 +70,25 @@ type BindingRequest struct {
 	ServiceModelID uint `json:"service_model_id"`
 }
 
-// NewKeyResponse 由实体与绑定/授权视图组装响应（列表路径批量取回视图后复用）；
-// 绑定与授权为空时返回空数组（不是 null）。
-func NewKeyResponse(k *model.APIKey, bindings []model.ServiceModelBindingInfo, grants []KeyMCPServerGrant) KeyResponse {
+// NewKeyResponse 由实体与绑定/授权/限流视图组装响应（列表路径批量取回视图后复用）；
+// 绑定与授权为空时返回空数组、按模型限流映射为空时返回空对象（都不是 null）。
+func NewKeyResponse(
+	k *model.APIKey,
+	bindings []model.ServiceModelBindingInfo,
+	grants []KeyMCPServerGrant,
+	modelRPM, modelTPM map[string]int,
+) KeyResponse {
 	if bindings == nil {
 		bindings = []model.ServiceModelBindingInfo{}
 	}
 	if grants == nil {
 		grants = []KeyMCPServerGrant{}
+	}
+	if modelRPM == nil {
+		modelRPM = map[string]int{}
+	}
+	if modelTPM == nil {
+		modelTPM = map[string]int{}
 	}
 	return KeyResponse{
 		ID:               k.ID,
@@ -80,6 +97,10 @@ func NewKeyResponse(k *model.APIKey, bindings []model.ServiceModelBindingInfo, g
 		GroupID:          k.GroupID,
 		ProxyTokenPrefix: k.ProxyTokenPrefix,
 		MaxTokens:        k.MaxTokens,
+		RPMLimit:         k.RPMLimit,
+		TPMLimit:         k.TPMLimit,
+		ModelRPMLimit:    modelRPM,
+		ModelTPMLimit:    modelTPM,
 		TokenQuotaRules:  k.TokenQuotaRules,
 		Enabled:          k.Enabled,
 		ExpiresAt:        k.ExpiresAt,
@@ -91,7 +112,7 @@ func NewKeyResponse(k *model.APIKey, bindings []model.ServiceModelBindingInfo, g
 	}
 }
 
-// BuildKeyResponse 组装密钥对外表示（含绑定与 MCP 授权视图；查询失败返回错误）。
+// BuildKeyResponse 组装密钥对外表示（含绑定、MCP 授权与按模型限流视图；查询失败返回错误）。
 func BuildKeyResponse(ctx context.Context, store *model.Store, k *model.APIKey) (KeyResponse, error) {
 	bindings, err := store.ListKeyServiceModelBindings(ctx, k.ID, false)
 	if err != nil {
@@ -105,10 +126,19 @@ func BuildKeyResponse(ctx context.Context, store *model.Store, k *model.APIKey) 
 	if err != nil {
 		return KeyResponse{}, err
 	}
-	return NewKeyResponse(k, bindings, grants), nil
+	rows, err := store.ListAPIKeyModelRateLimits(ctx, k.ID)
+	if err != nil {
+		return KeyResponse{}, err
+	}
+	names, err := serviceModelNames(ctx, store)
+	if err != nil {
+		return KeyResponse{}, err
+	}
+	rpm, tpm := keyModelRateLimitMaps(rows, names)
+	return NewKeyResponse(k, bindings, grants, rpm, tpm), nil
 }
 
-// ListKeyResponses 批量组装密钥对外表示：一次取回全部绑定视图与服务器目录
+// ListKeyResponses 批量组装密钥对外表示：一次取回全部绑定视图、限流行与服务器目录
 // （避免按密钥逐条查询绑定的 N+1；授权行没有批量查询接口，仍需按密钥取回）。
 func ListKeyResponses(ctx context.Context, store *model.Store, keys []model.APIKey) ([]KeyResponse, error) {
 	ids := make([]uint, 0, len(keys))
@@ -123,13 +153,22 @@ func ListKeyResponses(ctx context.Context, store *model.Store, keys []model.APIK
 	if err != nil {
 		return nil, err
 	}
+	limitsByKey, err := store.ListAPIKeyModelRateLimitsByKeyIDs(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	names, err := serviceModelNames(ctx, store)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]KeyResponse, 0, len(keys))
 	for i := range keys {
 		grants, err := keyMCPGrants(ctx, store, keys[i].ID, servers)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, NewKeyResponse(&keys[i], bindingsByKey[keys[i].ID], grants))
+		rpm, tpm := keyModelRateLimitMaps(limitsByKey[keys[i].ID], names)
+		out = append(out, NewKeyResponse(&keys[i], bindingsByKey[keys[i].ID], grants, rpm, tpm))
 	}
 	return out, nil
 }

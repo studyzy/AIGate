@@ -35,6 +35,7 @@ import (
 	"aigate/internal/model"
 	"aigate/internal/provider"
 	"aigate/internal/quota"
+	"aigate/internal/ratelimit"
 )
 
 // IngressKind 是入口类型：决定解析链按哪种协议过滤候选集。
@@ -94,6 +95,10 @@ type Handler struct {
 	// 入口的所有护栏步骤被跳过，行为与接入前完全一致。
 	// 装配阶段由 SetGuardrailEngine 设置，运行期只读（引擎自身并发安全），故不需要加锁。
 	guardrails *guardrail.Engine
+
+	// rateLimiter 是限流引擎；nil 表示本次部署未启用限流，入口的准入与预留步骤全部跳过。
+	// 装配阶段由 SetRateLimiter 设置，运行期只读（引擎自身并发安全），故不需要加锁。
+	rateLimiter ratelimit.Limiter
 }
 
 // SetGuardrailEngine 装配护栏引擎。传入 nil 表示关闭护栏（所有护栏步骤跳过）。
@@ -118,6 +123,11 @@ func (h *Handler) SetMaxRequestBodyBytes(n int64) {
 		n = 0
 	}
 	h.maxBodyBytes = n
+}
+
+// SetRateLimiter 装配限流引擎；传入 nil 表示关闭限流（行为零变化）。
+func (h *Handler) SetRateLimiter(l ratelimit.Limiter) {
+	h.rateLimiter = l
 }
 
 // readRequestBody 按数据面上限读取请求体；超限返回 httpx.ErrBodyTooLarge。
@@ -194,6 +204,15 @@ func (h *Handler) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 	}
 	isStreaming, _ := reqBody["stream"].(bool)
 
+	// 密钥限流准入（设计 §5.4a）：用 prepareForward 收敛后的 reqBody 计算 TPM 预留，
+	// 排在护栏 pre_call 之前；超限已写出 429，直接返回。
+	st, ok := h.admitKeyRateLimit(w, r, key, resolved, reqBody)
+	if !ok {
+		return
+	}
+	r = r.WithContext(withRateLimitState(r.Context(), st))
+	defer st.refundUnsettled()
+
 	// 4. 护栏 pre_call（设计 §数据面调用顺序 第 4 步）：引擎为 nil 时原样返回，
 	//    后续路径与未接入护栏时完全一致。
 	pre, ok := h.runChatPreCall(w, r, key, resolved, reqBody, modifiedBody, isStreaming)
@@ -234,16 +253,28 @@ func (h *Handler) forwardChatWithFallback(
 	ctx := r.Context()
 	chain := h.fallbackChainFor(ctx, primary, reqBody)
 	tried := map[uint]bool{}
+	sel := &fallbackSelection{}
+	st := rateLimitStateFromContext(ctx)
+	reserved := int64(0)
+	if st != nil {
+		reserved = st.reserve()
+	}
 
 	for attempt := 0; ; attempt++ {
-		target := h.nextFallbackTarget(chain, tried)
+		// 候选选择处同时占用上游桶；被限流跳过的候选也已标记进 tried（预检与失败语义一致）。
+		target := h.nextAttemptTarget(ctx, chain, tried, sel, reserved)
 		if target == nil {
+			// 一次尝试都没发出、且至少跳过过一个满的上游桶：回 429 而非既有 502。
+			if !sel.attempted && sel.rateLimited {
+				h.writeRateLimitExceeded(w, r, msgUpstreamRateLimit, sel.effectiveRetryAfter())
+				return
+			}
 			// 链已用尽：按最后一次失败回写（调用方在循环内已处理，这里只是防御）。
 			abortGuardrailSink(w, nil)
 			httpx.WriteError(w, http.StatusBadGateway, msgUpstreamConnect)
 			return
 		}
-		tried[target.ProviderModelID] = true
+		sel.attempted = true
 		// 每次上游尝试开始时计数：失败尝试通常不经过记账点，只能在这里计入。
 		callback.ObserveAttempt(ctx)
 		// 响应头必须在首字节之前写：流式路线开始写 SSE 之后就没有机会再改了。
@@ -273,6 +304,9 @@ func (h *Handler) forwardChatWithFallback(
 					"model", target.ModelID, "status", outcome.failure.status,
 					"error", outcome.failure.err, "attempt", attempt)
 				if h.nextFallbackTarget(chain, tried) != nil {
+					if st != nil {
+						st.refundUpstream()
+					}
 					continue
 				}
 			}
@@ -295,6 +329,9 @@ func (h *Handler) forwardChatWithFallback(
 			slog.Warn("chat upstream unavailable, falling back",
 				"model", target.ModelID, "status", outcome.failure.status,
 				"error", outcome.failure.err, "attempt", attempt)
+			if st != nil {
+				st.refundUpstream()
+			}
 			continue
 		}
 		h.observeAttempt(target, outcome)
@@ -837,6 +874,16 @@ func (h *Handler) logUsage(
 	statusCode int,
 	start time.Time,
 ) {
+	// 限流结算（设计 §5.4d）：入口把租约挂在 ctx 上，正常记账点按真实 usage 结算一次；
+	// 未到这里的提前返回由入口 defer 全额退回。logUsageDeferred 也汇入本函数。
+	if st := rateLimitStateFromContext(ctx); st != nil {
+		var actual int64
+		if usage != nil {
+			actual = int64(usage.PromptTokens + usage.CompletionTokens)
+		}
+		st.settle(resolved.ProviderModelID, actual)
+	}
+
 	entry := model.LLMUsageLog{
 		APIKeyID:        key.ID,
 		UserID:          key.UserID,

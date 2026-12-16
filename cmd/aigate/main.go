@@ -42,6 +42,7 @@ import (
 	"aigate/internal/model"
 	"aigate/internal/provider"
 	"aigate/internal/proxy"
+	"aigate/internal/ratelimit"
 	"aigate/internal/requestlog"
 	"aigate/internal/userapi"
 	"aigate/internal/version"
@@ -204,6 +205,12 @@ func run() error {
 
 	// Responses 有状态能力：站点级存储开关 + 保留期清理循环（保留期 0 = 永不清理）。
 	proxyHandler := proxy.NewHandler(store, usage, cfg.QuotaExceededStatus)
+	rl, err := ratelimit.New(cfg.RedisURL)
+	if err != nil {
+		return err
+	}
+	defer rl.Close()
+	proxyHandler.SetRateLimiter(rl)
 	proxyHandler.SetGuardrailEngine(eng)
 	// auto 伪模型路由取价目：与记账共用同一个 billingSource，复用其缓存与失效机制。
 	proxyHandler.SetAutoPriceSource(billingSource)

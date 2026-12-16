@@ -375,7 +375,24 @@ paths:
         '413':
           $ref: '#/components/responses/BodyTooLarge'
         '429':
-          $ref: '#/components/responses/QuotaExceeded'
+          description: |
+            Quota exceeded (status from `-quota-exceeded-status`, default 429) or rate limited
+            (always 429, independent of `-quota-exceeded-status`). Rate limiting uses a fixed
+            60-second window; messages are `Key rate limit exceeded (rpm|tpm)`,
+            `Key model rate limit exceeded (rpm|tpm)` and `Upstream model rate limit exceeded`.
+            Both cases set `Retry-After` (seconds, minimum 1); no `X-RateLimit-*` headers.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (minimum 1)
+              schema:
+                type: integer
+                minimum: 1
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/QuotaExceededErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/InternalError'
         '502':
@@ -531,7 +548,23 @@ paths:
         '413':
           $ref: '#/components/responses/AnthropicBodyTooLarge'
         '429':
-          $ref: '#/components/responses/AnthropicQuotaExceeded'
+          description: |
+            Quota exceeded (status from `-quota-exceeded-status`, default 429) or rate limited
+            (always 429, independent of `-quota-exceeded-status`). Both use the Anthropic
+            `rate_limit_error` envelope; rate-limit messages are
+            `Key rate limit exceeded (rpm|tpm)`, `Key model rate limit exceeded (rpm|tpm)` and
+            `Upstream model rate limit exceeded`. `Retry-After` (seconds, minimum 1) is set;
+            no `X-RateLimit-*` headers.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (minimum 1)
+              schema:
+                type: integer
+                minimum: 1
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnthropicErrorResponse'
         '500':
           $ref: '#/components/responses/AnthropicInternalError'
         '502':
@@ -604,7 +637,25 @@ paths:
         '413':
           $ref: '#/components/responses/BodyTooLarge'
         '429':
-          $ref: '#/components/responses/QuotaExceeded'
+          description: |
+            Quota exceeded (status from `-quota-exceeded-status`, default 429) or rate limited
+            (always 429, independent of `-quota-exceeded-status`). Rate limiting uses a fixed
+            60-second window; messages are `Key rate limit exceeded (rpm|tpm)`,
+            `Key model rate limit exceeded (rpm|tpm)` and `Upstream model rate limit exceeded`.
+            `background: true` reserves the primary upstream before the queued row is created.
+            Both cases set `Retry-After` (seconds, minimum 1); no `X-RateLimit-*` headers.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (minimum 1)
+              schema:
+                type: integer
+                minimum: 1
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/QuotaExceededErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/InternalError'
         '502':
@@ -709,7 +760,7 @@ paths:
         - bearerAuth: []
       responses:
         '200':
-          description: 上游模型列表（无模型时为空数组）
+          description: 上游模型列表（无模型时为空数组；每个对象均填充 current_price）
           content:
             application/json:
               schema:
@@ -877,6 +928,10 @@ paths:
         - 成功：`{"ok":true,"models":["gpt-4o",…],"model_info":[…]}`；
         - 失败：`{"ok":false,"error_kind":"…","message":"…"}`，`error_kind` 与连通性探测同一枚举。
 
+        密钥来源均为可选：`api_key` 与 `credential_id` 同时给出时以 `api_key` 为准；两者均未提供
+        （`api_key` 为空且 `credential_id=0`）时匿名请求上游 `/models`，不发送 `Authorization` 头；
+        `api_key` 保留兼容。
+
         出站复用数据面 SSRF 防护；私网/回环地址默认放行，置
         `-allow-private-upstreams=false` 收紧后才会被拦截并归类为 `network_unreachable`。
       security:
@@ -897,10 +952,10 @@ paths:
                   description: 与 provider_models.url 语义一致（openai 带 /v1，anthropic 为 host，gemini 带 /v1beta）
                 api_key:
                   type: string
-                  description: 直接使用该密钥（尚未落库时）
+                  description: 直接使用该密钥（尚未落库时）；保留兼容
                 credential_id:
                   type: integer
-                  description: 改用已保存凭据的第一个 header 密钥
+                  description: 改用已保存凭据的第一个 header 密钥；`0` 表示不使用凭据
       responses:
         '200':
           description: 拉取结果（成功或失败）
@@ -1161,6 +1216,273 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /admin/provider-model-groups:
+    post:
+      tags: [admin]
+      summary: 创建模型组的凭据变体（事务）
+      description: |
+        按 `(provider, model_id)` 组成一个模型组，为 `credential_ids` 中每个去重后的凭据各创建一行
+        `provider_models`（同一事务）。`credential_ids` 必填且非空，重复项按首次出现顺序去重；
+        `0` 表示无凭据，不能与正数凭据混用；正数凭据必须存在。
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ModelGroupCreateRequest'
+      responses:
+        '201':
+          description: 已创建（`models` 按去重后的 credential_ids 顺序返回）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelGroupResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /admin/provider-model-groups/{id}:
+    parameters:
+      - $ref: '#/components/parameters/PathID'
+    put:
+      tags: [admin]
+      summary: 更新模型组的模型级字段（事务同步全组）
+      description: |
+        `{id}` 可为组内任意一行 ID，服务端按 `(provider, model_id)` 定位整组并把模型级字段在同一事务内
+        同步到每个变体。请求体不含 `provider`/`model_id`/`url`/`credential_id`/`enabled`
+        （组身份与变体级字段）；当任一变体仍被下游服务模型关联边引用时，跨 chat/decision 族修改
+        `model_type` 返回 400。
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ModelGroupUpdateRequest'
+      responses:
+        '200':
+          description: 更新后的整组模型（均填充 current_price）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelGroupResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [admin]
+      summary: 删除模型组（事务删除全部变体及价目）
+      description: |
+        删除整组全部变体及其价目快照（同一事务）。任一变体被下游服务模型关联边引用时整体拒绝，返回
+        409 `provider model is referenced by N service model target(s); detach them before deleting`。
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: 已删除
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ok'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /admin/provider-model-groups/{id}/prices:
+    parameters:
+      - $ref: '#/components/parameters/PathID'
+    post:
+      tags: [admin]
+      summary: 为模型组追加价目快照（事务写全组）
+      description: |
+        请求体与 `POST /admin/provider-models/{id}/prices` 相同：`base`（四个 `*_nanos` 纳元十进制字符串全部必填）
+        与可选 `rates[]`（每行 `amount_nanos` 必填）组成新的 `base + rates` 契约；在同一事务内为组内
+        每个变体追加同一条价目快照。任一变体在该 `effective_at` 已有价目时返回 409。
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ModelPriceCreateRequest'
+      responses:
+        '201':
+          description: 已为全部变体追加（返回整组模型，均填充 current_price）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelGroupResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: 任一变体在该 `effective_at` 已有价目
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /admin/provider-model-groups/{id}/prices/{price_id}:
+    parameters:
+      - $ref: '#/components/parameters/PathID'
+      - name: price_id
+        in: path
+        required: true
+        description: 组内某一变体的价目行 ID（正整数）
+        schema:
+          type: integer
+          format: uint
+          minimum: 1
+    delete:
+      tags: [admin]
+      summary: 删除模型组在某生效时刻的价目快照
+      description: |
+        在事务内删除组内每个变体在 `price_id` 对应 `effective_at` 的价目快照及其费率行；`price_id` 必须属于
+        组内某一行，否则返回 404 `price not found`。若任何 `llm_usage_logs` 行引用被删除的任一份快照，
+        整体拒绝并返回 409 `price snapshot has billed usage; correct it instead of deleting`。
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: 整组已删除
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ok'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: 任一被删除的变体快照已被用量引用，只能纠错
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /admin/provider-model-groups/{id}/prices/{price_id}/correct:
+    parameters:
+      - $ref: '#/components/parameters/PathID'
+      - name: price_id
+        in: path
+        required: true
+        description: 组内某一变体的价目行 ID（正整数）
+        schema:
+          type: integer
+          format: uint
+          minimum: 1
+    post:
+      tags: [admin]
+      summary: 纠错模型组价目快照并回溯重算历史用量
+      description: |
+        请求体同 `POST /admin/model-prices/{id}/correct`：必须显式给出 `peak_hours`、`base`、`rates`
+        （省略或 null 返回 400），`base` 四个 `*_nanos` 字段全必填，`rates[]` 每行 `amount_nanos` 必填；
+        出现 `provider_model_id`、`currency` 或 `effective_at` 返回 400。`price_id` 必须属于组内某一行，
+        否则返回 404 `price not found`。在一个事务内纠错组内每个变体在该 `effective_at` 的价目快照并重算
+        引用任一快照的历史自算用量（语义同单快照纠错）。成功返回整组模型与汇总统计。
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ModelPriceCorrectionRequest'
+      responses:
+        '200':
+          description: 已整组纠错并完成历史重算
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelGroupPriceCorrectionResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /admin/provider-model-groups/{id}/variants:
+    parameters:
+      - $ref: '#/components/parameters/PathID'
+    post:
+      tags: [admin]
+      summary: 为模型组新增凭据变体
+      description: |
+        在一个事务内新增变体：复制目标行的模型级字段与代表行当前生效的价目快照；`url` 为空时复制代表行
+        的 `url`。同组已存在相同 `credential_id` 的变体时返回 409。
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ModelGroupVariantRequest'
+      responses:
+        '201':
+          description: 已创建的变体（填充 current_price）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelGroupVariantResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '500':
           $ref: '#/components/responses/InternalError'
 
@@ -1667,7 +1989,7 @@ paths:
     get:
       tags: [admin]
       summary: 列出全部凭据
-      description: 响应中的 `secrets[].value` 恒为掩码，绝不回显明文。
+      description: 响应中的 `secrets[].value` 恒为掩码，绝不回显明文；`model_refs`/`mcp_refs` 为只读引用统计。
       security:
         - bearerAuth: []
       responses:
@@ -1689,6 +2011,7 @@ paths:
       description: |
         凭据是一组密钥项，被模型的 `credential_id` 引用后在转发时实时解析（不使用快照）。
         密钥项 `key` 必填，`location` 仅支持 `header`（省略/空串按 `header` 处理）；返回 201 且 secrets 为掩码。
+        名称去空白并忽略大小写后唯一，重名返回 400 `credential name already exists`。
       security:
         - bearerAuth: []
       requestBody:
@@ -1739,7 +2062,7 @@ paths:
     put:
       tags: [admin]
       summary: 局部更新凭据
-      description: 仅出现的字段被修改；`secrets` 出现时整体替换，不传则保持不变。
+      description: 仅出现的字段被修改；`secrets` 出现时整体替换，不传则保持不变。`name` 去空白后与当前名称不同时才校验唯一性（忽略大小写并排除自身），重名返回 400 `credential name already exists`。
       security:
         - bearerAuth: []
       requestBody:
@@ -4507,6 +4830,21 @@ components:
         quota_day:
           type: integer
           description: 模型日配额上限；`-1` 表示不限
+        rpm_limit:
+          type: integer
+          minimum: 0
+          default: 0
+          description: |
+            Requests per minute allowed for this upstream provider model, counted in its own
+            independent 60-second bucket group; `0` means unlimited.
+        tpm_limit:
+          type: integer
+          minimum: 0
+          default: 0
+          description: |
+            Tokens per minute allowed for this upstream provider model in its own 60-second bucket
+            group; `0` means unlimited. Tokens are reserved at admission and settled against real
+            usage when the request ends (multi-return / less-make-up).
         enabled:
           type: boolean
         credential_id:
@@ -4555,14 +4893,14 @@ components:
             - $ref: '#/components/schemas/ModelPrice'
           nullable: true
           readOnly: true
-          description: 当前生效的价目快照（`effective_at` 不晚于当前时刻的最新一条）；无价目时为 `null`。
+          description: 当前生效的价目快照（`effective_at` 不晚于当前时刻的最新一条）；无价目时为 `null`。列表接口（`GET /admin/provider-models`）同样填充。
         created_at:
           type: string
           format: date-time
         updated_at:
           type: string
           format: date-time
-      required: [id, provider, model_id, model_name, url, model_type, quota_day, enabled, credential_id, currency, enable_peak_pricing, use_upstream_cost, context_window, max_output_tokens, supports_image, effort_levels, created_at, updated_at]
+      required: [id, provider, model_id, model_name, url, model_type, quota_day, rpm_limit, tpm_limit, enabled, credential_id, currency, enable_peak_pricing, use_upstream_cost, context_window, max_output_tokens, supports_image, effort_levels, created_at, updated_at]
 
     ModelCompatOptions:
       type: object
@@ -4662,6 +5000,20 @@ components:
         quota_day:
           type: integer
           default: -1
+        rpm_limit:
+          type: integer
+          minimum: 0
+          default: 0
+          description: |
+            Requests per minute for this upstream provider model; `0` means unlimited. A negative
+            value is rejected with 400 `rpm_limit must not be negative`.
+        tpm_limit:
+          type: integer
+          minimum: 0
+          default: 0
+          description: |
+            Tokens per minute for this upstream provider model; `0` means unlimited. A negative
+            value is rejected with 400 `tpm_limit must not be negative`.
         enabled:
           type: boolean
           default: true
@@ -4719,6 +5071,18 @@ components:
           $ref: '#/components/schemas/ModelCompatOptions'
         quota_day:
           type: integer
+        rpm_limit:
+          type: integer
+          minimum: 0
+          description: |
+            Requests per minute for this upstream provider model; `0` means unlimited and clears the
+            limit. A negative value is rejected with 400 `rpm_limit must not be negative`.
+        tpm_limit:
+          type: integer
+          minimum: 0
+          description: |
+            Tokens per minute for this upstream provider model; `0` means unlimited and clears the
+            limit. A negative value is rejected with 400 `tpm_limit must not be negative`.
         enabled:
           type: boolean
         credential_id:
@@ -4746,6 +5110,195 @@ components:
             type: string
             enum: [none, minimal, low, medium, high, xhigh, max]
           description: 整体替换；空数组清除。
+
+    ModelGroupCreateRequest:
+      type: object
+      description: 创建模型组；为 credential_ids 中每个去重后的凭据创建一行变体。
+      properties:
+        provider:
+          type: string
+          default: ""
+          description: 可选，缺省为空串。
+        model_id:
+          type: string
+        model_name:
+          type: string
+        url:
+          type: string
+        model_type:
+          type: string
+          enum: [openai-completions, anthropic-messages, openai-responses, openai-decisions, systemone, gemini-generate-content]
+        billing_mode:
+          type: string
+          enum: [per_token, input_only]
+          description: 计费口径：per_token（默认，如实记账）或 input_only（completion 记 0）；决策类 model_type 创建时缺省为 input_only。
+        custom_http_headers:
+          type: object
+          nullable: true
+          additionalProperties:
+            type: string
+        compat_options:
+          $ref: '#/components/schemas/ModelCompatOptions'
+        quota_day:
+          type: integer
+          default: -1
+        rpm_limit:
+          type: integer
+          minimum: 0
+          default: 0
+          description: |
+            Requests per minute for every variant in the group; `0` means unlimited. A negative
+            value is rejected with 400 `rpm_limit must not be negative`.
+        tpm_limit:
+          type: integer
+          minimum: 0
+          default: 0
+          description: |
+            Tokens per minute for every variant in the group; `0` means unlimited. A negative
+            value is rejected with 400 `tpm_limit must not be negative`.
+        enabled:
+          type: boolean
+          default: true
+        credential_ids:
+          type: array
+          minItems: 1
+          items:
+            type: integer
+            format: uint
+          description: 非空；按首次出现顺序去重；0 表示无凭据，不能与正数凭据混用
+        currency:
+          type: string
+          description: 模型计价币种（ISO 4217 三位，大小写不敏感，服务端归一为大写）；空串 = 未配置
+        enable_peak_pricing:
+          type: boolean
+          default: false
+        use_upstream_cost:
+          type: boolean
+          default: true
+        context_window:
+          type: integer
+          minimum: 0
+          default: 0
+        max_output_tokens:
+          type: integer
+          minimum: 0
+          default: 0
+        supports_image:
+          type: boolean
+          default: false
+        effort_levels:
+          type: array
+          items:
+            type: string
+            enum: [none, minimal, low, medium, high, xhigh, max]
+      required: [model_id, url, model_type, credential_ids]
+
+    ModelGroupUpdateRequest:
+      type: object
+      description: 局部更新模型组；仅修改出现的模型级字段，并事务同步到组内全部变体。
+      properties:
+        model_name:
+          type: string
+        model_type:
+          type: string
+          enum: [openai-completions, anthropic-messages, openai-responses, openai-decisions, systemone, gemini-generate-content]
+        billing_mode:
+          type: string
+          enum: [per_token, input_only]
+          description: 计费口径：per_token（默认，如实记账）或 input_only（completion 记 0）。
+        custom_http_headers:
+          type: object
+          nullable: true
+          additionalProperties:
+            type: string
+        compat_options:
+          $ref: '#/components/schemas/ModelCompatOptions'
+        quota_day:
+          type: integer
+        rpm_limit:
+          type: integer
+          minimum: 0
+          description: |
+            Requests per minute for the whole group; `0` means unlimited and clears the limit.
+            A negative value is rejected with 400 `rpm_limit must not be negative`.
+        tpm_limit:
+          type: integer
+          minimum: 0
+          description: |
+            Tokens per minute for the whole group; `0` means unlimited and clears the limit.
+            A negative value is rejected with 400 `tpm_limit must not be negative`.
+        currency:
+          type: string
+        enable_peak_pricing:
+          type: boolean
+        use_upstream_cost:
+          type: boolean
+        context_window:
+          type: integer
+          minimum: 0
+        max_output_tokens:
+          type: integer
+          minimum: 0
+        supports_image:
+          type: boolean
+        effort_levels:
+          type: array
+          items:
+            type: string
+            enum: [none, minimal, low, medium, high, xhigh, max]
+
+    ModelGroupResponse:
+      type: object
+      properties:
+        models:
+          type: array
+          items:
+            $ref: '#/components/schemas/Model'
+      required: [models]
+
+    ModelGroupVariantRequest:
+      type: object
+      properties:
+        credential_id:
+          type: integer
+          format: uint
+          description: 必填；须引用存在的凭据；0 表示无凭据；同组不能重复
+        url:
+          type: string
+          description: 省略或空白时复制代表行的 url
+        enabled:
+          type: boolean
+          default: true
+      required: [credential_id]
+
+    ModelGroupVariantResponse:
+      type: object
+      properties:
+        model:
+          $ref: '#/components/schemas/Model'
+      required: [model]
+
+    ModelGroupPriceCorrectionResponse:
+      type: object
+      description: 模型组价目纠错后的整组模型与汇总重算统计。
+      properties:
+        models:
+          type: array
+          items:
+            $ref: '#/components/schemas/Model'
+        affected_usage_count:
+          type: integer
+          format: int64
+          description: 本次事务处理的 `pricing_source='computed'` 用量明细条数（跨全部变体）
+        skipped_upstream_count:
+          type: integer
+          format: int64
+          description: 因 `pricing_source='upstream'` 跳过、保持金额不变的用量条数
+        resynced_usage_count:
+          type: integer
+          format: int64
+          description: 提交后重同步中金额或时段实际变化并更新的自算用量条数
+      required: [models, affected_usage_count, skipped_upstream_count, resynced_usage_count]
 
     ConnectivityResult:
       type: object
@@ -4815,13 +5368,21 @@ components:
             $ref: '#/components/schemas/SecretItem'
         enabled:
           type: boolean
+        model_refs:
+          type: integer
+          readOnly: true
+          description: 只读；引用该凭据的 provider_models 行数
+        mcp_refs:
+          type: integer
+          readOnly: true
+          description: 只读；引用该凭据的 mcp_servers 行数
         created_at:
           type: string
           format: date-time
         updated_at:
           type: string
           format: date-time
-      required: [id, name, description, secrets, enabled, created_at, updated_at]
+      required: [id, name, description, secrets, enabled, model_refs, mcp_refs, created_at, updated_at]
 
     CredentialList:
       type: object
@@ -4837,7 +5398,7 @@ components:
       properties:
         name:
           type: string
-          description: 必填，去空白后非空
+          description: 必填，去空白后非空；去空白并忽略大小写后唯一，重名返回 400 `credential name already exists`
         description:
           type: string
         secrets:
@@ -4855,6 +5416,7 @@ components:
       properties:
         name:
           type: string
+          description: 去空白后与当前名称不同时才校验唯一性（忽略大小写并排除自身），重名返回 400 `credential name already exists`
         description:
           type: string
         secrets:
@@ -5047,6 +5609,36 @@ components:
         max_tokens:
           type: integer
           description: 请求侧 `max_tokens` 上限；`<= 0` 表示不限
+        rpm_limit:
+          type: integer
+          minimum: 0
+          default: 0
+          description: |
+            Requests per minute allowed for this key as a whole; `0` means unlimited. Counted in its
+            own 60-second bucket group, once per request and never refunded.
+        tpm_limit:
+          type: integer
+          minimum: 0
+          default: 0
+          description: |
+            Tokens per minute allowed for this key as a whole; `0` means unlimited. Tokens are
+            reserved at admission and settled against real usage when the request ends.
+        model_rpm_limit:
+          type: object
+          additionalProperties:
+            type: integer
+            minimum: 0
+          description: |
+            Per-downstream-model requests per minute, keyed by downstream service model name
+            (`service_models.name`). Only non-zero entries are returned; `{}` when unconfigured.
+        model_tpm_limit:
+          type: object
+          additionalProperties:
+            type: integer
+            minimum: 0
+          description: |
+            Per-downstream-model tokens per minute, keyed by downstream service model name
+            (`service_models.name`). Only non-zero entries are returned; `{}` when unconfigured.
         token_quota_rules:
           type: string
           description: 密钥级周期配额（规范化规则 JSON）；空串 = 无密钥级限制。用户面只读
@@ -5080,7 +5672,7 @@ components:
         token:
           type: string
           description: 一次性明文，仅在创建与 rotate 响应中出现
-      required: [id, name, user_id, group_id, proxy_token_prefix, max_tokens, token_quota_rules, enabled, created_at, updated_at, bindings, mcp_servers]
+      required: [id, name, user_id, group_id, proxy_token_prefix, max_tokens, rpm_limit, tpm_limit, model_rpm_limit, model_tpm_limit, token_quota_rules, enabled, created_at, updated_at, bindings, mcp_servers]
 
     KeyMCPServerGrant:
       type: object
@@ -5155,6 +5747,42 @@ components:
         max_tokens:
           type: integer
           default: 0
+        rpm_limit:
+          type: integer
+          minimum: 0
+          default: 0
+          description: |
+            Key-wide requests per minute; `0` means unlimited. A negative value is rejected with
+            400 `rpm_limit must not be negative`.
+        tpm_limit:
+          type: integer
+          minimum: 0
+          default: 0
+          description: |
+            Key-wide tokens per minute; `0` means unlimited. A negative value is rejected with
+            400 `tpm_limit must not be negative`.
+        model_rpm_limit:
+          type: object
+          additionalProperties:
+            type: integer
+            minimum: 0
+          description: |
+            Map of downstream service model name (`service_models.name`) to requests per minute;
+            `0` means unlimited for that model. Negative values are rejected with 400
+            `model_rpm_limit must not be negative`, empty keys with
+            `model_rpm_limit key must not be empty`, unknown names with
+            `unknown service model "..."`.
+        model_tpm_limit:
+          type: object
+          additionalProperties:
+            type: integer
+            minimum: 0
+          description: |
+            Map of downstream service model name (`service_models.name`) to tokens per minute;
+            `0` means unlimited for that model. Negative values are rejected with 400
+            `model_tpm_limit must not be negative`, empty keys with
+            `model_tpm_limit key must not be empty`, unknown names with
+            `unknown service model "..."`.
         token_quota_rules:
           type: string
           description: |
@@ -5182,6 +5810,40 @@ components:
           type: string
         max_tokens:
           type: integer
+        rpm_limit:
+          type: integer
+          minimum: 0
+          description: |
+            Key-wide requests per minute; `0` means unlimited. A negative value is rejected with
+            400 `rpm_limit must not be negative`. Omitted = unchanged.
+        tpm_limit:
+          type: integer
+          minimum: 0
+          description: |
+            Key-wide tokens per minute; `0` means unlimited. A negative value is rejected with
+            400 `tpm_limit must not be negative`. Omitted = unchanged.
+        model_rpm_limit:
+          type: object
+          additionalProperties:
+            type: integer
+            minimum: 0
+          description: |
+            Per-metric whole replacement: when present, replaces every per-model RPM limit (models
+            absent from the map have their RPM limit cleared); `{}` clears the metric, omitted
+            leaves it unchanged. Map keys are downstream service model names
+            (`service_models.name`); values `>= 0` with `0` = unlimited for that model.
+            Negative values, empty keys and unknown names are rejected with 400.
+        model_tpm_limit:
+          type: object
+          additionalProperties:
+            type: integer
+            minimum: 0
+          description: |
+            Per-metric whole replacement: when present, replaces every per-model TPM limit (models
+            absent from the map have their TPM limit cleared); `{}` clears the metric, omitted
+            leaves it unchanged. Map keys are downstream service model names
+            (`service_models.name`); values `>= 0` with `0` = unlimited for that model.
+            Negative values, empty keys and unknown names are rejected with 400.
         token_quota_rules:
           type: string
           description: 空串清除密钥级配额；否则必须是合法规则数组（校验 + 规范化）

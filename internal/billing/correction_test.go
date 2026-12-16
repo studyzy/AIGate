@@ -1280,3 +1280,221 @@ func TestCorrectPrice_BatchesBeyond500AndAggregatesSameDailyKey(t *testing.T) {
 		t.Fatalf("daily summary = %d/%d, want 10100/10100", summary.CostVendorNanos, summary.CostPlatformNanos)
 	}
 }
+
+// TestCorrectPriceGroup_CorrectsAllVariantsAtomically 覆盖模型组纠错：同一事务内按生效时刻
+// 找到全组快照，逐变体重算历史自算用量/日聚合、各写一条审计，并汇总计数。
+func TestCorrectPriceGroup_CorrectsAllVariantsAtomically(t *testing.T) {
+	store, raw := newCorrectionTestStore(t)
+	ctx := context.Background()
+	rows := []model.ProviderModel{
+		{Provider: "p", ModelID: "group-correct", ModelName: "m", URL: "https://up.example/v1", CredentialID: 1, ModelType: "openai-completions", QuotaDay: -1, Enabled: true},
+		{Provider: "p", ModelID: "group-correct", ModelName: "m", URL: "https://up.example/v1", CredentialID: 2, ModelType: "openai-completions", QuotaDay: -1, Enabled: true},
+	}
+	if err := store.CreateProviderModelGroup(ctx, rows, nil); err != nil {
+		t.Fatalf("CreateProviderModelGroup: %v", err)
+	}
+	at := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	if _, err := store.CreateProviderModelPriceGroup(ctx, rows[0].ID, model.AIModelPrice{
+		Currency: "CNY", EffectiveAt: at, PeakHours: "{}", BaseOutputNanos: 1_000_000,
+	}, []model.AIModelPriceRate{{Component: "output", Period: "", AmountNanos: 0}}); err != nil {
+		t.Fatalf("CreateProviderModelPriceGroup: %v", err)
+	}
+	priceIDs := make([]uint, len(rows))
+	for i, row := range rows {
+		snaps, err := store.ListProviderModelPriceSnapshots(ctx, row.ID)
+		if err != nil || len(snaps) != 1 {
+			t.Fatalf("row %d snapshots = %+v err=%v", row.ID, snaps, err)
+		}
+		priceIDs[i] = snaps[0].Price.ID
+	}
+
+	created := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
+	for i, pid := range priceIDs {
+		row := &model.LLMUsageLog{
+			APIKeyID:          uint(10 + i),
+			UserID:            uint(1 + i),
+			ProviderModelID:   rows[i].ID,
+			ServiceModelID:    uint(20 + i),
+			GroupID:           0,
+			PromptTokens:      10,
+			CompletionTokens:  100,
+			TotalTokens:       110,
+			CostVendorNanos:   100,
+			CostPlatformNanos: 100,
+			PriceID:           pid,
+			PricingPeriod:     model.PricingPeriodOffpeak,
+			PricingSource:     model.PricingSourceComputed,
+			FXRateMicros:      1_000_000,
+			CreatedAt:         created,
+		}
+		row.SetCountTowardQuota(true)
+		if err := store.InsertUsageLog(ctx, row); err != nil {
+			t.Fatalf("insert computed usage %d: %v", i, err)
+		}
+		if err := store.UpsertDailyUsage(ctx, row); err != nil {
+			t.Fatalf("upsert computed summary %d: %v", i, err)
+		}
+	}
+	upstream := &model.LLMUsageLog{
+		APIKeyID:          99,
+		UserID:            9,
+		ProviderModelID:   rows[1].ID,
+		ServiceModelID:    29,
+		PromptTokens:      10,
+		CompletionTokens:  100,
+		TotalTokens:       110,
+		CostVendorNanos:   999999,
+		CostPlatformNanos: 999999,
+		PriceID:           priceIDs[1],
+		PricingPeriod:     "",
+		PricingSource:     model.PricingSourceUpstream,
+		FXRateMicros:      1_000_000,
+		CreatedAt:         created,
+	}
+	if err := store.InsertUsageLog(ctx, upstream); err != nil {
+		t.Fatalf("insert upstream usage: %v", err)
+	}
+	if err := store.UpsertDailyUsage(ctx, upstream); err != nil {
+		t.Fatalf("upsert upstream summary: %v", err)
+	}
+
+	res, err := billing.CorrectPriceGroup(ctx, store, rows[0].ID, priceIDs[0], billing.PriceCorrection{
+		PeakHours: "{}",
+		Base:      billing.BasePrice{Output: 1_000_000},
+		Rates:     []billing.Rate{{Component: "output", Period: "", ContextMinTokens: 0, AmountNanos: 3_000_000}},
+	})
+	if err != nil {
+		t.Fatalf("CorrectPriceGroup: %v", err)
+	}
+	if res.AffectedUsageCount != 2 || res.SkippedUpstreamCount != 1 || len(res.PriceIDs) != 2 {
+		t.Fatalf("group result = %+v, want affected=2 skipped=1 price_ids=2", res)
+	}
+	for _, pid := range priceIDs {
+		if res.PeakHoursChanged[pid] {
+			t.Fatalf("peak_hours changed for price %d, want false", pid)
+		}
+		snaps, err := store.GetProviderModelPriceSnapshot(ctx, pid)
+		if err != nil {
+			t.Fatalf("reload snapshot %d: %v", pid, err)
+		}
+		if len(snaps.Rates) != 1 || snaps.Rates[0].AmountNanos != 3_000_000 {
+			t.Fatalf("price %d rates after group correction = %+v", pid, snaps.Rates)
+		}
+	}
+	for i, pid := range priceIDs {
+		computedRows, err := store.ListUsageLogsByPriceSource(ctx, pid, model.PricingSourceComputed, 0, 10)
+		if err != nil || len(computedRows) != 1 || computedRows[0].CostVendorNanos != 300 || computedRows[0].CostPlatformNanos != 300 {
+			t.Fatalf("variant %d computed rows = %+v err=%v, want cost 300/300", i, computedRows, err)
+		}
+		summary := findUsageSummary(t, store, rows[i].ID, uint(20+i))
+		if summary.CostVendorNanos != 300 || summary.CostPlatformNanos != 300 {
+			t.Fatalf("variant %d summary = %d/%d, want 300/300", i, summary.CostVendorNanos, summary.CostPlatformNanos)
+		}
+	}
+	upstreamRows, err := store.ListUsageLogsByPriceSource(ctx, priceIDs[1], model.PricingSourceUpstream, 0, 10)
+	if err != nil || len(upstreamRows) != 1 || upstreamRows[0].CostVendorNanos != 999999 {
+		t.Fatalf("upstream rows = %+v err=%v", upstreamRows, err)
+	}
+	var recs []model.AIModelPriceCorrection
+	if err := raw.Order("id ASC").Find(&recs).Error; err != nil {
+		t.Fatalf("list corrections: %v", err)
+	}
+	if len(recs) != 2 {
+		t.Fatalf("audit rows = %d, want 2 (one per variant)", len(recs))
+	}
+	seen := map[uint]model.AIModelPriceCorrection{}
+	for _, rec := range recs {
+		seen[rec.PriceID] = rec
+	}
+	for i, pid := range priceIDs {
+		rec, ok := seen[pid]
+		if !ok || rec.ProviderModelID != rows[i].ID || rec.AffectedUsageCount != 1 {
+			t.Fatalf("audit for price %d = %+v (present=%v)", pid, rec, ok)
+		}
+		if i == 1 && rec.SkippedUpstreamCount != 1 {
+			t.Fatalf("audit for price %d skipped = %d, want 1", pid, rec.SkippedUpstreamCount)
+		}
+	}
+}
+
+// TestCorrectPriceGroup_RollsBackAllVariantsOnFailure 覆盖组纠错全有或全无：后一个变体失败时
+// 前一个变体的价目、费率、用量与审计行全部回滚。
+func TestCorrectPriceGroup_RollsBackAllVariantsOnFailure(t *testing.T) {
+	store, raw := newCorrectionTestStore(t)
+	ctx := context.Background()
+	rows := []model.ProviderModel{
+		{Provider: "p", ModelID: "group-rollback", ModelName: "m", URL: "https://up.example/v1", CredentialID: 1, ModelType: "openai-completions", QuotaDay: -1, Enabled: true},
+		{Provider: "p", ModelID: "group-rollback", ModelName: "m", URL: "https://up.example/v1", CredentialID: 2, ModelType: "openai-completions", QuotaDay: -1, Enabled: true},
+	}
+	if err := store.CreateProviderModelGroup(ctx, rows, nil); err != nil {
+		t.Fatalf("CreateProviderModelGroup: %v", err)
+	}
+	at := time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)
+	if _, err := store.CreateProviderModelPriceGroup(ctx, rows[0].ID, model.AIModelPrice{
+		Currency: "CNY", EffectiveAt: at, PeakHours: "{}", BaseOutputNanos: 1_000_000,
+	}, []model.AIModelPriceRate{{Component: "output", Period: "", AmountNanos: 111}}); err != nil {
+		t.Fatalf("CreateProviderModelPriceGroup: %v", err)
+	}
+	priceIDs := make([]uint, len(rows))
+	for i, row := range rows {
+		snaps, err := store.ListProviderModelPriceSnapshots(ctx, row.ID)
+		if err != nil || len(snaps) != 1 {
+			t.Fatalf("row %d snapshots = %+v err=%v", row.ID, snaps, err)
+		}
+		priceIDs[i] = snaps[0].Price.ID
+	}
+
+	computed := &model.LLMUsageLog{
+		APIKeyID: 1, UserID: 1, ProviderModelID: rows[0].ID, ServiceModelID: 30,
+		PromptTokens: 10, CompletionTokens: 100, TotalTokens: 110,
+		CostVendorNanos: 10, CostPlatformNanos: 10, PriceID: priceIDs[0],
+		PricingPeriod: "", PricingSource: model.PricingSourceComputed, FXRateMicros: 1_000_000,
+		CreatedAt: time.Date(2026, 11, 2, 10, 0, 0, 0, time.UTC),
+	}
+	computed.SetCountTowardQuota(true)
+	if err := store.InsertUsageLog(ctx, computed); err != nil {
+		t.Fatalf("insert computed usage: %v", err)
+	}
+	if err := store.UpsertDailyUsage(ctx, computed); err != nil {
+		t.Fatalf("upsert computed summary: %v", err)
+	}
+	bad := &model.LLMUsageLog{
+		APIKeyID: 2, UserID: 2, ProviderModelID: rows[1].ID, ServiceModelID: 31,
+		PromptTokens: 1, CompletionTokens: 1, TotalTokens: 2,
+		CostVendorNanos: 1, CostPlatformNanos: 1, PriceID: priceIDs[1],
+		PricingPeriod: "", PricingSource: "unexpected-source", FXRateMicros: 1_000_000,
+		CreatedAt: time.Date(2026, 11, 2, 10, 0, 0, 0, time.UTC),
+	}
+	if err := store.InsertUsageLog(ctx, bad); err != nil {
+		t.Fatalf("insert unexpected usage: %v", err)
+	}
+
+	_, err := billing.CorrectPriceGroup(ctx, store, rows[0].ID, priceIDs[0], billing.PriceCorrection{
+		PeakHours: "{}",
+		Base:      billing.BasePrice{Output: 2_000_000},
+		Rates:     []billing.Rate{{Component: "output", Period: "", ContextMinTokens: 0, AmountNanos: 222}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "unexpected pricing_source") {
+		t.Fatalf("CorrectPriceGroup err = %v, want unexpected pricing_source", err)
+	}
+	for i, pid := range priceIDs {
+		snaps, err := store.GetProviderModelPriceSnapshot(ctx, pid)
+		if err != nil {
+			t.Fatalf("reload snapshot %d: %v", pid, err)
+		}
+		if snaps.Price.BaseOutputNanos != 1_000_000 || len(snaps.Rates) != 1 || snaps.Rates[0].AmountNanos != 111 {
+			t.Fatalf("variant %d not rolled back: %+v", i, snaps)
+		}
+	}
+	rowsOut, err := store.ListUsageLogsByPriceSource(ctx, priceIDs[0], model.PricingSourceComputed, 0, 10)
+	if err != nil || len(rowsOut) != 1 || rowsOut[0].CostVendorNanos != 10 {
+		t.Fatalf("computed usage changed after rollback: %+v err=%v", rowsOut, err)
+	}
+	summary := findUsageSummary(t, store, rows[0].ID, 30)
+	if summary.CostVendorNanos != 10 {
+		t.Fatalf("summary changed after rollback: %+v", summary)
+	}
+	if n := countRawRows(t, raw, "ai_model_price_corrections"); n != 0 {
+		t.Fatalf("audit rows after rollback = %d, want 0", n)
+	}
+}

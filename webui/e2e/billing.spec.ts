@@ -88,7 +88,7 @@ test("configures model currency, peak pricing, prices, adjustments and correctio
   await priceDrawer.getByTestId("price-upstream-cost").uncheck();
   const [settingsResp] = await Promise.all([
     page.waitForResponse(
-      (res) => res.url().endsWith("/admin/provider-models/" + modelID) && res.request().method() === "PUT",
+      (res) => res.url().endsWith("/admin/provider-model-groups/" + modelID) && res.request().method() === "PUT",
     ),
     priceDrawer.getByRole("button", { name: "Save settings" }).click(),
   ]);
@@ -127,7 +127,7 @@ test("configures model currency, peak pricing, prices, adjustments and correctio
 
   const [appendReq] = await Promise.all([
     page.waitForRequest(
-      (req) => req.url().endsWith("/admin/provider-models/" + modelID + "/prices") && req.method() === "POST",
+      (req) => req.url().endsWith("/admin/provider-model-groups/" + modelID + "/prices") && req.method() === "POST",
     ),
     priceDrawer.getByTestId("price-submit-append").click(),
   ]);
@@ -224,7 +224,7 @@ test("configures model currency, peak pricing, prices, adjustments and correctio
   await priceDrawer.getByTestId("price-effective-at").fill("2099-01-01T00:00");
   const [appendAgainReq] = await Promise.all([
     page.waitForRequest(
-      (req) => req.url().endsWith("/admin/provider-models/" + modelID + "/prices") && req.method() === "POST",
+      (req) => req.url().endsWith("/admin/provider-model-groups/" + modelID + "/prices") && req.method() === "POST",
     ),
     priceDrawer.getByTestId("price-submit-append").click(),
   ]);
@@ -272,7 +272,7 @@ test("configures model currency, peak pricing, prices, adjustments and correctio
   await expect(correctDialog).toContainText("All historical computed usage matched to it will be recalculated");
   const [correctReq] = await Promise.all([
     page.waitForRequest(
-      (req) => req.url().endsWith("/admin/model-prices/" + firstPriceID + "/correct") && req.method() === "POST",
+      (req) => req.url().endsWith("/admin/provider-model-groups/" + modelID + "/prices/" + firstPriceID + "/correct") && req.method() === "POST",
     ),
     correctDialog.getByRole("button", { name: "Confirm" }).click(),
   ]);
@@ -320,7 +320,7 @@ test("configures model currency, peak pricing, prices, adjustments and correctio
   await expect(deleteOld).toHaveAttribute("title", /referenced by usage/);
   await expect(priceDrawer.getByTestId("price-row-delete-" + secondPriceID)).toBeEnabled();
   // 服务端口径：直接删除被引用快照返回 409。
-  const deleteResp = await request.delete("/admin/model-prices/" + firstPriceID, { headers });
+  const deleteResp = await request.delete("/admin/provider-model-groups/" + modelID + "/prices/" + firstPriceID, { headers });
   expect(deleteResp.status()).toBe(409);
 });
 

@@ -209,9 +209,31 @@ curl http://127.0.0.1:8080/v1/chat/completions \
 | 400 | `no available upstream model for this model` | 最具体作用域档内无可用候选（如该档上游全停用）。不降档到更宽作用域。 |
 | 400 | `routing strategy is not available` | 下游名的 `routing_strategy` 未注册（配置错误）。 |
 | 429 / 403 | `Global token quota exceeded` / `Model daily token quota exceeded` / `User token quota exceeded` / `Key token quota exceeded` | 配额校验拒绝请求。状态码取 `-quota-exceeded-status`（默认 `429`），并带 `Retry-After` 头。响应体还标出计量口径：`unit`（`token` / `cost`），金额规则另带 `currency` —— 见 §3.10。 |
+| 429 | `Key rate limit exceeded (rpm\|tpm)` / `Key model rate limit exceeded (rpm\|tpm)` / `Upstream model rate limit exceeded` | 限流桶已满。恒为 `429` 并带 `Retry-After`（秒，≥ 1），与 `-quota-exceeded-status` 无关；见下文「429 限流」。 |
 | 500 | `internal server error` | 模型解析失败（数据库错误），或所有候选的凭据都缺失/禁用/解密失败。 |
 | 500 | `streaming not supported by server` | `stream: true` 但服务端无法 flush 响应。 |
 | 502 | `failed to connect to LLM backend` | 非流式：到上游的 DNS/连接/TLS/超时失败。细节（含上游地址）只记服务端日志，不回显给调用方。 |
+
+#### 429 限流（Rate Limiting）
+
+本入口（与 `/v1/messages`、`/v1/responses` 一样）由三组互不混用的桶限流：密钥整体
+（`api_keys.rpm_limit` / `tpm_limit`）、密钥 × 下游服务模型（密钥上的 `model_rpm_limit` /
+`model_tpm_limit`）、选中的上游供应商模型（`provider_models.rpm_limit` / `tpm_limit`）。
+`0` = 不限。桶采用固定 **60 秒**窗口（由 TTL 驱动，Redis key 前缀 `aigate:rl:`），因此窗口边界
+可能出现瞬时突发。RPM 每请求只记一次、不退桶；TPM 在准入时预留「输入估算 + 输出预留」
+（缺省 1024），请求结束时按真实用量结算（多退少补）。改上限即时生效；Redis 命令出错按
+fail-open 处理并记 `slog.Warn`（**不**回退到进程内计数），见 `docs/deploy.zh-CN.md` 的「限流」。
+
+被限流的请求**恒返回** `429` 并带 `Retry-After`（秒，≥ 1），与 `-quota-exceeded-status` 无关
+（该 flag 只作用于用量配额拒绝）。本入口与 `/v1/responses` 使用 OpenAI 风格错误体；
+`/v1/messages` 使用 Anthropic `rate_limit_error` 信封，同样带 `Retry-After`。文案为
+`Key rate limit exceeded (rpm|tpm)`、`Key model rate limit exceeded (rpm|tpm)` 与
+`Upstream model rate limit exceeded`。不回 `X-RateLimit-*` 响应头，也不新增 webhook 事件。
+
+上游桶满时跳到候选链的下一个候选；全部已满且未发起任何尝试时返回 `429`（仅熔断跳过仍为
+`502`；一旦发起过尝试，既有失败语义不变）。`background: true` 的 Responses 在创建 queued 行
+之前先预留主上游（满 → `429`，不建行）。`/v1/decisions`、`/v1/systemone`、路由策略的内部决策
+调用、MCP 面与 `GET /v1/models` **不接入**限流。
 
 ### POST /v1/messages
 
@@ -283,8 +305,23 @@ message_start → content_block_start → content_block_delta* → content_block
 | 400 | `invalid_request_error` | 请求体不可读、JSON 非法、`model` 缺失，或 `max_tokens` 缺失/为 0；解析失败的 `unknown model` / `model not allowed for this key` / `no available upstream model for this model`；也包括转换失败。 |
 | 413 | `invalid_request_error` | 请求体超过数据面上限（默认 200 MiB，`-max-request-body-mb`）；直接拒绝，不截断。 |
 | 429 / 403 | `rate_limit_error` | 配额超限（状态码同 `-quota-exceeded-status` 配置）；带 `Retry-After` 头。 |
+| 429 | `rate_limit_error` | 限流超限；**恒为** `429`（与 `-quota-exceeded-status` 无关），带 `Retry-After`（秒，≥ 1）。见下文「429 限流」。 |
 | 500 | `api_error` | 内部错误，或服务端不支持流式。 |
 | 502 | `api_error` | 无法连接上游，或上游响应无法转换。 |
+
+#### 429 限流（Rate Limiting）
+
+与 `/v1/chat/completions` 使用同一套 60 秒固定窗口限流（见其「429 限流」）：三组互不混用的桶
+——密钥整体、密钥 × 下游服务模型、选中的上游供应商模型——`0` = 不限。限流**恒为** `429` 并带
+`Retry-After`（秒，≥ 1），与 `-quota-exceeded-status` 无关；本入口错误体是 Anthropic
+`{"type": "error", "error": {"type": "rate_limit_error", "message": "…"}}` 信封，chat/responses
+则用 OpenAI 风格错误体。文案为 `Key rate limit exceeded (rpm|tpm)`、
+`Key model rate limit exceeded (rpm|tpm)` 与 `Upstream model rate limit exceeded`。不回
+`X-RateLimit-*` 响应头，也不新增 webhook 事件。
+
+上游桶满时跳到下一个候选；全部已满且未发起任何尝试 → `429`（仅熔断跳过仍为 `502`）。
+`/v1/decisions`、`/v1/systemone`、路由策略的内部决策调用、MCP 面与 `GET /v1/models`
+**不接入**限流。
 
 **已知限制**
 
@@ -572,8 +609,22 @@ response.created → response.in_progress
 | 400 | `response storage is disabled on this gateway, background is unavailable` | 站点关闭存储，但请求 `background:true`。 |
 | 400 | `model is required` / `unknown model` / `model not allowed for this key` / `no available upstream model for this model` | 模型解析失败（规则同 `/v1/chat/completions`）。 |
 | 429 / 403 | 同 `/v1/chat/completions` 的配额文案 | 配额校验拒绝；状态码取 `-quota-exceeded-status`，带 `Retry-After`。 |
+| 429 | `Key rate limit exceeded (rpm\|tpm)` / `Key model rate limit exceeded (rpm\|tpm)` / `Upstream model rate limit exceeded` | 限流超限；**恒为** `429`（与 `-quota-exceeded-status` 无关），带 `Retry-After`（秒，≥ 1）。见下文「429 限流」。 |
 | 500 | `internal server error` | 内部错误（含无法生成 `resp_` ID 的熵源故障）。 |
 | 502 | `failed to connect to LLM backend` / `invalid upstream response` | 无法连接上游 / 上游响应无法解析。 |
+
+#### 429 限流（Rate Limiting）
+
+与 `/v1/chat/completions` 使用同一套 60 秒固定窗口限流（见其「429 限流」）：三组互不混用的桶
+——密钥整体、密钥 × 下游服务模型、选中的上游供应商模型——`0` = 不限。限流**恒为** `429` 并带
+`Retry-After`（秒，≥ 1），与 `-quota-exceeded-status` 无关；本入口与 chat 使用 OpenAI 风格错误体，
+`/v1/messages` 则用 Anthropic `rate_limit_error` 信封。文案为
+`Key rate limit exceeded (rpm|tpm)`、`Key model rate limit exceeded (rpm|tpm)` 与
+`Upstream model rate limit exceeded`。不回 `X-RateLimit-*` 响应头，也不新增 webhook 事件。
+
+上游桶满时跳到下一个候选；全部已满且未发起任何尝试 → `429`（仅熔断跳过仍为 `502`）。
+`background: true` 在创建 queued 行之前先预留主上游（满 → `429`，不建行）。`/v1/decisions`、
+`/v1/systemone`、路由策略的内部决策调用、MCP 面与 `GET /v1/models` **不接入**限流。
 
 **不支持的能力**
 
@@ -718,6 +769,9 @@ GET 就能拿到结果或失败原因：
 
 两条入口都**不支持流式**：请求体出现 `stream: true` 直接返回 `400`。
 
+这两条入口（以及 `decision` 路由策略发起的内部决策调用）**不接入**限流；只有
+`/v1/chat/completions`、`/v1/messages` 与 `/v1/responses` 接入。
+
 #### 请求：OpenAI Decisions 形态
 
 ```bash
@@ -818,6 +872,8 @@ OpenAI 入口返回 `{"type":"refusal","name":...}`；System One 上游的 422 `
 | `custom_http_headers` | object \| null | 允许透传的头（字符串值）。 |
 | `compat_options` | object | `/v1/responses` 的模型兼容选项（见 §2 `POST /v1/responses`「模型兼容选项」）；未配置时为 `{}`。 |
 | `quota_day` | integer | 模型级日 token 配额；`-1` 表示不限。 |
+| `rpm_limit` | integer | 该上游模型的每分钟请求数；`0` = 不限。计入独立的一组 60 秒桶（见 §2「429 限流」）。 |
+| `tpm_limit` | integer | 该上游模型的每分钟 token 数；`0` = 不限。准入时预留、请求结束时按真实用量结算。 |
 | `enabled` | bool | 禁用后立即不可路由。 |
 | `currency` | string | 计价币种（ISO 4217）。`""` 表示未配置，该模型不参与金额记账（见 §3.10「计费与金额」）。 |
 | `enable_peak_pricing` | bool | 峰谷定价开关（默认 `false`）。关闭时时段维度固定为 `""`，只使用基础价与 `period=""` 的通配费率行（忽略 `peak` / `offpeak` 行）。 |
@@ -826,7 +882,7 @@ OpenAI 入口返回 `{"type":"refusal","name":...}`；System One 上游的 422 `
 | `max_output_tokens` | integer | 模型单次最多能产出的 token 数；`0` 表示未配置。纯能力声明，经 `GET /v1/models` 下发，**不参与任何强制逻辑**（输出上限只由密钥级 `max_tokens` 决定）。 |
 | `supports_image` | bool | 是否支持图片输入。纯能力声明，不拦截含图请求。 |
 | `effort_levels` | string[] | 支持的 `reasoning_effort` 等级，按阶梯升序归一化（`none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`）；`[]` 表示未配置。纯能力声明，不按等级校验请求。 |
-| `current_price` | object \| null | 当前生效的价目快照（`effective_at` 不晚于当前时刻的最新一条）；无价目时为 `null`。形状同价目行（含 `base` 与 `rates`，见 §3.10）。 |
+| `current_price` | object \| null | 当前生效的价目快照（`effective_at` 不晚于当前时刻的最新一条）；无价目时为 `null`。形状同价目行（含 `base` 与 `rates`，见 §3.10）。单模型读取、列表与模型组接口均会填充，包括 `GET /admin/provider-models`。 |
 | `created_at` / `updated_at` | string | RFC 3339 时间戳。 |
 
 `api_key` **绝不**出现在任何响应中：上游模型行不保存密钥。上游密钥从 `credential_id`
@@ -847,6 +903,8 @@ OpenAI 入口返回 `{"type":"refusal","name":...}`；System One 上游的 422 `
 | `custom_http_headers` | object | 否 | 无 | 字符串值的 JSON 对象；`null` 存为空值。 |
 | `compat_options` | object | 否 | `{}` | 严格校验：未知字段或越界取值返回 `400`，文案指明字段（如 `compat_options.responses_route must be one of: chat, messages`）。 |
 | `quota_day` | integer | 否 | `-1` | |
+| `rpm_limit` | integer | 否 | `0` | 该上游模型的每分钟请求数；`0` = 不限。负值 → `400 rpm_limit must not be negative`。 |
+| `tpm_limit` | integer | 否 | `0` | 该上游模型的每分钟 token 数；`0` = 不限。负值 → `400 tpm_limit must not be negative`。 |
 | `enabled` | bool | 否 | `true` | |
 | `currency` | string | 否 | `""` | 计价币种，ISO 4217 三位字母（大小写不敏感，归一为大写）。否则返回 `400 currency must be a 3-letter ISO 4217 code`。 |
 | `enable_peak_pricing` | bool | 否 | `false` | |
@@ -877,7 +935,7 @@ curl -X POST http://127.0.0.1:8080/admin/provider-models \
 | 状态码 | 条件 |
 |--------|------|
 | 201 | 已创建。 |
-| 400 | JSON 非法；`model_id` 为空；`url` 为空；`model_type` 非法；`custom_http_headers` 格式错误；`credential_id` 不存在。 |
+| 400 | JSON 非法；`model_id` 为空；`url` 为空；`model_type` 非法；`custom_http_headers` 格式错误；`credential_id` 不存在；`rpm_limit` / `tpm_limit` 为负（`... must not be negative`）。 |
 | 401 / 403 | 鉴权 / 授权失败。 |
 | 500 | 数据库错误。 |
 
@@ -889,7 +947,7 @@ curl -X POST http://127.0.0.1:8080/admin/provider-models \
 {"models": [ /* 模型对象 */ ]}
 ```
 
-无模型时数组为 `[]`。
+无模型时数组为 `[]`。每个模型对象的 `current_price` 都会填充（当前生效的快照，或 `null`），与单模型读取一致。
 
 #### GET /admin/provider-models/{id}
 
@@ -910,6 +968,8 @@ curl -X POST http://127.0.0.1:8080/admin/provider-models \
 | `custom_http_headers` | object \| null | 对象则替换；`null` 清空。 |
 | `compat_options` | object \| null | 对象则整体替换；`null` 或 `{}` 清空；校验同创建。 |
 | `quota_day` | integer | |
+| `rpm_limit` | integer | `>= 0`；`0` = 不限。负值 → `400 rpm_limit must not be negative`。 |
+| `tpm_limit` | integer | `>= 0`；`0` = 不限。负值 → `400 tpm_limit must not be negative`。 |
 | `enabled` | bool | |
 | `currency` | string | ISO 4217 三位字母；`""` 清除计价币种。改动后立即失效该模型的计价缓存，且不改写已记账的历史行。 |
 | `context_window` | integer | `>= 0`。 |
@@ -931,7 +991,7 @@ curl -X PUT http://127.0.0.1:8080/admin/provider-models/1 \
 | 状态码 | 条件 |
 |--------|------|
 | 200 | 已更新。 |
-| 400 | JSON 非法；`model_id`/`url` 为空；`model_type` 非法；`custom_http_headers` 格式错误；`credential_id` 不存在；id 非法；跨 chat/decision 族改 `model_type` 而该模型仍被下游服务模型的关联边引用（`model is a target of N service model(s); detach it before changing model_type family`）。 |
+| 400 | JSON 非法；`model_id`/`url` 为空；`model_type` 非法；`custom_http_headers` 格式错误；`credential_id` 不存在；`rpm_limit` / `tpm_limit` 为负（`... must not be negative`）；id 非法；跨 chat/decision 族改 `model_type` 而该模型仍被下游服务模型的关联边引用（`model is a target of N service model(s); detach it before changing model_type family`）。 |
 | 404 | 模型不存在。 |
 
 #### DELETE /admin/provider-models/{id}
@@ -1002,10 +1062,10 @@ curl -X PUT http://127.0.0.1:8080/admin/provider-models/1 \
 |------|------|------|
 | `model_type` | string，必填 | `openai-completions`、`anthropic-messages` 或 `gemini-generate-content`。 |
 | `url` | string，必填 | 与 `model.url` 语义一致：`openai-completions` 是带 `/v1` 的 base，`anthropic-messages` 是 host。 |
-| `api_key` | string，可选 | 直接使用（适用于尚未落库的新密钥）。 |
-| `credential_id` | number，可选 | 改用已保存凭据的第一个 header 密钥。 |
+| `api_key` | string，可选 | 直接使用（适用于尚未落库的新密钥）；保留兼容。 |
+| `credential_id` | number，可选 | 改用已保存凭据的第一个 header 密钥；`0` 表示不使用凭据。 |
 
-两种密钥来源必须给一个；同时给时以 `api_key` 为准。
+两种密钥来源都是可选的；同时给时以 `api_key` 为准。当 `api_key` 为空且 `credential_id` 为 `0`（或未传）时，以匿名请求上游 `/models`，不发送 `Authorization` 头。
 
 返回沿用连通性探测的口径：一律 HTTP `200`，成功/失败体现在 body：
 
@@ -1020,31 +1080,182 @@ curl -X PUT http://127.0.0.1:8080/admin/provider-models/1 \
 `string[]`，失败响应不变。解析器同时接受 DeepSeek 标准格式、能力字段格式以及
 OpenAI / Anthropic / Gemini 的老形状，把各路别名归一到这一套字段。
 
-只有 2xx 不算通过：响应体必须能解析出非空的助手消息，否则按 `upstream_client` 判失败，避免「网关回了 200 但没真正调用模型」被当成连通。
-
 出站请求复用数据面 SSRF 防护：私网/回环地址默认放行，启动加 `-allow-private-upstreams=false` 收紧后才会被拦截，归类为 `network_unreachable`。
 
 | 状态码 | 条件 |
 |--------|------|
 | 200 | 探测完成（无论 `ok` 真假）。 |
-| 400 | `model_type`/`url` 非法、未给密钥来源、或凭据没有 header 密钥。 |
-| 404 | `credential_id` 不存在。 |
+| 400 | `model_type`/`url` 非法，或正数 `credential_id` 对应的凭据没有 header 密钥。 |
+| 404 | 正数 `credential_id` 不存在。 |
+
+#### 模型组
+
+**模型组**是共享 `(provider, model_id)` 的一组 `provider_models` 行：一个逻辑上游模型可带一个或多个凭据/URL 变体。每个变体仍是一行普通的上游模型；下文 `{id}` 可以是组内任意一行的 ID，服务端按该行的 `(provider, model_id)` 解析整组。
+
+**字段归属：**
+
+- **模型级（组共享）字段** —— `model_name`、`model_type`、`billing_mode`、`custom_http_headers`、`compat_options`、`quota_day`、`rpm_limit`、`tpm_limit`、`currency`、`enable_peak_pricing`、`use_upstream_cost`、`context_window`、`max_output_tokens`、`supports_image`、`effort_levels` —— 每组只配置一次，并在同一事务内写入全部变体行。
+- **变体级字段** —— `credential_id`、`url`、`enabled` —— 属于各自行；通过新增变体或 `PUT /admin/provider-models/{id}` 维护，组更新接口不会修改它们；`enabled` 也可在创建模型组时设置（作用于全部新建变体）。
+- `provider` 与 `model_id` 是组身份，组更新接口不接收也不修改它们。
+
+模型组的所有写操作都在单个事务内完成：要么全部变体成功，要么全部不生效。删除组会在同一事务内删除全部变体及其价目快照；只要有变体仍被下游服务模型的关联边引用，就整体拒绝。组价目的新增/删除/纠错同样事务性作用到每个变体；新增变体时对组加锁，串行化同组并发写，避免重复凭据校验被绕过。
+
+##### POST /admin/provider-model-groups
+
+按去重后的 `credential_ids` 每条创建一个变体。请求体字段与 `POST /admin/provider-models` 相同，只是用 `credential_ids` 取代 `credential_id`，其余字段应用到每个创建行。`model_id`、`url`、`model_type` 与 `credential_ids` 必填；`provider` 可选，缺省为空串 `""`。
+
+`credential_ids` 必须是非空数组；重复 ID 去重并保留首次出现顺序；`0`（无凭据）不能与正数 ID 混用；每个正数 ID 必须引用存在的凭据（否则 `400 credential <id> not found`）。
+
+响应 `201 Created`：
+
+```json
+{"models": [ /* 每个去重后的 credential_id 对应一个模型对象，顺序一致 */ ]}
+```
+
+| 状态码 | 条件 |
+|--------|------|
+| 201 | 已创建。 |
+| 400 | JSON 非法；必填字段缺失/非法；`credential_ids` 为空；`0` 与真实凭据混用；凭据不存在。 |
+| 401 / 403 | 鉴权 / 授权失败。 |
+| 409 | 相同 `provider` 与 `model_id` 的模型组已存在。 |
+| 500 | 数据库错误。 |
+
+##### PUT /admin/provider-model-groups/{id}
+
+在一个事务内把请求体里的模型级字段应用到组内全部变体，并返回更新后的整组。请求体接受与 `PUT /admin/provider-models/{id}` 相同的字段，但去掉 `provider`、`model_id`、`url`、`credential_id` 与 `enabled`（身份字段和变体级字段不在请求体中，也不会被修改）。当任一变体仍被下游服务模型的关联边引用时，跨 chat/decision 族修改 `model_type` 返回 `400`。
+
+响应 `200 OK`：
+
+```json
+{"models": [ /* 更新后的模型对象，均带 current_price */ ]}
+```
+
+| 状态码 | 条件 |
+|--------|------|
+| 200 | 已更新。 |
+| 400 | JSON 非法；id 非法；字段取值非法；`custom_http_headers`/`compat_options` 格式错误；被下游引用时跨族改 `model_type`。 |
+| 401 / 403 | 鉴权 / 授权失败。 |
+| 404 | 模型/模型组不存在。 |
+| 500 | 数据库错误。 |
+
+##### DELETE /admin/provider-model-groups/{id}
+
+在一个事务内删除组内全部变体及其全部价目快照。只要任一变体仍被下游服务模型的关联边引用，就不删除任何行并返回 `409 provider model is referenced by N service model target(s); detach them before deleting`。
+
+响应 `200 OK`：
+
+```json
+{"ok": true}
+```
+
+| 状态码 | 条件 |
+|--------|------|
+| 200 | 已删除。 |
+| 400 | id 非法。 |
+| 401 / 403 | 鉴权 / 授权失败。 |
+| 404 | 模型/模型组不存在。 |
+| 409 | 仍被一个或多个下游服务模型的关联边引用。 |
+| 500 | 数据库错误。 |
+
+##### POST /admin/provider-model-groups/{id}/prices
+
+在一个事务内为组内每个变体追加同一条价目快照。请求体与 `POST /admin/provider-models/{id}/prices` 完全相同：`base` 四个 `*_nanos` 纳元十进制字符串必填，`rates[]` 可省略且每行 `amount_nanos` 必填，`peak_hours` 为 JSON 字符串，`effective_at` 必填（见 §3.10）。任一变体在该 `effective_at` 已有价目时返回 `409 a price for model <id> already exists at <RFC3339>`。
+
+响应 `201 Created`：
+
+```json
+{"models": [ /* 整组模型对象，均带 current_price */ ]}
+```
+
+| 状态码 | 条件 |
+|--------|------|
+| 201 | 已为全部变体追加。 |
+| 400 | JSON 非法；id 非法；价目字段非法。 |
+| 401 / 403 | 鉴权 / 授权失败。 |
+| 404 | 模型/模型组不存在。 |
+| 409 | 该 `effective_at` 已有价目。 |
+| 500 | 数据库错误。 |
+
+##### DELETE /admin/provider-model-groups/{id}/prices/{price_id}
+
+在一个事务内删除组内每个变体在 `price_id` 对应 `effective_at` 的价目快照及其费率行。`price_id` 必须属于组内某一行，否则返回 `404 price not found`。若任何 `llm_usage_logs` 行引用被删除的任一份快照，则不删除任何行并返回 `409 price snapshot has billed usage; correct it instead of deleting`。
+
+响应 `200 OK`：
+
+```json
+{"ok": true}
+```
+
+| 状态码 | 条件 |
+|--------|------|
+| 200 | 整组已删除。 |
+| 400 | id 或 `price_id` 非法。 |
+| 401 / 403 | 鉴权 / 授权失败。 |
+| 404 | 模型/模型组不存在，或价目不属于该组。 |
+| 409 | 该 `effective_at` 的任一变体快照已被用量引用（`price snapshot has billed usage; correct it instead of deleting`）。 |
+| 500 | 数据库错误。 |
+
+##### POST /admin/provider-model-groups/{id}/prices/{price_id}/correct
+
+在一个事务内纠错组内每个变体在 `price_id` 对应 `effective_at` 的价目快照，并重算引用任一快照的历史自算用量。请求体与 `POST /admin/model-prices/{id}/correct` 相同：必须显式给出 `peak_hours`、`base`（四个 `*_nanos` 字段全必填）与 `rates`（每行 `amount_nanos` 必填），且出现 `provider_model_id`、`currency` 或 `effective_at` 任一字段时返回 `400`。`price_id` 必须属于组内某一行，否则返回 `404 price not found`。重算语义与单快照纠错一致（见 §3.10），作用于组内全部变体快照；任一失败整体回滚，提交后失效各模型的计价缓存。
+
+响应 `200 OK`：
+
+```json
+{"models": [ /* 整组模型对象，均带 current_price */ ], "affected_usage_count": 0, "skipped_upstream_count": 0, "resynced_usage_count": 0}
+```
+
+| 状态码 | 条件 |
+|--------|------|
+| 200 | 已整组纠错并重算。 |
+| 400 | JSON 非法；id 或 `price_id` 非法；价目字段非法/缺失；带了不可变字段。 |
+| 401 / 403 | 鉴权 / 授权失败。 |
+| 404 | 模型/模型组不存在，或价目不属于该组。 |
+| 500 | 数据库错误。 |
+
+##### POST /admin/provider-model-groups/{id}/variants
+
+在一个事务内为模型组新增一个凭据变体。新行复制目标行的全部模型级字段，复制代表行当前生效的价目快照（如有），`url` 省略/为空时缺省用代表行的 `url`。
+
+| 字段 | 类型 | 必填 | 默认值 | 说明 |
+|------|------|------|--------|------|
+| `credential_id` | integer | **是** | — | 必须引用存在的凭据；`0` 表示无凭据；不能与组内其它变体的 `credential_id` 重复。 |
+| `url` | string | 否 | 代表行的 `url` | 空白时复制代表行的 `url`。 |
+| `enabled` | bool | 否 | `true` | |
+
+响应 `201 Created`：
+
+```json
+{"model": { /* 新建的变体，带 current_price */ }}
+```
+
+| 状态码 | 条件 |
+|--------|------|
+| 201 | 变体已创建。 |
+| 400 | JSON 非法；id 非法；缺少 `credential_id`；凭据不存在。 |
+| 401 / 403 | 鉴权 / 授权失败。 |
+| 404 | 模型/模型组不存在。 |
+| 409 | `a variant with this credential already exists in the model group`。 |
+| 500 | 数据库错误。 |
 
 ### 3.2 凭据
 
-上游凭据把一条或多条密钥组织在一起，由模型的 `credential_id` 引用。转发时网关实时解析
-凭据（不使用快照），取首条 `location=header` 的密钥；凭据不存在、已禁用或无 header
-密钥时回退到模型自身的 `api_key`。
+上游凭据把一条或多条密钥组织在一起，由模型的 `credential_id` 引用。上游密钥只取凭据的首条
+`location=header` 密钥，并在转发时实时解析（不使用快照）；模型行不保存 `api_key`。凭据缺失、
+已禁用、解密失败或无 header 密钥时该候选不可用：网关会在候选之间绕过它尝试下一个，只有全部
+候选都不可用时才返回 `500 internal server error`。
 
 凭据对象的字段：
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
 | `id` | integer | 服务端分配。 |
-| `name` | string | |
+| `name` | string | 去空白并忽略大小写后唯一。 |
 | `description` | string | |
 | `secrets` | array | 密钥项；`value` 恒为掩码。 |
-| `enabled` | bool | 禁用后回退模型自身 `api_key`。 |
+| `enabled` | bool | 禁用后引用该凭据的候选在转发时不可用，网关会在候选间尝试下一个。 |
+| `model_refs` | integer | 只读。引用该凭据的 `provider_models` 行数。 |
+| `mcp_refs` | integer | 只读。引用该凭据的 `mcp_servers` 行数。 |
 | `created_at` / `updated_at` | string | RFC 3339 时间戳。 |
 
 密钥项对象：
@@ -1059,7 +1270,7 @@ OpenAI / Anthropic / Gemini 的老形状，把各路别名归一到这一套字�
 
 | 字段 | 类型 | 必填 | 默认值 | 说明 |
 |------|------|------|--------|------|
-| `name` | string | **是** | — | 去空白后必须非空。 |
+| `name` | string | **是** | — | 去空白后必须非空；去空白并忽略大小写后必须唯一，重名返回 `400 credential name already exists`。 |
 | `description` | string | 否 | `""` | |
 | `secrets` | array | 否 | 无 | 每项 `key` 必填；`location` 必须为 `header`。 |
 | `enabled` | bool | 否 | `true` | |
@@ -1080,7 +1291,7 @@ curl -X POST http://127.0.0.1:8080/admin/credentials \
 | 状态码 | 条件 |
 |--------|------|
 | 201 | 已创建。 |
-| 400 | JSON 非法；`name` 为空；某条密钥 `key` 为空或 `location` 非 `header`。 |
+| 400 | JSON 非法；`name` 为空；`name` 重名（`credential name already exists`）；某条密钥 `key` 为空或 `location` 非 `header`。 |
 | 500 | 数据库错误。 |
 
 #### GET /admin/credentials
@@ -1099,7 +1310,7 @@ curl -X POST http://127.0.0.1:8080/admin/credentials \
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
-| `name` | string | 为空返回 `400`。 |
+| `name` | string | 为空返回 `400`。去空白后与当前名称不同时才校验唯一性（去空白并忽略大小写，排除自身），重名返回 `400 credential name already exists`。 |
 | `description` | string | |
 | `secrets` | array | 出现时**整体替换**；不传则该字段不动。 |
 | `enabled` | bool | |
@@ -1108,7 +1319,7 @@ curl -X POST http://127.0.0.1:8080/admin/credentials \
 
 #### DELETE /admin/credentials/{id}
 
-删除凭据。若仍有模型引用它，请求被拒绝并返回 `409`，message 含引用数量：
+删除凭据。若仍有模型或 MCP 服务器引用它，请求被拒绝并返回 `409`，message 含引用数量（`credential is referenced by N model(s); detach them before deleting` 或 `credential is referenced by N mcp server(s); detach them before deleting`）：
 
 ```json
 {
@@ -1120,13 +1331,13 @@ curl -X POST http://127.0.0.1:8080/admin/credentials \
 }
 ```
 
-请先解除引用（把模型的 `credential_id` 置 `0` 或改指其它凭据）。
+请先解除引用（把模型的 `credential_id` 置 `0` 或改指其它凭据，并解除 MCP 服务器的引用）。
 
 | 状态码 | 条件 |
 |--------|------|
 | 200 | 已删除（`{"ok": true}`）。 |
 | 404 | 凭据不存在。 |
-| 409 | 仍被一个或多个模型引用。 |
+| 409 | 仍被一个或多个模型或 MCP 服务器引用。 |
 
 ### 3.3 密钥
 
@@ -1142,6 +1353,10 @@ curl -X POST http://127.0.0.1:8080/admin/credentials \
 | `group_id` | integer | 可选分组，未设置时为 `0`。 |
 | `proxy_token_prefix` | string | 展示前缀，形如 `sk-abcd1234…wxyz`。 |
 | `max_tokens` | integer | 请求侧上限；`<= 0` 表示不限。 |
+| `rpm_limit` | integer | 密钥整体的每分钟请求数；`0` = 不限。 |
+| `tpm_limit` | integer | 密钥整体的每分钟 token 数；`0` = 不限。 |
+| `model_rpm_limit` | object | 按下游模型的每分钟请求数，键为下游服务模型名（`service_models.name`）；只含非零项，未配置时为 `{}`。 |
+| `model_tpm_limit` | object | 按下游模型的每分钟 token 数，键为下游服务模型名（`service_models.name`）；只含非零项，未配置时为 `{}`。 |
 | `token_quota_rules` | string | 密钥级周期配额（规范化后的规则 JSON）；`""` = 无密钥级限制。用户面只读。 |
 | `enabled` | bool | 禁用后数据面鉴权返回 `401`。 |
 | `expires_at` | string / null | 可选有效期（RFC 3339，UTC）；`null` = 永不过期。 |
@@ -1184,6 +1399,10 @@ MCP 授权视图对象（`mcp_servers[]`）：
 | `user_id` | integer | **是** | — | 必须引用存在的用户，否则 `400 user_id does not exist`。 |
 | `group_id` | integer | 否 | `0` | |
 | `max_tokens` | integer | 否 | `0` | `<= 0` 表示不封顶。 |
+| `rpm_limit` | integer | 否 | `0` | 密钥整体的每分钟请求数；`0` = 不限。负值 → `400 rpm_limit must not be negative`。 |
+| `tpm_limit` | integer | 否 | `0` | 密钥整体的每分钟 token 数；`0` = 不限。负值 → `400 tpm_limit must not be negative`。 |
+| `model_rpm_limit` | object | 否 | `{}` | 下游模型名（`service_models.name`）→ 每分钟请求数的映射；该模型的 `0` = 不限。负值、空键、未知下游名均返回 `400`。 |
+| `model_tpm_limit` | object | 否 | `{}` | 下游模型名（`service_models.name`）→ 每分钟 token 数的映射；该模型的 `0` = 不限。负值、空键、未知下游名均返回 `400`。 |
 | `token_quota_rules` | string | 否 | `""` | 密钥级周期配额（规则数组 JSON，会做校验与规范化）。`""` = 无密钥级限制；`"[]"` = 显式不限。 |
 | `expires_at` | string | 否 | `null` | RFC 3339 时间戳；缺省/`null` = 永不过期。无法解析时报 `400 expires_at must be an RFC3339 timestamp`。 |
 | `bindings` | array | 否 | 无 | 见下。 |
@@ -1221,7 +1440,7 @@ curl -X POST http://127.0.0.1:8080/admin/keys \
 | 状态码 | 条件 |
 |--------|------|
 | 201 | 已创建。 |
-| 400 | JSON 非法；`user_id` 不存在；`service_model_id` 为 `0`；`service_model_id` 不存在；绑定重复。 |
+| 400 | JSON 非法；`user_id` 不存在；`service_model_id` 为 `0`；`service_model_id` 不存在；绑定重复；限流值为负（`rpm_limit must not be negative` / `tpm_limit must not be negative` / `model_rpm_limit must not be negative` / `model_tpm_limit must not be negative`）；映射键为空（`model_rpm_limit key must not be empty`）；未知下游名（`unknown service model "…"`）。 |
 | 401 / 403 | 鉴权 / 授权失败。 |
 | 500 | 数据库错误。 |
 
@@ -1245,6 +1464,10 @@ curl -X POST http://127.0.0.1:8080/admin/keys \
 |------|------|------|
 | `name` | string | |
 | `max_tokens` | integer | |
+| `rpm_limit` | integer | `>= 0`；`0` = 不限。负值 → `400 rpm_limit must not be negative`。 |
+| `tpm_limit` | integer | `>= 0`；`0` = 不限。负值 → `400 tpm_limit must not be negative`。 |
+| `model_rpm_limit` | object | 出现时**按指标整体替换**所有下游模型的 RPM 上限；`{}` 清空。映射键为下游模型名（`service_models.name`），值 `>= 0`（`0` = 不限）；不传则不变。 |
+| `model_tpm_limit` | object | 出现时**按指标整体替换**所有下游模型的 TPM 上限；`{}` 清空。映射键为下游模型名（`service_models.name`），值 `>= 0`（`0` = 不限）；不传则不变。 |
 | `token_quota_rules` | string | `""` 清除密钥级配额；否则必须是合法规则数组（会做校验与规范化）。 |
 | `enabled` | bool | |
 | `expires_at` | string / null | RFC 3339 值 = 设置新有效期（并清空 `expired_at`）；显式 `null` = 两者都清除；其余非法值为 `400`。 |
@@ -1265,7 +1488,7 @@ curl -X PUT http://127.0.0.1:8080/admin/keys/1 \
 | 状态码 | 条件 |
 |--------|------|
 | 200 | 已更新。 |
-| 400 | JSON 非法；绑定集合非法；MCP 授权集合非法或引用不存在的服务器；id 非法。 |
+| 400 | JSON 非法；绑定集合非法；MCP 授权集合非法或引用不存在的服务器；`model_rpm_limit` / `model_tpm_limit` 含负值、空键或未知下游名（`... must not be negative`、`model_..._limit key must not be empty`、`unknown service model "…"`）；id 非法。 |
 | 404 | 密钥不存在。 |
 
 #### DELETE /admin/keys/{id}
@@ -1928,6 +2151,9 @@ API 里所有金额都是**整数纳元**（字段后缀 `_nanos`），1 纳元 
 | `POST /admin/provider-models/{id}/prices` | **追加**一份快照（调价，不影响历史）；成功返回 `201` 与价目行。`effective_at`（RFC 3339）必填；`currency` 缺省取模型币种；同模型同 `effective_at` 重复追加返回 `409`。 |
 | `DELETE /admin/model-prices/{id}` | 按**价目行** id 删除：`{"ok": true}`。若任何 `llm_usage_logs.price_id = id` 的用量行引用该快照，返回 `409`（`price snapshot has billed usage; correct it instead of deleting`）；未被引用的快照仍可删除，已有纠错审计行不删除。 |
 | `POST /admin/model-prices/{id}/correct` | **纠错**已有快照并回溯重算历史自算用量；请求体必须显式给出 `peak_hours`、`base`、`rates`（见下），成功返回 `200` 与 `{"price", "affected_usage_count", "skipped_upstream_count", "resynced_usage_count"}`；价目不存在返回 `404`。 |
+| `POST /admin/provider-model-groups/{id}/prices` | 为组内每个变体追加同一份 `base + rates` 快照；成功返回 `201` 与 `{"models": [...]}`。任一变体该 `effective_at` 已有价目返回 `409`。 |
+| `DELETE /admin/provider-model-groups/{id}/prices/{price_id}` | 删除组内该 `effective_at` 的全部变体快照及其费率行；任一快照被用量引用返回 `409`。 |
+| `POST /admin/provider-model-groups/{id}/prices/{price_id}/correct` | 纠错组内该 `effective_at` 的全部变体快照并回溯重算历史自算用量；请求体同单快照纠错的必填 `peak_hours` + `base` + `rates`；成功返回 `200` 与 `{"models": [...], "affected_usage_count", "skipped_upstream_count", "resynced_usage_count"}`。 |
 | `GET /admin/billing-calendar?year=2026[&month=10]` | 该年（或该月）已登记的日期：`{"year": 2026, "days": [...]}`。`year` 缺省取业务时区当年。 |
 | `PUT /admin/billing-calendar` | 按日期 upsert：`{"days": [{"date": "2026-10-01", "is_workday": false, "note": "国庆"}]}`。数组不可为空、`date` 不可重复、`is_workday` 每条必填；响应用同一形状。 |
 | `DELETE /admin/billing-calendar/{date}` | 删除某天（`YYYY-MM-DD`）的登记：`{"ok": true}`。 |
@@ -2842,6 +3068,7 @@ MCP 请求；保留期由 `-mcp-call-retention-days`（默认 30，`0` = 永久�
 | 404 | 管理面 / 用户面 | 目标资源不存在（或不属于本人）。 |
 | 409 | 管理面 | 凭据仍被模型或 MCP 服务器引用，无法删除；MCP 服务器名称/前缀重复；同一 `effective_at` 的价目或汇率已存在。 |
 | 429 / 403 | 数据面 | 配额超限；确切状态码由 `-quota-exceeded-status` 决定（默认 `429`），并带 `Retry-After` 头。响应体带 `unit`（`token` / `cost`），金额规则另带 `currency`（§3.10）。 |
+| 429 | 数据面 | 限流超限（仅三个入口）；**恒为** `429`，与 `-quota-exceeded-status` 无关，带 `Retry-After`（秒，≥ 1）。chat/responses 用 OpenAI 风格错误体，`/v1/messages` 用 Anthropic `rate_limit_error` 信封（§2「429 限流」）。 |
 | 500 | 全部层面 | 内部错误。 |
 | 503 | 数据面 / 护栏测试接口 | `fail_closed` 护栏失败（`guardrail_unavailable`），或护栏引擎不可用。 |
 | 502 | 数据面 | 上游连接失败，或上游响应无法转换。 |

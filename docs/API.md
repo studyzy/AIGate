@@ -213,9 +213,38 @@ The response uses `Content-Type: text/event-stream` with `Cache-Control: no-cach
 | 400 | `no available upstream model for this model` | No usable candidate in the most specific scope tier (e.g. all its upstreams are disabled). Never falls back to a wider tier. |
 | 400 | `routing strategy is not available` | The service model's `routing_strategy` names no registered strategy (configuration error). |
 | 429 / 403 | `Global token quota exceeded` / `Model daily token quota exceeded` / `User token quota exceeded` / `Key token quota exceeded` | A quota check rejected the request. The status is `-quota-exceeded-status` (default `429`) and a `Retry-After` header is set. The body also names the measurement: `unit` (`token` or `cost`) and, for cost rules, `currency` — see §3.10. |
+| 429 | `Key rate limit exceeded (rpm\|tpm)` / `Key model rate limit exceeded (rpm\|tpm)` / `Upstream model rate limit exceeded` | A rate limit bucket is full. Always `429` with `Retry-After` (seconds, ≥ 1), unrelated to `-quota-exceeded-status`; see "429 rate limiting" below. |
 | 500 | `internal server error` | Failed to resolve the model (database error), or every candidate's credential is missing/disabled/undecryptable. |
 | 500 | `streaming not supported by server` | `stream: true` but the server cannot flush the response. |
 | 502 | `failed to connect to LLM backend` | Non-streaming: DNS/connect/TLS/timeout failure reaching the upstream. Details (including upstream addresses) are logged server-side only. |
+
+#### 429 rate limiting
+
+This ingress (like `/v1/messages` and `/v1/responses`) is rate limited by three independent
+bucket groups: the key overall (`api_keys.rpm_limit` / `tpm_limit`), the key × downstream
+service model (`model_rpm_limit` / `model_tpm_limit` on the key), and the selected upstream
+provider model (`provider_models.rpm_limit` / `tpm_limit`). `0` = unlimited. Buckets use a fixed
+**60 s** window (TTL-driven; Redis keys are prefixed `aigate:rl:`), so a burst at a window
+boundary is possible. RPM is counted once per request and never refunded; TPM reserves the input
+estimate plus an output reserve (default 1024) and is settled against real usage when the request
+ends (multi-return / less-make-up). Config changes take effect immediately. Redis command errors
+fail open with a `slog.Warn` (no failover to in-process counting); see "Rate limiting" in
+`docs/deploy.md`.
+
+A rate-limited request **always** returns `429` with `Retry-After` in seconds (≥ 1), regardless
+of `-quota-exceeded-status` (that flag only governs usage-quota rejections). Here and on
+`/v1/responses` the body is the OpenAI-style error envelope; `/v1/messages` uses the Anthropic
+`rate_limit_error` envelope, also with `Retry-After`. Messages are
+`Key rate limit exceeded (rpm|tpm)`, `Key model rate limit exceeded (rpm|tpm)` and
+`Upstream model rate limit exceeded`. No `X-RateLimit-*` headers are returned and no new webhook
+event types are emitted.
+
+An upstream whose bucket is full is skipped for the next candidate in the chain; when all are
+full and no attempt was made the response is `429` (breaker-only skips keep `502`; once an attempt
+occurred the existing failure semantics remain). For `background: true` Responses, the primary
+upstream is reserved before the queued row is created (full → `429`, no row). `/v1/decisions`,
+`/v1/systemone`, internal routing decision calls, the MCP plane and `GET /v1/models` are **not**
+rate limited.
 
 ### POST /v1/messages
 
@@ -282,8 +311,24 @@ All errors use the Anthropic envelope:
 | 400 | `invalid_request_error` | Unreadable body, invalid JSON, missing `model`, or missing/zero `max_tokens`; `unknown model` / `model not allowed for this key` / `no available upstream model for this model` from model resolution; also a translation failure. |
 | 413 | `invalid_request_error` | The request body exceeds the data-plane limit (default 200 MiB, `-max-request-body-mb`); rejected outright, never truncated. |
 | 429 / 403 | `rate_limit_error` | Quota exceeded (same status as configured by `-quota-exceeded-status`); a `Retry-After` header is set. |
+| 429 | `rate_limit_error` | Rate limit exceeded; **always** `429` (unrelated to `-quota-exceeded-status`) with `Retry-After` (seconds, ≥ 1). See "429 rate limiting" below. |
 | 500 | `api_error` | Internal error, or streaming not supported by the server. |
 | 502 | `api_error` | Could not connect to the upstream, or the upstream response could not be translated. |
+
+#### 429 rate limiting
+
+The same 60 s fixed-window limiter as `/v1/chat/completions` applies (see its "429 rate limiting"
+note): three independent bucket groups — key overall, key × downstream service model, and the
+selected upstream provider model — with `0` = unlimited. Rate limiting is **always** `429` with
+`Retry-After` (seconds, ≥ 1), unrelated to `-quota-exceeded-status`; on this ingress the body is
+the Anthropic `{"type": "error", "error": {"type": "rate_limit_error", "message": "…"}}`
+envelope, while chat/responses use the OpenAI-style error body. The messages are
+`Key rate limit exceeded (rpm|tpm)`, `Key model rate limit exceeded (rpm|tpm)` and
+`Upstream model rate limit exceeded`. No `X-RateLimit-*` headers, no new webhook events.
+
+An upstream whose bucket is full is skipped for the next candidate; all full with no attempt →
+`429` (breaker-only skips keep `502`). `/v1/decisions`, `/v1/systemone`, internal routing
+decision calls, the MCP plane and `GET /v1/models` are **not** rate limited.
 
 **Known limitations**
 
@@ -603,8 +648,25 @@ database, so polling another instance still observes the correct status.
 | 400 | `response storage is disabled on this gateway, background is unavailable` | Storage disabled site-wide but `background:true` was requested. |
 | 400 | `model is required` / `unknown model` / `model not allowed for this key` / `no available upstream model for this model` | Model resolution failed (same rules as `/v1/chat/completions`). |
 | 429 / 403 | The same quota messages as `/v1/chat/completions` | Quota check rejected the request; the status comes from `-quota-exceeded-status`, with `Retry-After`. |
+| 429 | `Key rate limit exceeded (rpm\|tpm)` / `Key model rate limit exceeded (rpm\|tpm)` / `Upstream model rate limit exceeded` | Rate limit exceeded; **always** `429` (unrelated to `-quota-exceeded-status`) with `Retry-After` (seconds, ≥ 1). See "429 rate limiting" below. |
 | 500 | `internal server error` | Internal error (including entropy failure while generating a `resp_` ID). |
 | 502 | `failed to connect to LLM backend` / `invalid upstream response` | Cannot reach the upstream / the upstream response cannot be parsed. |
+
+#### 429 rate limiting
+
+The same 60 s fixed-window limiter as `/v1/chat/completions` applies (see its "429 rate limiting"
+note): three independent bucket groups — key overall, key × downstream service model, and the
+selected upstream provider model — with `0` = unlimited. Rate limiting is **always** `429` with
+`Retry-After` (seconds, ≥ 1), unrelated to `-quota-exceeded-status`; here and on chat the body is
+the OpenAI-style error envelope, while `/v1/messages` uses the Anthropic `rate_limit_error`
+envelope. The messages are `Key rate limit exceeded (rpm|tpm)`,
+`Key model rate limit exceeded (rpm|tpm)` and `Upstream model rate limit exceeded`. No
+`X-RateLimit-*` headers, no new webhook events.
+
+An upstream whose bucket is full is skipped for the next candidate; all full with no attempt →
+`429` (breaker-only skips keep `502`). `background: true` reserves the primary upstream before
+creating the queued row (full → `429`, no row). `/v1/decisions`, `/v1/systemone`, internal
+routing decision calls, the MCP plane and `GET /v1/models` are **not** rate limited.
 
 **Unsupported capabilities**
 
@@ -761,6 +823,9 @@ either upstream format (cross-protocol calls are translated by the gateway).
 
 Neither ingress streams: `stream: true` is rejected with `400`.
 
+These ingresses (and the internal routing decision calls made by the `decision` strategy) are
+**not** rate limited; only `/v1/chat/completions`, `/v1/messages` and `/v1/responses` are.
+
 **OpenAI Decisions request** — `model`, `input` (string or message array) and
 `questions` (1..128 items, `type` = `predicate` | `choice` | `score` | `box`;
 `choices` 2..255 unique string/boolean values; `levels` 2..10 labelled levels;
@@ -820,6 +885,8 @@ Model objects returned by the API:
 | `custom_http_headers` | object \| null | Allowed headers for passthrough (string values). |
 | `compat_options` | object | Model compatibility options for `/v1/responses` (see "Model compatibility options" in §2 `POST /v1/responses`); `{}` when unset. |
 | `quota_day` | integer | Model-level daily token quota; `-1` means unlimited. |
+| `rpm_limit` | integer | Upstream-model requests per minute; `0` = unlimited. Counted in its own 60 s bucket group (see "429 rate limiting" in §2). |
+| `tpm_limit` | integer | Upstream-model tokens per minute; `0` = unlimited. Tokens are reserved at admission and settled against real usage at request end. |
 | `enabled` | bool | Disabled models are immediately unroutable. |
 | `currency` | string | Pricing currency (ISO 4217). `""` = unconfigured, and the model does not participate in cost accounting (see "Cost billing" in §3.10). |
 | `enable_peak_pricing` | bool | Peak/off-peak pricing switch (default `false`). When off, the period dimension is fixed to `""`: only the base prices and `rates` rows with `period=""` apply (`peak` / `offpeak` rows are ignored). |
@@ -828,7 +895,7 @@ Model objects returned by the API:
 | `max_output_tokens` | integer | Largest output the model can produce; `0` = unconfigured. Declared capability, surfaced in `GET /v1/models` — it never caps a request (only the key's `max_tokens` does). |
 | `supports_image` | bool | Declares that the model accepts image input. Shown only — image requests are not rejected yet. |
 | `effort_levels` | array of string | Accepted `reasoning_effort` levels, normalised to ascending ladder order (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`). `[]` = unconfigured. Declared capability, shown only. |
-| `current_price` | object \| null | The currently effective price snapshot (the newest one whose `effective_at` is not in the future); `null` when the model has no price yet. Same shape as a price row (`base` + `rates`, see §3.10). |
+| `current_price` | object \| null | The currently effective price snapshot (the newest one whose `effective_at` is not in the future); `null` when the model has no price yet. Same shape as a price row (`base` + `rates`, see §3.10). Filled by single-model reads and by list/group responses, including `GET /admin/provider-models`. |
 | `created_at` / `updated_at` | string | RFC 3339 timestamps. |
 
 `api_key` is **never** present in any response: provider model rows store no key. The upstream key is
@@ -850,6 +917,8 @@ the next candidate).
 | `custom_http_headers` | object | no | none | JSON object of string values; `null` stores an empty value. |
 | `compat_options` | object | no | `{}` | Strictly validated: unknown fields or out-of-range values yield `400` with a message naming the field (e.g. `compat_options.responses_route must be one of: chat, messages`). |
 | `quota_day` | integer | no | `-1` | |
+| `rpm_limit` | integer | no | `0` | Requests per minute for this upstream model; `0` = unlimited. Negative → `400 rpm_limit must not be negative`. |
+| `tpm_limit` | integer | no | `0` | Tokens per minute for this upstream model; `0` = unlimited. Negative → `400 tpm_limit must not be negative`. |
 | `enabled` | bool | no | `true` | |
 | `currency` | string | no | `""` | Pricing currency, ISO 4217 three letters (case-insensitive, normalised to upper case). Anything else yields `400 currency must be a 3-letter ISO 4217 code`. |
 | `enable_peak_pricing` | bool | no | `false` | |
@@ -880,7 +949,7 @@ Response `201 Created` — a model object as described above.
 | Status | Condition |
 |--------|-----------|
 | 201 | Created. |
-| 400 | Invalid JSON; empty `model_id`; empty `url`; invalid `model_type`; malformed `custom_http_headers`; unknown `credential_id`. |
+| 400 | Invalid JSON; empty `model_id`; empty `url`; invalid `model_type`; malformed `custom_http_headers`; unknown `credential_id`; negative `rpm_limit` / `tpm_limit` (`... must not be negative`). |
 | 401 / 403 | Authentication / authorisation failure. |
 | 500 | Database error. |
 
@@ -892,7 +961,7 @@ Response `200 OK`:
 {"models": [ /* model objects */ ]}
 ```
 
-The array is `[]` when no models exist.
+The array is `[]` when no models exist. Each object's `current_price` is populated (the currently effective snapshot, or `null`), matching single-model reads.
 
 #### GET /admin/provider-models/{id}
 
@@ -913,6 +982,8 @@ Partial update. Only the fields present in the body are changed (absent fields a
 | `custom_http_headers` | object \| null | An object replaces the value; `null` clears it. |
 | `compat_options` | object \| null | An object replaces the whole value; `null` or `{}` clears it. Same validation as on create. |
 | `quota_day` | integer | |
+| `rpm_limit` | integer | `>= 0`; `0` = unlimited. Negative → `400 rpm_limit must not be negative`. |
+| `tpm_limit` | integer | `>= 0`; `0` = unlimited. Negative → `400 tpm_limit must not be negative`. |
 | `enabled` | bool | |
 | `currency` | string | ISO 4217 three letters; `""` clears the pricing currency. Changing it invalidates the model's price cache immediately and never rewrites rows already accounted. |
 | `enable_peak_pricing` | bool | |
@@ -934,7 +1005,7 @@ Response `200 OK` — the updated model object.
 | Status | Condition |
 |--------|-----------|
 | 200 | Updated. |
-| 400 | Invalid JSON; empty `model_id`/`url`; invalid `model_type`; malformed `custom_http_headers`; unknown `credential_id`; invalid id; changing `model_type` across the chat/decision family while the model is a target of any service model (`model is a target of N service model(s); detach it before changing model_type family`). |
+| 400 | Invalid JSON; empty `model_id`/`url`; invalid `model_type`; malformed `custom_http_headers`; unknown `credential_id`; negative `rpm_limit` / `tpm_limit` (`... must not be negative`); invalid id; changing `model_type` across the chat/decision family while the model is a target of any service model (`model is a target of N service model(s); detach it before changing model_type family`). |
 | 404 | Model not found. |
 
 #### DELETE /admin/provider-models/{id}
@@ -1006,10 +1077,10 @@ Request body:
 |-------|------|---------|
 | `model_type` | string, required | `openai-completions`, `anthropic-messages` or `gemini-generate-content`. |
 | `url` | string, required | Same semantics as `provider_models.url`: `openai-completions` is a base ending in `/v1`, `anthropic-messages` is the host. |
-| `api_key` | string, optional | Used directly — for a key that has not been stored yet. |
-| `credential_id` | number, optional | Resolve the credential's first header secret instead of passing a key. |
+| `api_key` | string, optional | Used directly — for a key that has not been stored yet. Retained for compatibility. |
+| `credential_id` | number, optional | Resolve the credential's first header secret instead of passing a key. `0` means no credential. |
 
-Exactly one key source is required: `api_key` wins when both are present.
+Both key sources are optional. `api_key` wins when both are present. When `api_key` is empty and `credential_id` is `0` (or omitted), the request is sent anonymously to the upstream `/models` endpoint without an `Authorization` header.
 
 The result follows the connectivity convention — always HTTP `200`, with success or failure in the body:
 
@@ -1031,22 +1102,217 @@ Outbound requests use the data-plane SSRF protection: private/loopback targets a
 | Status | Condition |
 |--------|-----------|
 | 200 | Discovery completed (whether `ok` is true or false). |
-| 400 | Invalid `model_type`/`url`, or neither key source given, or the credential has no header secret. |
-| 404 | `credential_id` not found. |
+| 400 | Invalid `model_type`/`url`, or a positive `credential_id` whose credential has no header secret. |
+| 404 | Positive `credential_id` not found. |
+
+#### Model groups
+
+A **model group** is the set of `provider_models` rows sharing `(provider, model_id)`: one
+logical upstream model with one or more credential/URL variants. Every variant is still an
+ordinary provider-model row; any row ID in the group can be used as `{id}` below — the server
+resolves the whole group through that row's `(provider, model_id)`.
+
+**Field ownership:**
+
+- **Model-level (group-shared) fields** — `model_name`, `model_type`, `billing_mode`,
+  `custom_http_headers`, `compat_options`, `quota_day`, `rpm_limit`, `tpm_limit`, `currency`,
+  `enable_peak_pricing`, `use_upstream_cost`, `context_window`,
+  `max_output_tokens`, `supports_image`, `effort_levels` — are configured once for
+  the group and written to every variant row in the same transaction.
+- **Variant-level fields** — `credential_id`, `url`, `enabled` — belong to each row. They are
+  maintained through variant creation or `PUT /admin/provider-models/{id}` and are not changed by
+  the group update endpoint. `enabled` may also be set when creating a group (applies to every
+  created variant).
+- `provider` and `model_id` identify the group and cannot be changed through the group update
+  endpoint (the request body does not include them).
+
+All group mutations run in a single transaction: either every variant is changed or none is.
+Deleting a group removes all variants and their price snapshots atomically and is refused while
+any variant is referenced by a service-model target edge. Group price writes, deletes and corrections apply to
+every variant atomically; concurrent variant additions are serialized on the group so the
+duplicate-credential check cannot be bypassed.
+
+##### POST /admin/provider-model-groups
+
+Creates one variant per deduplicated entry in `credential_ids`. The request body uses the same
+fields as `POST /admin/provider-models`, except `credential_ids` replaces `credential_id`; all
+other fields apply to every created row. `model_id`, `url`, `model_type` and `credential_ids`
+are required; `provider` is optional and defaults to `""`.
+
+`credential_ids` must be a non-empty array. Duplicate IDs are removed keeping first-seen order;
+`0` (no credential) must not be mixed with positive IDs; each positive ID must reference an
+existing credential (`400 credential <id> not found`).
+
+Response `201 Created`:
+
+```json
+{"models": [ /* one model object per deduplicated credential_id, in that order */ ]}
+```
+
+| Status | Condition |
+|--------|-----------|
+| 201 | Created. |
+| 400 | Invalid JSON; missing/invalid required fields; empty `credential_ids`; mixing `0` with a real credential; unknown credential. |
+| 401 / 403 | Authentication / authorisation failure. |
+| 409 | A provider model group with the same `provider` and `model_id` already exists. |
+| 500 | Database error. |
+
+##### PUT /admin/provider-model-groups/{id}
+
+Applies model-level fields from the request body to every variant in the group in one
+transaction and returns the updated group. The request body accepts the same fields as `PUT /admin/provider-models/{id}` minus `provider`, `model_id`, `url`, `credential_id` and
+`enabled` (the identity fields and variant-level fields are omitted and not modified).
+Changing `model_type` across the chat/decision family is rejected with `400` while any variant is a
+target of a service model.
+
+Response `200 OK`:
+
+```json
+{"models": [ /* updated model objects with current_price filled */ ]}
+```
+
+| Status | Condition |
+|--------|-----------|
+| 200 | Updated. |
+| 400 | Invalid JSON; invalid id; invalid field values; malformed `custom_http_headers`/`compat_options`; cross-family `model_type` change while targeted. |
+| 401 / 403 | Authentication / authorisation failure. |
+| 404 | Model/group not found. |
+| 500 | Database error. |
+
+##### DELETE /admin/provider-model-groups/{id}
+
+Deletes every variant in the group and all of their price snapshots in one transaction. If any
+variant is referenced by a service-model target, nothing is deleted and the request fails with
+`409 provider model is referenced by N service model target(s); detach them before deleting`.
+
+Response `200 OK`:
+
+```json
+{"ok": true}
+```
+
+| Status | Condition |
+|--------|-----------|
+| 200 | Deleted. |
+| 400 | Invalid id. |
+| 401 / 403 | Authentication / authorisation failure. |
+| 404 | Model/group not found. |
+| 409 | Referenced by one or more service-model targets. |
+| 500 | Database error. |
+
+##### POST /admin/provider-model-groups/{id}/prices
+
+Appends the same price snapshot to every variant in the group in one transaction. The request
+body is identical to `POST /admin/provider-models/{id}/prices`: `base` with all four required
+`*_nanos` decimal strings, optional `rates[]` where each row requires `amount_nanos`, JSON
+string `peak_hours`, and `effective_at` (see §3.10). Duplicate `effective_at` on any variant
+returns `409 a price for model <id> already exists at <RFC3339>`.
+
+Response `201 Created`:
+
+```json
+{"models": [ /* group model objects with current_price filled */ ]}
+```
+
+| Status | Condition |
+|--------|-----------|
+| 201 | Appended to every variant. |
+| 400 | Invalid JSON; invalid id; invalid price fields. |
+| 401 / 403 | Authentication / authorisation failure. |
+| 404 | Model/group not found. |
+| 409 | A price already exists at that `effective_at`. |
+| 500 | Database error. |
+
+##### DELETE /admin/provider-model-groups/{id}/prices/{price_id}
+
+Deletes the price snapshots and their rate rows at `price_id`'s `effective_at` from every
+variant in the group in one transaction. `price_id` must belong to one of the group's rows;
+otherwise `404 price not found`. If any `llm_usage_logs` row references any snapshot being
+deleted, nothing is deleted and the request returns `409 price snapshot has billed usage;
+correct it instead of deleting`.
+
+Response `200 OK`:
+
+```json
+{"ok": true}
+```
+
+| Status | Condition |
+|--------|-----------|
+| 200 | Deleted across the group. |
+| 400 | Invalid id or `price_id`. |
+| 401 / 403 | Authentication / authorisation failure. |
+| 404 | Model/group not found, or price not in this group. |
+| 409 | Any variant snapshot at this `effective_at` is referenced by billed usage (`price snapshot has billed usage; correct it instead of deleting`). |
+| 500 | Database error. |
+
+##### POST /admin/provider-model-groups/{id}/prices/{price_id}/correct
+
+Corrects the group price snapshots at `price_id`'s `effective_at` across every variant in one
+transaction and recomputes the historical computed usage that references any of them. The
+request body is identical to `POST /admin/model-prices/{id}/correct`: it requires explicit
+`peak_hours`, `base` (all four `*_nanos` fields), and `rates` (each row with `amount_nanos`),
+and rejects `provider_model_id`, `currency`, or `effective_at` if present. `price_id` must
+belong to one of the group's rows; otherwise `404 price not found`. Recompute semantics match
+single-snapshot correction (§3.10), applied across every variant snapshot; failure rolls the
+whole group correction back and the models' pricing caches are invalidated after commit.
+
+Response `200 OK`:
+
+```json
+{"models": [ /* group model objects with current_price filled */ ], "affected_usage_count": 0, "skipped_upstream_count": 0, "resynced_usage_count": 0}
+```
+
+| Status | Condition |
+|--------|-----------|
+| 200 | Corrected and recomputed across the group. |
+| 400 | Invalid JSON; invalid id or `price_id`; invalid/missing price fields; immutable field present. |
+| 401 / 403 | Authentication / authorisation failure. |
+| 404 | Model/group not found, or price not in this group. |
+| 500 | Database error. |
+
+##### POST /admin/provider-model-groups/{id}/variants
+
+Adds a credential variant to the group in one transaction. The new row copies all model-level
+fields from the addressed row, copies the representative row's current effective price snapshot
+(if any), and defaults `url` to the representative's `url` when omitted/blank.
+
+| Field | Type | Required | Default | Notes |
+|-------|------|----------|---------|-------|
+| `credential_id` | integer | **yes** | — | Must reference an existing credential; `0` means no credential. Must not duplicate another variant's `credential_id` in the group. |
+| `url` | string | no | representative's `url` | Blank/whitespace copies the representative's `url`. |
+| `enabled` | bool | no | `true` | |
+
+Response `201 Created`:
+
+```json
+{"model": { /* the created variant, with current_price filled */ }}
+```
+
+| Status | Condition |
+|--------|-----------|
+| 201 | Variant created. |
+| 400 | Invalid JSON; invalid id; missing `credential_id`; unknown credential. |
+| 401 / 403 | Authentication / authorisation failure. |
+| 404 | Model/group not found. |
+| 409 | `a variant with this credential already exists in the model group`. |
+| 500 | Database error. |
 
 ### 3.2 Credentials
 
-Upstream credentials group one or more secrets and are referenced by a model's `credential_id`. At forward time the gateway resolves the credential live (no snapshot) and uses its first `location=header` secret; if the credential is missing, disabled, or has no header secret it falls back to the model's own `api_key`.
+Upstream credentials group one or more secrets and are referenced by a model's `credential_id`. The upstream key comes only from the credential's first `location=header` secret, resolved live at forward time (no snapshot); model rows store no `api_key`. A missing, disabled, undecryptable or header-less credential makes that candidate unavailable: the gateway routes around it within the candidate list, and only when every candidate is unusable does the request fail with `500 internal server error`.
 
 Credential objects returned by the API:
 
 | Field | Type | Notes |
 |-------|------|-------|
 | `id` | integer | Server-assigned. |
-| `name` | string | |
+| `name` | string | Unique after trimming and case-insensitive comparison. |
 | `description` | string | |
 | `secrets` | array | Secret items; `value` is always a mask. |
-| `enabled` | bool | Disabled credentials fall back to the model's `api_key`. |
+| `enabled` | bool | A disabled credential makes the referencing candidate unavailable at forward time; the gateway routes around it within candidates. |
+| `model_refs` | integer | Read-only. Number of `provider_models` rows that reference this credential. |
+| `mcp_refs` | integer | Read-only. Number of `mcp_servers` rows that reference this credential. |
 | `created_at` / `updated_at` | string | RFC 3339 timestamps. |
 
 Secret item objects:
@@ -1061,7 +1327,7 @@ Secret item objects:
 
 | Field | Type | Required | Default | Notes |
 |-------|------|----------|---------|-------|
-| `name` | string | **yes** | — | Must be non-empty after trimming. |
+| `name` | string | **yes** | — | Must be non-empty after trimming. Unique after trimming and case-insensitive comparison; duplicate yields `400 credential name already exists`. |
 | `description` | string | no | `""` | |
 | `secrets` | array | no | none | Each item needs a non-empty `key`; `location` must be `header`. |
 | `enabled` | bool | no | `true` | |
@@ -1082,7 +1348,7 @@ Response `201 Created` — a credential object with masked `secrets`.
 | Status | Condition |
 |--------|-----------|
 | 201 | Created. |
-| 400 | Invalid JSON; empty `name`; a secret with an empty `key` or a `location` other than `header`. |
+| 400 | Invalid JSON; empty `name`; duplicate `name` (`credential name already exists`); a secret with an empty `key` or a `location` other than `header`. |
 | 500 | Database error. |
 
 #### GET /admin/credentials
@@ -1101,7 +1367,7 @@ Partial update.
 
 | Field | Type | Notes |
 |-------|------|-------|
-| `name` | string | Rejected with `400` if empty. |
+| `name` | string | Rejected with `400` if empty. When the trimmed name differs from the current name it must be unique after trimming and case-insensitive comparison, excluding this credential itself; duplicate yields `400 credential name already exists`. |
 | `description` | string | |
 | `secrets` | array | When present, **replaces** all secrets. Omit the field to leave them untouched. |
 | `enabled` | bool | |
@@ -1110,7 +1376,7 @@ Response `200 OK` — the updated credential object.
 
 #### DELETE /admin/credentials/{id}
 
-Deletes the credential. If any model still references it, the request is rejected with `409` and a message naming the reference count:
+Deletes the credential. If any model or MCP server still references it, the request is rejected with `409` and a message naming the reference count (`credential is referenced by N model(s); detach them before deleting` or `credential is referenced by N mcp server(s); detach them before deleting`):
 
 ```json
 {
@@ -1122,13 +1388,13 @@ Deletes the credential. If any model still references it, the request is rejecte
 }
 ```
 
-Detach the models (set their `credential_id` to `0` or another credential) first.
+Detach the models (set their `credential_id` to `0` or another credential) and MCP servers first.
 
 | Status | Condition |
 |--------|-----------|
 | 200 | Deleted (`{"ok": true}`). |
 | 404 | Credential not found. |
-| 409 | Still referenced by one or more models. |
+| 409 | Still referenced by one or more models or MCP servers. |
 
 ### 3.3 Keys
 
@@ -1144,6 +1410,10 @@ Key objects returned by the API:
 | `group_id` | integer | Optional group, `0` when unset. |
 | `proxy_token_prefix` | string | Display prefix, e.g. `sk-abcd1234…wxyz`. |
 | `max_tokens` | integer | Request-side cap; `<= 0` means unlimited. |
+| `rpm_limit` | integer | Key-wide requests per minute; `0` = unlimited. |
+| `tpm_limit` | integer | Key-wide tokens per minute; `0` = unlimited. |
+| `model_rpm_limit` | object | Per-downstream-model requests per minute, keyed by downstream `service_models.name`; only non-zero entries, `{}` when unconfigured. |
+| `model_tpm_limit` | object | Per-downstream-model tokens per minute, keyed by downstream `service_models.name`; only non-zero entries, `{}` when unconfigured. |
 | `token_quota_rules` | string | Per-key period quota as normalised rule JSON; `""` = no key-level limit. Read-only on the user plane. |
 | `enabled` | bool | Disabled keys fail data-plane authentication with `401`. |
 | `expires_at` | string / null | Optional expiry (RFC 3339, UTC); `null` = never expires. |
@@ -1186,6 +1456,10 @@ MCP grant view objects (`mcp_servers[]`):
 | `user_id` | integer | **yes** | — | Must reference an existing user; otherwise `400 user_id does not exist`. |
 | `group_id` | integer | no | `0` | |
 | `max_tokens` | integer | no | `0` | `<= 0` means no cap. |
+| `rpm_limit` | integer | no | `0` | Key-wide requests per minute; `0` = unlimited. Negative → `400 rpm_limit must not be negative`. |
+| `tpm_limit` | integer | no | `0` | Key-wide tokens per minute; `0` = unlimited. Negative → `400 tpm_limit must not be negative`. |
+| `model_rpm_limit` | object | no | `{}` | Map of downstream model name (`service_models.name`) → requests per minute; `0` = unlimited for that model. Negative values, empty keys and unknown downstream names yield `400`. |
+| `model_tpm_limit` | object | no | `{}` | Map of downstream model name (`service_models.name`) → tokens per minute; `0` = unlimited for that model. Negative values, empty keys and unknown downstream names yield `400`. |
 | `token_quota_rules` | string | no | `""` | Per-key period quota (rule array JSON, validated and normalised). `""` = no key-level limit; `"[]"` = explicitly unlimited. |
 | `expires_at` | string | no | `null` | RFC 3339 timestamp; omitted/`null` = never expires. An unparsable value is rejected with `400 expires_at must be an RFC3339 timestamp`. |
 | `bindings` | array | no | none | See below. |
@@ -1223,7 +1497,7 @@ Response `201 Created` — a key object whose `token` field holds the one-time p
 | Status | Condition |
 |--------|-----------|
 | 201 | Created. |
-| 400 | Invalid JSON; unknown `user_id`; `service_model_id` of `0`; unknown `service_model_id`; duplicate binding. |
+| 400 | Invalid JSON; unknown `user_id`; `service_model_id` of `0`; unknown `service_model_id`; duplicate binding; negative rate limits (`rpm_limit must not be negative` / `tpm_limit must not be negative` / `model_rpm_limit must not be negative` / `model_tpm_limit must not be negative`); empty map keys (`model_rpm_limit key must not be empty`); unknown downstream name (`unknown service model "…"`). |
 | 401 / 403 | Authentication / authorisation failure. |
 | 500 | Database error. |
 
@@ -1247,6 +1521,10 @@ Partial update.
 |-------|------|-------|
 | `name` | string | |
 | `max_tokens` | integer | |
+| `rpm_limit` | integer | `>= 0`; `0` = unlimited. Negative → `400 rpm_limit must not be negative`. |
+| `tpm_limit` | integer | `>= 0`; `0` = unlimited. Negative → `400 tpm_limit must not be negative`. |
+| `model_rpm_limit` | object | When present, **replaces the whole RPM metric** for all downstream models (per-metric whole replacement); `{}` clears it. Map keys are downstream model names (`service_models.name`), values `>= 0` (`0` = unlimited). Omit to leave it untouched. |
+| `model_tpm_limit` | object | When present, **replaces the whole TPM metric** for all downstream models (per-metric whole replacement); `{}` clears it. Map keys are downstream model names (`service_models.name`), values `>= 0` (`0` = unlimited). Omit to leave it untouched. |
 | `token_quota_rules` | string | `""` clears the key-level quota; otherwise a valid rule array (validated and normalised). |
 | `enabled` | bool | |
 | `expires_at` | string / null | An RFC 3339 value sets a new expiry (and clears `expired_at`); an explicit `null` clears both; anything else is `400`. |
@@ -1267,7 +1545,7 @@ Response `200 OK` — the updated key object (no `token`).
 | Status | Condition |
 |--------|-----------|
 | 200 | Updated. |
-| 400 | Invalid JSON; invalid binding set; invalid MCP grant set or unknown server; invalid id. |
+| 400 | Invalid JSON; invalid binding set; invalid MCP grant set or unknown server; negative rate limits, empty map keys or unknown downstream names in `model_rpm_limit` / `model_tpm_limit` (`... must not be negative`, `model_..._limit key must not be empty`, `unknown service model "…"`); invalid id. |
 | 404 | Key not found. |
 
 #### DELETE /admin/keys/{id}
@@ -1948,6 +2226,9 @@ that references it.
 | `POST /admin/provider-models/{id}/prices` | **Append** a snapshot (price adjustment; never rewrites history); `201` with the price row. `effective_at` (RFC 3339) is required; `currency` defaults to the model's. A duplicate `effective_at` for the same model returns `409`. |
 | `DELETE /admin/model-prices/{id}` | Delete a price row by **price** id: `{"ok": true}`. If any `llm_usage_logs.price_id = id` row references it, returns `409` (`price snapshot has billed usage; correct it instead of deleting`); unreferenced snapshots remain deletable and existing correction audit rows are never deleted. |
 | `POST /admin/model-prices/{id}/correct` | **Correct** an existing snapshot and recompute the historical computed usage that references it; the request must explicitly provide `peak_hours`, `base`, and `rates` (see below), responds `200` with `{"price", "affected_usage_count", "skipped_upstream_count", "resynced_usage_count"}`; unknown price returns `404`. |
+| `POST /admin/provider-model-groups/{id}/prices` | Append the same `base + rates` snapshot to every variant in the group; responds `201` with `{"models": [...]}`. Duplicate `effective_at` on any variant returns `409`. |
+| `DELETE /admin/provider-model-groups/{id}/prices/{price_id}` | Delete the group snapshots and their rate rows at that `effective_at`; `409` when any referencing usage exists. |
+| `POST /admin/provider-model-groups/{id}/prices/{price_id}/correct` | Correct every variant snapshot at that `effective_at` and recompute historical computed usage; same required `peak_hours` + `base` + `rates` body as single correction; responds `200` with `{"models": [...], "affected_usage_count", "skipped_upstream_count", "resynced_usage_count"}`. |
 | `GET /admin/billing-calendar?year=2026[&month=10]` | Registered dates for the year (or month): `{"year": 2026, "days": [...]}`. `year` defaults to the current business-timezone year. |
 | `PUT /admin/billing-calendar` | Upsert by date: `{"days": [{"date": "2026-10-01", "is_workday": false, "note": "国庆"}]}`. Non-empty array, unique dates, `is_workday` required on every entry; responds with the same shape. |
 | `DELETE /admin/billing-calendar/{date}` | Remove the override for a `YYYY-MM-DD` date: `{"ok": true}`. |
@@ -2916,6 +3197,7 @@ Response `200 OK`:
 | 404 | admin / user planes | Target resource does not exist (or is not owned). |
 | 409 | admin plane | Credential is still referenced by a model or MCP server and cannot be deleted; duplicate MCP server name/prefix; a price or currency rate already exists at that `effective_at`. |
 | 429 / 403 | data plane | Quota exceeded; the exact status is `-quota-exceeded-status` (default `429`) and a `Retry-After` header is set. The body carries `unit` (`token` / `cost`) and, for cost rules, `currency` (§3.10). |
+| 429 | data plane | Rate limit exceeded (three ingresses only); **always** `429` regardless of `-quota-exceeded-status`, with `Retry-After` in seconds (≥ 1). OpenAI-style body on chat/responses, Anthropic `rate_limit_error` on `/v1/messages` (§2 "429 rate limiting"). |
 | 500 | all planes | Internal error. |
 | 503 | data plane / guardrail admin test | A `fail_closed` guardrail failed (`guardrail_unavailable`), or the guardrail engine is unavailable. |
 | 502 | data plane | Upstream connection failure or an untranslatable upstream response. |

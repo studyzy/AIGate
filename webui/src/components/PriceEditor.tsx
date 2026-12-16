@@ -213,7 +213,7 @@ export function PriceEditor({ model, onClose }: { model: ProviderModel; onClose:
     const code = currency.trim().toUpperCase();
     setSavingSettings(true);
     try {
-      await api("/admin/provider-models/" + model.id, {
+      await api("/admin/provider-model-groups/" + model.id, {
         method: "PUT",
         body: JSON.stringify({
           currency: code,
@@ -357,7 +357,7 @@ export function PriceEditor({ model, onClose }: { model: ProviderModel; onClose:
     setBusy(true);
     try {
       if (payload.mode === "append") {
-        await api("/admin/provider-models/" + model.id + "/prices", {
+        await api("/admin/provider-model-groups/" + model.id + "/prices", {
           method: "POST",
           body: JSON.stringify(payload.body),
         });
@@ -365,15 +365,24 @@ export function PriceEditor({ model, onClose }: { model: ProviderModel; onClose:
         await client.invalidateQueries({ queryKey: ["provider-models"] });
         toast(t("common.saved"), "success");
       } else {
-        const resp = await api<PriceCorrectionResp>("/admin/model-prices/" + payload.priceID + "/correct", {
-          method: "POST",
-          body: JSON.stringify(payload.body),
-        });
+        const resp = await api<PriceCorrectionResp>(
+          "/admin/provider-model-groups/" + model.id + "/prices/" + payload.priceID + "/correct",
+          {
+            method: "POST",
+            body: JSON.stringify(payload.body),
+          },
+        );
         await client.invalidateQueries({ queryKey: ["model-prices", model.id] });
         await client.invalidateQueries({ queryKey: ["provider-models"] });
-        if (resp?.price) {
-          setDraft(draftFrom(resp.price));
-          setPeakHours(resp.price.peak_hours || "{}");
+        if (editingPrice) {
+          const corrected = {
+            ...editingPrice,
+            peak_hours: payload.body.peak_hours,
+            base: payload.body.base,
+            rates: payload.body.rates,
+          };
+          setDraft(draftFrom(corrected));
+          setPeakHours(corrected.peak_hours || "{}");
         }
         setEditingPrice(null);
         setHydrated(true);
@@ -396,7 +405,7 @@ export function PriceEditor({ model, onClose }: { model: ProviderModel; onClose:
     if (price.usage_count > 0) return;
     setBusy(true);
     try {
-      await api("/admin/model-prices/" + price.id, { method: "DELETE" });
+      await api("/admin/provider-model-groups/" + model.id + "/prices/" + price.id, { method: "DELETE" });
       await client.invalidateQueries({ queryKey: ["model-prices", model.id] });
       await client.invalidateQueries({ queryKey: ["provider-models"] });
       if (editingPrice?.id === price.id) {

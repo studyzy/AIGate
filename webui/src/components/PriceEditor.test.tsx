@@ -24,6 +24,7 @@ const STATE = vi.hoisted(() => ({
   correctionPrice: null as unknown,
   affected: 2,
   skipped: 1,
+  resynced: 0,
 }));
 
 // 只替身网络边界：组件仍走真实的 useQuery / React Query / i18n。
@@ -33,26 +34,29 @@ vi.mock("@/lib/api", () => ({
     if (url === "/admin/provider-models/1/prices" && !init?.method) {
       return { prices: STATE.prices };
     }
-    if (url === "/admin/provider-models/1/prices" && init?.method === "POST") {
+    if (url === "/admin/provider-model-groups/1/prices" && init?.method === "POST") {
       return {};
     }
-    if (url === "/admin/provider-models/1" && init?.method === "PUT") {
+    if (url === "/admin/provider-model-groups/1" && init?.method === "PUT") {
       return {};
     }
-    if (/^\/admin\/model-prices\/\d+\/correct$/.test(url) && init?.method === "POST") {
-      const id = Number(url.split("/")[3]);
+    const correctMatch = url.match(/^\/admin\/provider-model-groups\/1\/prices\/(\d+)\/correct$/);
+    if (correctMatch && init?.method === "POST") {
+      const id = Number(correctMatch[1]);
       const corrected = STATE.correctionPrice as { id: number } | null;
       if (corrected) {
         STATE.prices = STATE.prices.map((p) => ((p as { id: number }).id === id ? corrected : p));
       }
       return {
-        price: corrected,
+        models: [],
         affected_usage_count: STATE.affected,
         skipped_upstream_count: STATE.skipped,
+        resynced_usage_count: STATE.resynced,
       };
     }
-    if (/^\/admin\/model-prices\/\d+$/.test(url) && init?.method === "DELETE") {
-      const id = Number(url.split("/")[3]);
+    const deleteMatch = url.match(/^\/admin\/provider-model-groups\/1\/prices\/(\d+)$/);
+    if (deleteMatch && init?.method === "DELETE") {
+      const id = Number(deleteMatch[1]);
       STATE.prices = STATE.prices.filter((p) => (p as { id: number }).id !== id);
       return {};
     }
@@ -72,6 +76,8 @@ function makeModel(overrides: Partial<ProviderModel> = {}): ProviderModel {
     billing_mode: "per_token",
     custom_http_headers: null,
     quota_day: 0,
+    rpm_limit: 0,
+    tpm_limit: 0,
     enabled: true,
     currency: "CNY",
     enable_peak_pricing: true,
@@ -145,6 +151,7 @@ describe("PriceEditor", () => {
     STATE.correctionPrice = null;
     STATE.affected = 2;
     STATE.skipped = 1;
+    STATE.resynced = 0;
   });
 
   it("renders four base inputs and submits nanos strings with an empty rates array", async () => {
@@ -161,8 +168,8 @@ describe("PriceEditor", () => {
     fireEvent.change(screen.getByTestId("price-base-cache_write_nanos"), { target: { value: "0.05" } });
     fireEvent.click(screen.getByTestId("price-submit-append"));
 
-    await waitFor(() => expect(calls("POST", /^\/admin\/provider-models\/1\/prices$/)).toHaveLength(1));
-    const body = postBody(/^\/admin\/provider-models\/1\/prices$/);
+    await waitFor(() => expect(calls("POST", /^\/admin\/provider-model-groups\/1\/prices$/)).toHaveLength(1));
+    const body = postBody(/^\/admin\/provider-model-groups\/1\/prices$/);
     expect(body.currency).toBe("CNY");
     expect(body.base).toEqual({
       input_nanos: "75000000",
@@ -200,8 +207,8 @@ describe("PriceEditor", () => {
     fireEvent.change(screen.getByTestId("price-rate-1-amount"), { target: { value: "0.5" } });
     fireEvent.click(screen.getByTestId("price-submit-append"));
 
-    await waitFor(() => expect(calls("POST", /^\/admin\/provider-models\/1\/prices$/)).toHaveLength(1));
-    const body = postBody(/^\/admin\/provider-models\/1\/prices$/);
+    await waitFor(() => expect(calls("POST", /^\/admin\/provider-model-groups\/1\/prices$/)).toHaveLength(1));
+    const body = postBody(/^\/admin\/provider-model-groups\/1\/prices$/);
     expect(body.rates).toEqual([
       { component: "output", period: "peak", context_min_tokens: 0, amount_nanos: "8000000000" },
       { component: "cache_read", period: "", context_min_tokens: 128000, amount_nanos: "500000000" },
@@ -226,11 +233,11 @@ describe("PriceEditor", () => {
 
     const dialog = await screen.findByRole("alertdialog");
     expect(dialog).toHaveTextContent(translate("en", "price.cacheWriteFreeWarning"));
-    expect(calls("POST", /^\/admin\/provider-models\/1\/prices$/)).toHaveLength(0);
+    expect(calls("POST", /^\/admin\/provider-model-groups\/1\/prices$/)).toHaveLength(0);
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Confirm" }));
-    await waitFor(() => expect(calls("POST", /^\/admin\/provider-models\/1\/prices$/)).toHaveLength(1));
-    const body = postBody(/^\/admin\/provider-models\/1\/prices$/);
+    await waitFor(() => expect(calls("POST", /^\/admin\/provider-model-groups\/1\/prices$/)).toHaveLength(1));
+    const body = postBody(/^\/admin\/provider-model-groups\/1\/prices$/);
     expect((body.base as Record<string, string>).input_nanos).toBe("1000000000");
     expect((body.base as Record<string, string>).cache_write_nanos).toBe("0");
   });
@@ -268,11 +275,11 @@ describe("PriceEditor", () => {
     const confirm = await screen.findByRole("alertdialog");
     expect(confirm).toHaveTextContent(translate("en", "price.correctConfirm"));
     expect(within(confirm).getByRole("button", { name: "Confirm" })).toHaveClass("bg-red-600");
-    expect(calls("POST", /^\/admin\/model-prices\/7\/correct$/)).toHaveLength(0);
+    expect(calls("POST", /^\/admin\/provider-model-groups\/1\/prices\/7\/correct$/)).toHaveLength(0);
 
     fireEvent.click(within(confirm).getByRole("button", { name: "Confirm" }));
-    await waitFor(() => expect(calls("POST", /^\/admin\/model-prices\/7\/correct$/)).toHaveLength(1));
-    const body = postBody(/^\/admin\/model-prices\/7\/correct$/);
+    await waitFor(() => expect(calls("POST", /^\/admin\/provider-model-groups\/1\/prices\/7\/correct$/)).toHaveLength(1));
+    const body = postBody(/^\/admin\/provider-model-groups\/1\/prices\/7\/correct$/);
     expect(body).not.toHaveProperty("currency");
     expect(body).not.toHaveProperty("effective_at");
     expect(body.base).toEqual({
@@ -309,8 +316,8 @@ describe("PriceEditor", () => {
     const confirm = await screen.findByRole("alertdialog");
     fireEvent.click(within(confirm).getByRole("button", { name: "Confirm" }));
 
-    await waitFor(() => expect(calls("POST", /^\/admin\/model-prices\/7\/correct$/)).toHaveLength(1));
-    const body = postBody(/^\/admin\/model-prices\/7\/correct$/);
+    await waitFor(() => expect(calls("POST", /^\/admin\/provider-model-groups\/1\/prices\/7\/correct$/)).toHaveLength(1));
+    const body = postBody(/^\/admin\/provider-model-groups\/1\/prices\/7\/correct$/);
     expect(body.peak_hours).toBe(peakHours);
   });
 
@@ -339,7 +346,7 @@ describe("PriceEditor", () => {
     fireEvent.click(screen.getByTestId("price-submit-append"));
 
     expect(await screen.findByText(translate("en", "price.duplicateRate"))).toBeInTheDocument();
-    expect(calls("POST", /^\/admin\/provider-models\/1\/prices$/)).toHaveLength(0);
+    expect(calls("POST", /^\/admin\/provider-model-groups\/1\/prices$/)).toHaveLength(0);
   });
 
   it("rejects context_min_tokens outside the safe integer range", async () => {
@@ -351,11 +358,11 @@ describe("PriceEditor", () => {
     fireEvent.change(screen.getByTestId("price-rate-0-context"), { target: { value: "9223372036854775808" } });
     fireEvent.click(screen.getByTestId("price-submit-append"));
     expect(await screen.findByText(translate("en", "price.invalidContext"))).toBeInTheDocument();
-    expect(calls("POST", /^\/admin\/provider-models\/1\/prices$/)).toHaveLength(0);
+    expect(calls("POST", /^\/admin\/provider-model-groups\/1\/prices$/)).toHaveLength(0);
 
     fireEvent.change(screen.getByTestId("price-rate-0-context"), { target: { value: "9007199254740993" } });
     fireEvent.click(screen.getByTestId("price-submit-append"));
-    expect(calls("POST", /^\/admin\/provider-models\/1\/prices$/)).toHaveLength(0);
+    expect(calls("POST", /^\/admin\/provider-model-groups\/1\/prices$/)).toHaveLength(0);
   });
 
   it("disables deleting snapshots while a correction is in progress", async () => {

@@ -117,14 +117,31 @@ func TestDiscoverModels_UpstreamRejectsKey(t *testing.T) {
 	}
 }
 
-// TestDiscoverModels_RequiresKey 覆盖 api_key 与 credential_id 都没给时返回 400。
-func TestDiscoverModels_RequiresKey(t *testing.T) {
+// TestDiscoverModels_Anonymous 覆盖无凭据（credential_id=0 且无 api_key）匿名拉取模型列表。
+func TestDiscoverModels_Anonymous(t *testing.T) {
+	allowPrivateUpstreamsForTest(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "" {
+			t.Errorf("anonymous discover sent Authorization %q", got)
+		}
+		if got := r.Header.Get("x-api-key"); got != "" {
+			t.Errorf("anonymous discover sent x-api-key %q", got)
+		}
+		_, _ = w.Write([]byte(`{"data":[{"id":"local-a"}]}`))
+	}))
+	t.Cleanup(upstream.Close)
+
 	srv, _, adminToken := newAdminServer(t)
 	status, body := doRequest(t, srv, http.MethodPost, "/admin/provider-models/discover", adminToken, map[string]any{
-		"model_type": "openai-completions",
-		"url":        "http://127.0.0.1:9/v1",
+		"model_type":    "openai-completions",
+		"url":           upstream.URL + "/v1",
+		"credential_id": 0,
 	})
-	assertStatus(t, status, http.StatusBadRequest, body)
+	assertStatus(t, status, http.StatusOK, body)
+	got := mustDecode[discoverResp](t, body)
+	if !got.OK || len(got.Models) != 1 || got.Models[0] != "local-a" {
+		t.Fatalf("unexpected result: %+v", got)
+	}
 }
 
 // TestDiscoverModels_BlocksPrivateUpstream 覆盖默认 SSRF 策略下私网上游被拒。

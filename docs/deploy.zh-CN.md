@@ -40,16 +40,16 @@ mysql -h 127.0.0.1 -P 3306 -u root \
 mysql -h 127.0.0.1 -P 3306 -u root aigate < sql/init.sql
 ```
 
-`sql/init.sql` 会创建全部表（共 25 张：`users`、`provider_models`、`api_keys`、
+`sql/init.sql` 会创建全部表（共 26 张：`users`、`provider_models`、`api_keys`、
 `llm_usage_logs`、`daily_usage_summaries`、`user_groups`、`settings`、`credentials`、
 `webhooks`、`webhook_deliveries`、`response_states`、`ai_model_prices`、
 `ai_model_price_rates`、`ai_model_price_corrections`、`billing_calendar`、`currency_rates`、
-`service_models`、`service_model_targets`、`api_key_service_models`、`mcp_servers`、
-`api_key_mcp_servers`、`mcp_tool_calls`、`guardrails`、`guardrail_bindings`、
-`guardrail_runs`），并写入单例 `settings` 行，作为全局默认值的承载。
+`service_models`、`service_model_targets`、`api_key_service_models`、
+`api_key_model_rate_limits`、`mcp_servers`、`api_key_mcp_servers`、`mcp_tool_calls`、
+`guardrails`、`guardrail_bindings`、`guardrail_runs`），并写入单例 `settings` 行，作为全局默认值的承载。
 `provider_models` 是上游部署，`service_models` 是公开下游名，`service_model_targets` 是路由关联边，
-`api_key_service_models` 是密钥可见性；`ai_model_price_rates` 是价目扩展费率行、
-`ai_model_price_corrections` 是价目纠错审计。三张 `mcp_*` 是 MCP 网关的服务器注册表、密钥级授权与
+`api_key_service_models` 是密钥可见性，`api_key_model_rate_limits` 是密钥 × 下游模型的限流配置；
+`ai_model_price_rates` 是价目扩展费率行、`ai_model_price_corrections` 是价目纠错审计。三张 `mcp_*` 是 MCP 网关的服务器注册表、密钥级授权与
 工具调用审计（见 [docs/mcp.zh-CN.md](mcp.zh-CN.md)）；三张 `guardrail*` 是护栏引擎的配置、
 绑定与运行审计（见 [docs/guardrail.zh-CN.md](guardrail.zh-CN.md)）。
 
@@ -80,7 +80,7 @@ AutoMigrate 重建（删除旧数据库文件）。旧的 `sql/2026*.sql` 增量
 每项配置都同时提供命令行 flag 与 `AIGATE_*` 环境变量，优先级为：
 **flag > 环境变量 > 默认值**。配置在启动阶段校验；非法取值（未知 `db-type`、非法
 `timezone`、`usage-buffer < 1`、`webhook-buffer < 1`、`webhook-delivery-retention-days` 为负、
-`response-retention-days` 为负或超过 36500、`response-background-timeout` 非正数、`quota-exceeded-status` 非
+`response-retention-days` 为负或超过 36500、`response-background-timeout` 非正数、`redis-url` 非法、`quota-exceeded-status` 非
 429/403、`mcp-call-retention-days` 为负或超过 36500、`addr`/`db-dsn` 为空、主密钥格式错误）会让进程直接退出，而不是静默兜底。
 
 | Flag | 环境变量 | 默认值 | 校验 / 说明 |
@@ -97,6 +97,7 @@ AutoMigrate 重建（删除旧数据库文件）。旧的 `sql/2026*.sql` 增量
 | `-response-background-timeout` | `AIGATE_RESPONSE_BACKGROUND_TIMEOUT` | `30m` | `background:true` 任务的总时长上限；超时或进程重启遗留的行被置为 `failed`；须为正数。 |
 | `-max-request-body-mb` | `AIGATE_MAX_REQUEST_BODY_MB` | `200` | 数据面（`/v1/*`）请求体上限（MiB，1–1024）。默认 200 MiB 已覆盖 Codex 等每轮携带完整历史与截图的 Agent 客户端；管理面与用户面固定 1 MiB。 |
 | `-quota-exceeded-status` | `AIGATE_QUOTA_EXCEEDED_STATUS` | `429` | 仅支持 `429` 或 `403`；配额校验拒绝请求时使用的状态码。 |
+| `-redis-url` | `AIGATE_REDIS_URL` | （空） | 限流共享计数用的 Redis 连接串：`redis://` 或 `rediss://`（如 `redis://user:pass@host:6379/0`）。为空则用进程内限流器，**只对单实例有效**；生产多副本**必须**配置 Redis，否则各副本各算各的。非法 URL 拒绝启动（`invalid redis-url: ...`）；启动时 Ping 失败只告警。见「限流」。 |
 | `-init-admin-token` | `AIGATE_INIT_ADMIN_TOKEN` | （空） | 引导管理员 token；为空表示「自动生成并打印一次」。 |
 | `-allow-private-upstreams` | `AIGATE_ALLOW_PRIVATE_UPSTREAMS` | `true` | 放行私网/回环上游；置 false 收紧为 SSRF 严格模式。 |
 | `-master-key` | `AIGATE_MASTER_KEY` | （空） | AES-256-GCM 主密钥：64 位 hex 或 base64（解码后 32 字节）。为空则禁用加密（明文存储 + 启动告警）。见「密钥加密」。 |
@@ -142,6 +143,45 @@ AutoMigrate 重建（删除旧数据库文件）。旧的 `sql/2026*.sql` 增量
 - `commit` / `build_time` 未注入时取自 Go 工具链写入的 VCS 元数据。
 - `dirty` 只对直接在工作区构建出的二进制有意义。Docker 与 CI 构建复制的是干净树，
   恒为 `false`。
+
+## 限流
+
+限流只覆盖三个推理入口：`POST /v1/chat/completions`、`POST /v1/messages` 与
+`POST /v1/responses`。`/v1/decisions`、`/v1/systemone`、路由策略的内部决策调用、MCP 面与
+`GET /v1/models` **不接入**限流。
+
+**窗口与桶。** 每个桶都是固定 **60 秒**窗口，由 TTL 驱动；走 Redis 时桶 key 以
+`aigate:rl:` 为前缀。窗口起点是该桶在本窗口的**首次写入**：首次 `INCRBY` 时用 `PEXPIRE`
+设置 60 秒 TTL，`PTTL` 给出剩余窗口（用于 `Retry-After`），key 过期即开启下一个窗口。
+Lua 脚本刻意**不调用** Redis `TIME`，因此不存在多实例时钟漂移，也便于用 miniredis
+`FastForward` 推进 TTL 驱动窗口。固定窗口允许边界处的瞬时突发（相邻两个窗口合计最多约为
+上限的两倍），这是固定窗口的固有行为，属预期。三组桶互不混用、各自独立检查：
+
+1. 密钥整体 —— `api_keys.rpm_limit` / `tpm_limit`。
+2. 密钥 × 下游服务模型 —— `api_key_model_rate_limits`，管理面密钥接口以 `model_rpm_limit` /
+   `model_tpm_limit` 映射暴露，键为下游 `service_models.name`。
+3. 上游供应商模型 —— `provider_models.rpm_limit` / `tpm_limit`，按实际选中的
+   `provider_model_id` 计数。
+
+`0` = 不限（所有字段缺省为 0）。RPM 每请求只记一次、不退桶；TPM 在准入时预留「输入估算 +
+输出预留」（缺省 `1024` token，且不超过最小生效 TPM 上限），请求结束时按真实用量结算
+（多退少补）。占用后提前返回的路径全额退回预留。
+
+**Redis 与 fail-open。** `-redis-url` 为空时使用进程内限流器，并记告警
+`redis is not configured; rate limits are enforced per instance only`；多副本部署必须配置
+`redis://` / `rediss://` 才能共享计数。非法 URL 拒绝启动（`invalid redis-url: ...`），启动时
+Ping 失败只产生告警。运行期 Redis 命令出错按 fail-open 处理：记 `slog.Warn` 并放行本次请求，
+**不会**自动切换到进程内计数（避免多副本下计数口径漂移）。桶 key 不含配置、上限实时查库，
+因此改上限即时生效；删除或停用密钥/模型无需清理桶，靠 60 秒 TTL 自然过期。
+
+**拒绝与路由。** 限流**恒为** `429` 并带 `Retry-After`（秒，≥ 1），与
+`-quota-exceeded-status` 无关（后者只作用于用量配额）。chat/responses 用 OpenAI 风格错误体，
+`/v1/messages` 用 Anthropic `rate_limit_error` 信封；文案为
+`Key rate limit exceeded (rpm|tpm)`、`Key model rate limit exceeded (rpm|tpm)` 与
+`Upstream model rate limit exceeded`。不回 `X-RateLimit-*` 响应头，也不新增 webhook 事件。
+上游桶满时跳到候选链的下一个候选；全部已满且未发起任何尝试 → `429`（仅熔断跳过仍为 `502`，
+一旦发起过尝试则既有失败语义不变）。`background: true` 的 Responses 在创建 queued 行之前
+先预留主上游（满 → `429`，不建行）。
 
 ## 密钥加密
 
@@ -358,3 +398,17 @@ MCP 面还需显式开启 `-mcp-enabled=true`（默认 `false`），建表本身
 启动新二进制前请按顺序执行完五个脚本；开关只控制 MCP 路由是否注册。
 
 数据面请求体上限是启动参数而非表结构：`-max-request-body-mb` 默认 200，只作用于 `/v1/*`。
+
+### 限流相关的 schema 升级（0.3.0）
+
+已在 0.3.0 schema 上的 MySQL 实例，启动带限流的新二进制前还需执行
+`sql/20261216-rate-limit.sql`：
+
+```bash
+mysql -u... -p dbname < sql/20261216-rate-limit.sql     # api_keys / provider_models 的 rpm_limit + tpm_limit，以及 api_key_model_rate_limits 表
+```
+
+该脚本**仅用于升级、不可重复执行**（`ALTER TABLE ... ADD COLUMN` + `CREATE TABLE`），第二次执行
+会以 `Duplicate column name` 报错，这是刻意为之。全新安装导入 `sql/init.sql`（现为 26 张表），
+SQLite 由 AutoMigrate 补齐列与新表。脚本只加列/建表、不改写已有行，因此未配置上限时
+（全部为 0 = 不限）数据面行为与之前一致。

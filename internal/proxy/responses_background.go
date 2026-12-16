@@ -83,6 +83,8 @@ type responsesBackgroundRequest struct {
 	passthrough bool
 	// customHeaders 是入站请求里匹配成功的透传头（已按配置逐项比对）。
 	customHeaders map[string]string
+	// rateLimit 是准入阶段挂到请求 ctx 上的租约状态；后台任务结束后由它结算密钥与上游占用。
+	rateLimit *rateLimitState
 }
 
 // SetResponseBackgroundTimeout 配置 background:true 的后台执行超时（-response-background-timeout）。
@@ -206,6 +208,12 @@ func (h *Handler) runResponseBackground(bg *responsesBackgroundRequest) {
 	// 注意：ctx 脱离请求链，callback 收集器不可达，background 请求按设计不产生 trace。
 	ctx, cancel := context.WithTimeout(context.Background(), h.ResponseBackgroundTimeout())
 	defer cancel()
+	// 结算点靠 ctx 找到租约状态（logUsage 有约 30 处调用点，不改签名）；
+	// 中途提前返回（行没了 / 已取消 / 读行失败）时由兜底全额退回未结算租约。
+	if bg.rateLimit != nil {
+		ctx = withRateLimitState(ctx, bg.rateLimit)
+		defer bg.rateLimit.refundUnsettledForce()
+	}
 	h.registerBackgroundRun(bg.respID, cancel)
 	defer h.releaseBackgroundRun(bg.respID, cancel)
 	// 状态写回必须**脱离**上面这个 ctx：ctx 到期正是「任务失败」的触发条件，

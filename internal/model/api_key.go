@@ -33,6 +33,8 @@ type APIKey struct {
 	ProxyTokenPrefix string     `gorm:"column:proxy_token_prefix;size:32;not null;default:''"`
 	MaxTokens        int        `gorm:"not null;default:0"` // >0 时截断请求的 max_tokens 上限
 	TokenQuotaRules  string     `gorm:"type:text;not null"` // 密钥级周期配额 JSON（空串 = 不限制）
+	RPMLimit         int        `gorm:"not null;default:0"` // 密钥整体每分钟请求数上限（0 = 不限）
+	TPMLimit         int        `gorm:"not null;default:0"` // 密钥整体每分钟 token 上限（0 = 不限）
 	Enabled          bool       `gorm:"not null;default:true"`
 	ExpiresAt        *time.Time `gorm:"default:null"` // 可选有效期（UTC）；NULL = 永不过期
 	ExpiredAt        *time.Time `gorm:"default:null"` // 首次因过期被拒绝的观测时间（key.expired 去重用）
@@ -78,6 +80,8 @@ type Candidate struct {
 	Priority        int
 	Scope           string
 	ContextWindow   int
+	RPMLimit        int
+	TPMLimit        int
 }
 
 // Resolved 是一次数据面请求解析出的目标模型。
@@ -96,6 +100,10 @@ type Resolved struct {
 	APIKey            string
 	QuotaDay          int
 	CustomHTTPHeaders map[string]string
+	// RPMLimit / TPMLimit 上游模型每分钟请求数 / token 上限（0 = 不限），
+	// 选定候选后由数据面在发起尝试前检查。
+	RPMLimit int
+	TPMLimit int
 	// ContextWindow 模型上下文窗口（token，0 表示未配置）：用于把 max_output_tokens
 	// 压到「输入估算 + 输出 ≤ 窗口」的安全范围内。
 	ContextWindow int
@@ -127,6 +135,17 @@ func (s *Store) CreateAPIKeyWithServiceModels(
 	key *APIKey,
 	serviceModelIDs []uint,
 ) error {
+	return s.createAPIKey(ctx, key, serviceModelIDs, nil)
+}
+
+// createAPIKey 是创建密钥的事务体：密钥行、下游绑定与限流行同生共死。
+// 旧入口传 nil 限流行；带限流行的入口传待落库的行，APIKeyID 在密钥行插入后才可确定。
+func (s *Store) createAPIKey(
+	ctx context.Context,
+	key *APIKey,
+	serviceModelIDs []uint,
+	rateLimits []APIKeyModelRateLimit,
+) error {
 	if err := validateKeyServiceModelIDs(serviceModelIDs); err != nil {
 		return err
 	}
@@ -141,6 +160,17 @@ func (s *Store) CreateAPIKeyWithServiceModels(
 			row := &APIKeyServiceModel{APIKeyID: key.ID, ServiceModelID: id}
 			if err := tx.Create(row).Error; err != nil {
 				return fmt.Errorf("create key service model: %w", err)
+			}
+		}
+		now := time.Now()
+		for _, row := range rateLimits {
+			if err := ensureServiceModelExists(tx, row.ServiceModelID); err != nil {
+				return err
+			}
+			row.APIKeyID = key.ID
+			row.CreatedAt, row.UpdatedAt = now, now
+			if err := tx.Create(&row).Error; err != nil {
+				return fmt.Errorf("create api key model rate limit: %w", err)
 			}
 		}
 		return nil
@@ -215,11 +245,14 @@ func (s *Store) UpdateAPIKey(ctx context.Context, id uint, fields map[string]any
 	return s.GetAPIKeyByID(ctx, id)
 }
 
-// DeleteAPIKey 删除密钥并清理其下游模型绑定、护栏绑定与 scope=key 的路由关联边。
+// DeleteAPIKey 删除密钥并清理其下游模型绑定、限流配置、护栏绑定与 scope=key 的路由关联边。
 func (s *Store) DeleteAPIKey(ctx context.Context, id uint) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("api_key_id = ?", id).Delete(&APIKeyServiceModel{}).Error; err != nil {
 			return fmt.Errorf("delete key service model bindings: %w", err)
+		}
+		if err := tx.Where("api_key_id = ?", id).Delete(&APIKeyModelRateLimit{}).Error; err != nil {
+			return fmt.Errorf("delete api key model rate limits: %w", err)
 		}
 		if err := tx.Where("scope = ? AND target_id = ?", GuardrailScopeKey, id).
 			Delete(&GuardrailBinding{}).Error; err != nil {
@@ -397,6 +430,8 @@ func (s *Store) resolvedFromProviderModel(ctx context.Context, m ProviderModel) 
 		APIKey:            apiKey,
 		QuotaDay:          m.QuotaDay,
 		CustomHTTPHeaders: m.GetCustomHTTPHeaders(),
+		RPMLimit:          m.RPMLimit,
+		TPMLimit:          m.TPMLimit,
 		ContextWindow:     m.ContextWindow,
 		MaxOutputTokens:   m.MaxOutputTokens,
 		Compat:            m.GetCompatOptions(),

@@ -45,6 +45,7 @@ import (
 	"aigate/internal/model"
 	"aigate/internal/provider"
 	"aigate/internal/proxy"
+	"aigate/internal/ratelimit"
 )
 
 // ctx 返回测试用上下文。
@@ -415,6 +416,8 @@ type env struct {
 	dsn   string
 	usage *proxy.UsageWriter
 	user  *model.User
+	// handler 是本次夹具装配的数据面处理器，供用例追加装配（护栏引擎等）。
+	handler *proxy.Handler
 
 	upstream *httptest.Server
 	rec      *upstreamRequest
@@ -433,6 +436,31 @@ func newEnv(
 	middleware ...func(http.Handler) http.Handler,
 ) *env {
 	t.Helper()
+	return newEnvWithOptions(t, respond, nil, middleware...)
+}
+
+// newEnvWithLimiter 与 newEnv 共用同一夹具构造点，仅额外装配限流引擎。
+func newEnvWithLimiter(
+	t *testing.T,
+	respond func(w http.ResponseWriter, r *http.Request),
+	lim ratelimit.Limiter,
+	middleware ...func(http.Handler) http.Handler,
+) *env {
+	t.Helper()
+	return newEnvWithOptions(t, respond, func(h *proxy.Handler) {
+		h.SetRateLimiter(lim)
+	}, middleware...)
+}
+
+// newEnvWithOptions 是夹具的唯一构造点：configure 在注册路由前追加装配 handler，
+// 保证两个入口装配出的网关除该回调外完全一致。
+func newEnvWithOptions(
+	t *testing.T,
+	respond func(w http.ResponseWriter, r *http.Request),
+	configure func(*proxy.Handler),
+	middleware ...func(http.Handler) http.Handler,
+) *env {
+	t.Helper()
 	allowPrivateUpstreams(t)
 
 	store, dsn := newTestStore(t)
@@ -444,6 +472,9 @@ func newEnv(
 	mux := http.NewServeMux()
 	// 与生产装配一致：auto 路由与记账共用同一个价目来源。
 	handler := proxy.NewHandler(store, usage, 429)
+	if configure != nil {
+		configure(handler)
+	}
 	handler.SetAutoPriceSource(billing.NewStoreSource(store))
 	handler.Register(mux)
 	var gateway http.Handler = mux
@@ -458,6 +489,7 @@ func newEnv(
 		dsn:      dsn,
 		usage:    usage,
 		user:     mustCreateUser(t, store, "tester"),
+		handler:  handler,
 		upstream: upstream,
 		rec:      rec,
 		server:   server,

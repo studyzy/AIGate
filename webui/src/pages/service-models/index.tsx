@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 
 import type {
+  Credential,
   ID,
   ProviderModel,
   RouterScope,
@@ -677,11 +678,27 @@ function TargetsDrawer({ model, onClose }: { model: ServiceModel; onClose: () =>
     queryKey: ["provider-models"],
     queryFn: () => api<{ models: ProviderModel[] }>("/admin/provider-models"),
   });
+  const credentials = useQuery({
+    queryKey: ["credentials"],
+    queryFn: () => api<{ credentials: Credential[] }>("/admin/credentials"),
+  });
+  const credentialName = useMemo(() => {
+    const map = new Map<number, string>();
+    (credentials.data?.credentials ?? []).forEach((c) => map.set(c.id, c.name));
+    return map;
+  }, [credentials.data]);
   const providerNames = useMemo(() => {
     const map = new Map<number, string>();
     (providers.data?.models ?? []).forEach((m) => map.set(m.id, m.model_name || m.model_id));
     return map;
   }, [providers.data]);
+  const providerCredentialName = useMemo(() => {
+    const map = new Map<number, string>();
+    (providers.data?.models ?? []).forEach((m) => {
+      map.set(m.id, m.credential_id > 0 ? credentialName.get(m.credential_id) ?? "" : t("provider.noCredential"));
+    });
+    return map;
+  }, [providers.data, credentialName, t]);
 
   async function refresh() {
     await client.invalidateQueries({ queryKey: ["service-model-targets", model.id] });
@@ -832,12 +849,16 @@ function TargetsDrawer({ model, onClose }: { model: ServiceModel; onClose: () =>
     {
       key: "provider",
       header: t("serviceModels.target"),
-      render: (row) => (
-        <span className="text-sm">
-          {providerNames.get(row.provider_model_id) ?? "—"}
-          <span className="ml-1 font-mono text-xs text-slate-500">#{row.provider_model_id}</span>
-        </span>
-      ),
+      render: (row) => {
+        const credential = providerCredentialName.get(row.provider_model_id);
+        return (
+          <span className="text-sm" data-testid={"target-provider-" + row.provider_model_id}>
+            {providerNames.get(row.provider_model_id) ?? "—"}
+            {credential ? " · " + credential : ""}
+            <span className="ml-1 font-mono text-xs text-slate-500">#{row.provider_model_id}</span>
+          </span>
+        );
+      },
     },
     {
       key: "scope",
@@ -957,11 +978,14 @@ function TargetsDrawer({ model, onClose }: { model: ServiceModel; onClose: () =>
               onChange={(e) => setAdding({ ...adding, provider_model_id: Number(e.target.value) })}
             >
               <option value={0}>{t("common.select")}</option>
-              {(providers.data?.models ?? []).map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.model_name || m.model_id} (#{m.id})
-                </option>
-              ))}
+              {(providers.data?.models ?? []).map((m) => {
+                const cred = providerCredentialName.get(m.id) ?? "";
+                return (
+                  <option key={m.id} value={m.id}>
+                    {(m.model_name || m.model_id) + (cred ? " · " + cred : "") + " (#" + m.id + ")"}
+                  </option>
+                );
+              })}
             </Select>
           </Field>
           <div className="grid grid-cols-2 gap-2">
