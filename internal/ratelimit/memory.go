@@ -57,7 +57,8 @@ func (m *memoryLimiter) Reserve(ctx context.Context, scopes []Scope, tpmTokens i
 		if s.Kind == TPM {
 			inc = int64(tpmTokens)
 		}
-		if effective.count+inc > int64(s.Limit) {
+		// Limit<=0 表示只计数不拦截，仍照常写入桶。
+		if s.Limit > 0 && effective.count+inc > int64(s.Limit) {
 			return Decision{
 				Scope:      s.Key,
 				Class:      s.Class,
@@ -101,6 +102,21 @@ func (m *memoryLimiter) Settle(ctx context.Context, scopes []Scope, delta int64)
 		}
 	}
 	return nil
+}
+
+// Snapshot 读取各 scope 当前窗口已用量；过期桶视为 0（不出现在结果中），不新建桶。
+func (m *memoryLimiter) Snapshot(ctx context.Context, scopes []Scope, now time.Time) (map[string]int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	used := make(map[string]int64, len(scopes))
+	for _, s := range scopes {
+		b, ok := m.buckets[s.Key]
+		if !ok || !now.Before(b.expiresAt) || b.count <= 0 {
+			continue
+		}
+		used[s.Key] = b.count
+	}
+	return used, nil
 }
 
 // Close 无资源需要释放。

@@ -320,3 +320,178 @@ func TestNew_PingFailureStillReturnsLimiter(t *testing.T) {
 		t.Errorf("Close: %v", err)
 	}
 }
+
+func TestRedis_SnapshotCountsUnlimitedScopes(t *testing.T) {
+	mr, lim := newTestRedis(t)
+	rpm := ratelimit.Scope{Kind: ratelimit.RPM, Key: "up:9:rpm", Class: "upstream"}
+	tpm := ratelimit.Scope{Kind: ratelimit.TPM, Key: "up:9:tpm", Class: "upstream"}
+	scopes := []ratelimit.Scope{rpm, tpm}
+
+	for i := 1; i <= 2; i++ {
+		if d := mustReserve(t, lim, scopes, 60, fixedNow); !d.Allowed {
+			t.Fatalf("Reserve #%d with Limit=0: got rejected, want allowed", i)
+		}
+	}
+	got := mustSnapshot(t, lim, scopes, fixedNow)
+	if got[rpm.Key] != 2 || got[tpm.Key] != 120 {
+		t.Errorf("Snapshot = %v, want %s=2 %s=120", got, rpm.Key, tpm.Key)
+	}
+
+	mustSettle(t, lim, ratelimit.TpmScopes(scopes), -100)
+	got = mustSnapshot(t, lim, scopes, fixedNow)
+	if got[rpm.Key] != 2 || got[tpm.Key] != 20 {
+		t.Errorf("Snapshot after Settle = %v, want %s=2 %s=20", got, rpm.Key, tpm.Key)
+	}
+	if count := mustGet(t, mr, ratelimit.KeyPrefix+tpm.Key); count != "20" {
+		t.Errorf("redis count = %q, want 20", count)
+	}
+}
+
+func TestRedis_SnapshotReadsWithoutCreatingOrChangingTTL(t *testing.T) {
+	mr, lim := newTestRedis(t)
+	scope := ratelimit.Scope{Kind: ratelimit.RPM, Key: "up:9:rpm", Class: "upstream"}
+	missing := ratelimit.Scope{Kind: ratelimit.RPM, Key: "up:404:rpm", Class: "upstream"}
+
+	if d := mustReserve(t, lim, []ratelimit.Scope{scope}, 0, fixedNow); !d.Allowed {
+		t.Fatal("Reserve with Limit=0: got rejected, want allowed")
+	}
+	key := ratelimit.KeyPrefix + scope.Key
+	ttlBefore := mr.TTL(key)
+	if ttlBefore <= 0 {
+		t.Fatalf("TTL after Reserve = %v, want > 0", ttlBefore)
+	}
+
+	got := mustSnapshot(t, lim, []ratelimit.Scope{scope, missing}, fixedNow)
+	if got[scope.Key] != 1 {
+		t.Errorf("Snapshot = %v, want %s=1", got, scope.Key)
+	}
+	if _, ok := got[missing.Key]; ok {
+		t.Errorf("Snapshot(missing) = %v, want key omitted", got)
+	}
+	if mr.Exists(ratelimit.KeyPrefix + missing.Key) {
+		t.Error("Snapshot created a bucket for a missing scope")
+	}
+	if ttl := mr.TTL(key); ttl != ttlBefore {
+		t.Errorf("TTL after Snapshot = %v, want unchanged %v", ttl, ttlBefore)
+	}
+
+	// 窗口过期后 key 消失，Snapshot 视为 0（不出现）。
+	mr.FastForward(ratelimit.Window)
+	if got := mustSnapshot(t, lim, []ratelimit.Scope{scope}, fixedNow); len(got) != 0 {
+		t.Errorf("Snapshot after window = %v, want empty", got)
+	}
+	if mr.Exists(key) {
+		t.Error("Snapshot re-created an expired bucket")
+	}
+}
+
+func TestRedis_SnapshotEmptyScopesAndCommandError(t *testing.T) {
+	_, lim := newTestRedis(t)
+	got, err := lim.Snapshot(context.Background(), nil, fixedNow)
+	if err != nil || len(got) != 0 {
+		t.Errorf("Snapshot(nil) = (%v, %v), want empty map and nil error", got, err)
+	}
+}
+
+func TestRedis_SnapshotCommandErrorReturnsError(t *testing.T) {
+	mr, lim := newTestRedis(t)
+	scopes := []ratelimit.Scope{{Kind: ratelimit.RPM, Key: "up:9:rpm", Class: "upstream"}}
+	mr.Close()
+	if _, err := lim.Snapshot(context.Background(), scopes, fixedNow); err == nil {
+		t.Error("Snapshot on closed redis: got nil error, want command error (caller fail-open)")
+	}
+}
+
+// captureDialer 包装 net.Dialer 并记录拨出的连接，用于观察限流器 Close 是否关闭 client 连接。
+func captureDialer(conns *[]net.Conn, mu *sync.Mutex) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+		if err == nil {
+			mu.Lock()
+			*conns = append(*conns, conn)
+			mu.Unlock()
+		}
+		return conn, err
+	}
+}
+
+// connClosed 通过带短超时的读判断连接是否已关闭：读超时说明连接仍然打开。
+func connClosed(conn net.Conn) bool {
+	_ = conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+	var buf [1]byte
+	_, err := conn.Read(buf[:])
+	if err == nil {
+		return false
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return false
+	}
+	return true
+}
+
+func TestNewWithClient_CloseKeepsBorrowedClient(t *testing.T) {
+	mr, err := miniredis.Run()
+	if err != nil {
+		t.Fatalf("miniredis.Run: %v", err)
+	}
+	t.Cleanup(mr.Close)
+	var mu sync.Mutex
+	var conns []net.Conn
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr(), Dialer: captureDialer(&conns, &mu)})
+	t.Cleanup(func() { _ = client.Close() })
+
+	lim := ratelimit.NewWithClient(client)
+	scopes := []ratelimit.Scope{{Kind: ratelimit.RPM, Key: "up:9:rpm", Class: "upstream"}}
+	if d := mustReserve(t, lim, scopes, 0, fixedNow); !d.Allowed {
+		t.Fatalf("Reserve via NewWithClient = %+v, want allowed", d)
+	}
+	if got := mustGet(t, mr, ratelimit.KeyPrefix+"up:9:rpm"); got != "1" {
+		t.Errorf("count in redis = %q, want 1 (must use the borrowed client)", got)
+	}
+	if err := lim.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := client.Ping(context.Background()).Err(); err != nil {
+		t.Fatalf("borrowed client after limiter Close: %v, want usable", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(conns) == 0 {
+		t.Fatal("no connection dialed")
+	}
+	for _, conn := range conns {
+		if connClosed(conn) {
+			t.Error("borrowed client connection was closed by limiter Close")
+		}
+	}
+}
+
+func TestNewRedis_CloseClosesOwnedClient(t *testing.T) {
+	mr, err := miniredis.Run()
+	if err != nil {
+		t.Fatalf("miniredis.Run: %v", err)
+	}
+	t.Cleanup(mr.Close)
+	var mu sync.Mutex
+	var conns []net.Conn
+	lim := ratelimit.NewRedis(&redis.Options{Addr: mr.Addr(), Dialer: captureDialer(&conns, &mu)})
+
+	scopes := []ratelimit.Scope{{Kind: ratelimit.RPM, Key: "up:9:rpm", Class: "upstream"}}
+	if d := mustReserve(t, lim, scopes, 0, fixedNow); !d.Allowed {
+		t.Fatalf("Reserve via NewRedis = %+v, want allowed", d)
+	}
+	if err := lim.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(conns) == 0 {
+		t.Fatal("no connection dialed")
+	}
+	for _, conn := range conns {
+		if !connClosed(conn) {
+			t.Error("owned client connection still open after limiter Close")
+		}
+	}
+}

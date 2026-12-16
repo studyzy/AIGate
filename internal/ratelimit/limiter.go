@@ -68,6 +68,9 @@ type Limiter interface {
 	Reserve(ctx context.Context, scopes []Scope, tpmTokens int, now time.Time) (Decision, error)
 	// Settle 请求结束后按实际用量调整 TPM 桶；delta 可为负，计数不小于 0。
 	Settle(ctx context.Context, scopes []Scope, delta int64) error
+	// Snapshot 返回各 scope 当前窗口已用量；不创建/不修改桶，null 窗口视为 0。
+	// map 的 key 是 Scope.Key；缺失的 key 按 0 处理（实现可省略或写 0，调用方统一查询）。
+	Snapshot(ctx context.Context, scopes []Scope, now time.Time) (map[string]int64, error)
 	// Close 释放实现持有的资源。
 	Close() error
 }
@@ -111,5 +114,10 @@ func New(redisURL string) (Limiter, error) {
 	if err := client.Ping(ctx).Err(); err != nil {
 		slog.Warn("redis ping failed; rate limits fail open until redis recovers", "error", err)
 	}
-	return &redisLimiter{client: client}, nil
+	return &redisLimiter{client: client, owned: true}, nil
+}
+
+// NewWithClient 用外部提供的 Redis client 构造限流器；Close 不关闭外部 client。
+func NewWithClient(client *redis.Client) Limiter {
+	return &redisLimiter{client: client}
 }

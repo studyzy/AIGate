@@ -103,14 +103,23 @@ func TestKeyScopes_OrderAndClasses(t *testing.T) {
 
 func TestUpstreamScopes(t *testing.T) {
 	got := upstreamScopes(&model.Resolved{ProviderModelID: 9, RPMLimit: 5})
-	if len(got) != 1 {
-		t.Fatalf("upstreamScopes len = %d, want 1: %+v", len(got), got)
+	want := []ratelimit.Scope{
+		{Kind: ratelimit.RPM, Key: "up:9:rpm", Limit: 5, Class: "upstream"},
+		{Kind: ratelimit.TPM, Key: "up:9:tpm", Limit: 0, Class: "upstream"},
 	}
-	if want := (ratelimit.Scope{Kind: ratelimit.RPM, Key: "up:9:rpm", Limit: 5, Class: "upstream"}); got[0] != want {
-		t.Errorf("upstreamScopes[0] = %+v, want %+v", got[0], want)
+	if len(got) != len(want) {
+		t.Fatalf("upstreamScopes len = %d, want %d: %+v", len(got), len(want), got)
 	}
-	if got := upstreamScopes(&model.Resolved{ProviderModelID: 9}); got != nil {
-		t.Errorf("upstreamScopes(no limits) = %+v, want nil", got)
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("upstreamScopes[%d] = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+	// 无上限上游也始终返回两个 scope（Limit=0：只计数不拦截）。
+	noLimits := upstreamScopes(&model.Resolved{ProviderModelID: 9})
+	if len(noLimits) != 2 || noLimits[0].Key != "up:9:rpm" || noLimits[0].Limit != 0 ||
+		noLimits[1].Key != "up:9:tpm" || noLimits[1].Kind != ratelimit.TPM || noLimits[1].Limit != 0 {
+		t.Errorf("upstreamScopes(no limits) = %+v, want rpm then tpm with Limit 0", noLimits)
 	}
 	both := upstreamScopes(&model.Resolved{ProviderModelID: 9, RPMLimit: 5, TPMLimit: 6})
 	if len(both) != 2 || both[0].Key != "up:9:rpm" || both[0].Class != "upstream" ||
@@ -305,8 +314,8 @@ func TestNextAttemptTarget_SkipsRateLimitedUpstream(t *testing.T) {
 	if !sel.rateLimited || sel.effectiveRetryAfter() < time.Second {
 		t.Errorf("fallbackSelection = %+v, want rateLimited with >=1s", sel)
 	}
-	if st.upstream != nil {
-		t.Error("unlimited backup must not create an upstream lease")
+	if st.upstream == nil || st.upstream.providerModelID != 2 {
+		t.Errorf("unlimited backup lease = %+v, want provider 2 (counted, not rate limited)", st.upstream)
 	}
 	if got := h.nextAttemptTarget(ctx, chain, map[uint]bool{1: true, 2: true}, &fallbackSelection{}, 10); got != nil {
 		t.Errorf("nextAttemptTarget(exhausted) = %+v, want nil", got)

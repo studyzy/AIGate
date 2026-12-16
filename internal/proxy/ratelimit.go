@@ -230,19 +230,32 @@ func keyScopes(key *model.APIKey, row *model.APIKeyModelRateLimit, serviceModelI
 	return scopes
 }
 
-// upstreamScopes 构造单个上游模型的 rpm/tpm scope；全未配置时返回 nil（不发限流命令）。
+// upstreamRPMKey 返回上游模型 RPM 桶的 key（与 enforcement / 用量查询一致）。
+func upstreamRPMKey(providerModelID uint) string {
+	return "up:" + strconv.FormatUint(uint64(providerModelID), 10) + ":rpm"
+}
+
+// upstreamTPMKey 返回上游模型 TPM 桶的 key（与 enforcement / 用量查询一致）。
+func upstreamTPMKey(providerModelID uint) string {
+	return "up:" + strconv.FormatUint(uint64(providerModelID), 10) + ":tpm"
+}
+
+// upstreamScopes 构造单个上游模型的 rpm/tpm scope：始终返回两个桶（Limit 可为 0，表示只计数不拦截）。
 func upstreamScopes(target *model.Resolved) []ratelimit.Scope {
-	var scopes []ratelimit.Scope
-	base := "up:" + strconv.FormatUint(uint64(target.ProviderModelID), 10)
-	if target.RPMLimit > 0 {
-		scopes = append(scopes, ratelimit.Scope{
-			Kind: ratelimit.RPM, Key: base + ":rpm", Limit: target.RPMLimit, Class: rateLimitClassUpstream,
-		})
+	return []ratelimit.Scope{
+		{Kind: ratelimit.RPM, Key: upstreamRPMKey(target.ProviderModelID), Limit: target.RPMLimit, Class: rateLimitClassUpstream},
+		{Kind: ratelimit.TPM, Key: upstreamTPMKey(target.ProviderModelID), Limit: target.TPMLimit, Class: rateLimitClassUpstream},
 	}
-	if target.TPMLimit > 0 {
-		scopes = append(scopes, ratelimit.Scope{
-			Kind: ratelimit.TPM, Key: base + ":tpm", Limit: target.TPMLimit, Class: rateLimitClassUpstream,
-		})
+}
+
+// upstreamUsageScopes 为候选构造只读用量查询用的 scope（与 enforcement 相同的 key/顺序）。
+func upstreamUsageScopes(providerModelIDs []uint) []ratelimit.Scope {
+	scopes := make([]ratelimit.Scope, 0, 2*len(providerModelIDs))
+	for _, id := range providerModelIDs {
+		scopes = append(scopes,
+			ratelimit.Scope{Kind: ratelimit.RPM, Key: upstreamRPMKey(id), Class: rateLimitClassUpstream},
+			ratelimit.Scope{Kind: ratelimit.TPM, Key: upstreamTPMKey(id), Class: rateLimitClassUpstream},
+		)
 	}
 	return scopes
 }
@@ -361,7 +374,7 @@ func (h *Handler) admitKeyRateLimit(
 }
 
 // reserveBackgroundUpstream 在 background:true 分支建行前为选中的 primary 占一次上游桶；
-// 满则写出 429 并返回 false（不建行、不启后台任务）；未配置上游限流时直接放行。
+// 满则写出 429 并返回 false（不建行、不启后台任务）；Limit<=0 时只计数不拦截。
 func (h *Handler) reserveBackgroundUpstream(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -393,8 +406,8 @@ func (h *Handler) reserveBackgroundUpstream(
 }
 
 // nextAttemptTarget 返回链上下一个可尝试的目标，并在放行前占用其上游桶。
-// 跳过理由（已试 / 熔断打开 / 限流满）并列；无限流器或无上游桶时与原
-// nextFallbackTarget 等价；限流命令出错按放行处理（fail-open）。
+// 跳过理由（已试 / 熔断打开 / 限流满）并列；无限流器时与原 nextFallbackTarget 等价；
+// Limit<=0 的上游桶仍会占一次计数；限流命令出错按放行处理（fail-open）。
 func (h *Handler) nextAttemptTarget(
 	ctx context.Context,
 	chain fallbackChain,

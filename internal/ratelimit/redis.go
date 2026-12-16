@@ -15,6 +15,7 @@ package ratelimit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -41,7 +42,7 @@ for i = 1, n do
     inc = tpmTokens
   end
   local limit = tonumber(ARGV[2 + n + i])
-  if cur + inc > limit then
+  if limit > 0 and cur + inc > limit then
     local pttl = tonumber(redis.call('PTTL', KEYS[i]))
     if pttl < 0 then
       pttl = windowMs
@@ -95,13 +96,14 @@ var (
 // redisLimiter 是多实例共享计数的 Redis 实现；命令错误原样上抛，由调用方 fail-open。
 type redisLimiter struct {
 	client *redis.Client
+	owned  bool // 仅自建 client 才在 Close 时关闭，外部借用的 client 不关闭。
 }
 
 // NewRedis 用 go-redis 选项构造 Redis 限流器（供测试直接传 miniredis 地址）。
 func NewRedis(opts *redis.Options) Limiter {
 	// 开启后 ctx deadline 才会成为 socket 读写 deadline，Reserve 的 reserveTimeout 方能生效。
 	opts.ContextTimeoutEnabled = true
-	return &redisLimiter{client: redis.NewClient(opts)}
+	return &redisLimiter{client: redis.NewClient(opts), owned: true}
 }
 
 // Reserve 在单个 Lua 脚本内完成全部 scope 的检查与写入；now 在 Redis 实现中不使用。
@@ -184,8 +186,42 @@ func (r *redisLimiter) Settle(ctx context.Context, scopes []Scope, delta int64) 
 	return settleLua.Run(ctx, r.client, keys, delta).Err()
 }
 
-// Close 释放 Redis 连接。
+// Snapshot 用 pipeline GET 只读读取各 scope 当前窗口已用量：不创建 key、不改 TTL；
+// 缺失（redis.Nil）视为 0（不出现在结果中），命令错误原样返回由调用方 fail-open。
+// now 在 Redis 实现中不使用（窗口由 key TTL 决定）。
+func (r *redisLimiter) Snapshot(ctx context.Context, scopes []Scope, now time.Time) (map[string]int64, error) {
+	used := make(map[string]int64, len(scopes))
+	if len(scopes) == 0 {
+		return used, nil
+	}
+	cmds := make([]*redis.StringCmd, len(scopes))
+	pipe := r.client.Pipeline()
+	for i, s := range scopes {
+		cmds[i] = pipe.Get(ctx, KeyPrefix+s.Key)
+	}
+	if _, err := pipe.Exec(ctx); err != nil && !errors.Is(err, redis.Nil) {
+		return nil, err
+	}
+	for i, s := range scopes {
+		v, err := cmds[i].Int64()
+		if errors.Is(err, redis.Nil) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if v > 0 {
+			used[s.Key] = v
+		}
+	}
+	return used, nil
+}
+
+// Close 仅在自有 client 时释放 Redis 连接；外部借用的 client 由调用方负责关闭。
 func (r *redisLimiter) Close() error {
+	if !r.owned {
+		return nil
+	}
 	return r.client.Close()
 }
 

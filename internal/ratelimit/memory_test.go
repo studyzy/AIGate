@@ -55,6 +55,16 @@ func mustSettle(t *testing.T, lim ratelimit.Limiter, scopes []ratelimit.Scope, d
 	}
 }
 
+// mustSnapshot 调用 Snapshot 并要求不返回错误。
+func mustSnapshot(t *testing.T, lim ratelimit.Limiter, scopes []ratelimit.Scope, now time.Time) map[string]int64 {
+	t.Helper()
+	got, err := lim.Snapshot(context.Background(), scopes, now)
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	return got
+}
+
 func TestMemory_RPMFixedWindow(t *testing.T) {
 	lim := newTestMemory(t)
 	scopes := []ratelimit.Scope{{Kind: ratelimit.RPM, Key: "key:1:rpm", Limit: 2}}
@@ -202,5 +212,51 @@ func TestMemory_ConcurrentReserveNeverExceeds(t *testing.T) {
 	}
 	if got := allowed.Load(); got != 10 {
 		t.Errorf("allowed = %d, want exactly 10", got)
+	}
+}
+
+func TestMemory_SnapshotCountsUnlimitedScopes(t *testing.T) {
+	lim := newTestMemory(t)
+	rpm := ratelimit.Scope{Kind: ratelimit.RPM, Key: "up:9:rpm", Class: "upstream"}
+	tpm := ratelimit.Scope{Kind: ratelimit.TPM, Key: "up:9:tpm", Class: "upstream"}
+	scopes := []ratelimit.Scope{rpm, tpm}
+
+	for i := 1; i <= 2; i++ {
+		if d := mustReserve(t, lim, scopes, 60, fixedNow); !d.Allowed {
+			t.Fatalf("Reserve #%d with Limit=0: got rejected, want allowed", i)
+		}
+	}
+	got := mustSnapshot(t, lim, scopes, fixedNow)
+	if got[rpm.Key] != 2 || got[tpm.Key] != 120 {
+		t.Errorf("Snapshot = %v, want %s=2 %s=120", got, rpm.Key, tpm.Key)
+	}
+
+	// Settle 只调整 TPM 桶，Snapshot 读回调整后的值。
+	mustSettle(t, lim, ratelimit.TpmScopes(scopes), -100)
+	got = mustSnapshot(t, lim, scopes, fixedNow)
+	if got[rpm.Key] != 2 || got[tpm.Key] != 20 {
+		t.Errorf("Snapshot after Settle = %v, want %s=2 %s=20", got, rpm.Key, tpm.Key)
+	}
+}
+
+func TestMemory_SnapshotUsesNowAndOmitsMissing(t *testing.T) {
+	lim := newTestMemory(t)
+	scope := ratelimit.Scope{Kind: ratelimit.RPM, Key: "up:9:rpm", Class: "upstream"}
+	missing := ratelimit.Scope{Kind: ratelimit.RPM, Key: "up:404:rpm", Class: "upstream"}
+
+	if d := mustReserve(t, lim, []ratelimit.Scope{scope}, 0, fixedNow); !d.Allowed {
+		t.Fatal("Reserve with Limit=0: got rejected, want allowed")
+	}
+	if got := mustSnapshot(t, lim, []ratelimit.Scope{scope}, fixedNow); got[scope.Key] != 1 {
+		t.Errorf("Snapshot in window = %v, want %s=1", got, scope.Key)
+	}
+	// 缺失的 key 不出现在 map；过期窗口按 now 视为 0（同样不出现）。
+	got := mustSnapshot(t, lim, []ratelimit.Scope{missing}, fixedNow)
+	if _, ok := got[missing.Key]; ok {
+		t.Errorf("Snapshot(missing) = %v, want key omitted", got)
+	}
+	got = mustSnapshot(t, lim, []ratelimit.Scope{scope, missing}, fixedNow.Add(ratelimit.Window))
+	if len(got) != 0 {
+		t.Errorf("Snapshot after window = %v, want empty", got)
 	}
 }
