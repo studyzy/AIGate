@@ -293,12 +293,12 @@ func (h *Handler) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 	//    由 Commit 统一跑 post_call 并下发（设计 §响应侧接入点 不变式 1）。
 	if h.guardrails == nil {
 		// 未启用护栏：writer 原样透传，行为与接入前逐字一致。
-		h.forwardChatWithFallback(w, r, key, resolved, reqBody, modifiedBody, isStreaming, start)
+		h.forwardChatWithFallback(w, r, key, resolved, reqBody, modifiedBody, isStreaming, start, KindChat)
 		return
 	}
 	sink := newGuardrailSink(w, h.guardrails, pre.meta)
 	sink.ctx = r.Context()
-	h.forwardChatWithFallback(sink, r, key, resolved, reqBody, modifiedBody, isStreaming, start)
+	h.forwardChatWithFallback(sink, r, key, resolved, reqBody, modifiedBody, isStreaming, start, KindChat)
 	_ = sink.Commit(newChatResponseSurface)
 }
 
@@ -316,9 +316,10 @@ func (h *Handler) forwardChatWithFallback(
 	modifiedBody []byte,
 	isStreaming bool,
 	start time.Time,
+	kind IngressKind,
 ) {
 	ctx := r.Context()
-	chain := h.fallbackChainFor(ctx, key, primary, reqBody)
+	chain := h.fallbackChainFor(ctx, key, primary, reqBody, kind)
 	tried := map[uint]bool{}
 	sel := &fallbackSelection{}
 	st := rateLimitStateFromContext(ctx)
@@ -526,11 +527,12 @@ func (h *Handler) fallbackChainFor(
 	key *model.APIKey,
 	primary *model.Resolved,
 	reqBody map[string]any,
+	kind IngressKind,
 ) fallbackChain {
 	if !fallbackEnabled(primary) {
 		return fallbackChain{targets: []*model.Resolved{primary}}
 	}
-	chain := buildFallbackChain(primary, h.resolveFallbacks(ctx, key, primary, reqBody), estimateInputTokens(reqBody))
+	chain := buildFallbackChain(primary, h.resolveFallbacks(ctx, key, primary, reqBody, kind), estimateInputTokens(reqBody))
 	for _, skipped := range chain.skipped {
 		slog.Info("fallback candidate skipped",
 			"model", skipped.resolved.ModelID, "reason", skipped.reason)

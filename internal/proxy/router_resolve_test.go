@@ -554,3 +554,31 @@ func TestResolveEmptyDownCandidateFallsThrough(t *testing.T) {
 		t.Fatalf("upstream model = %v, want fallthrough-up (empty down candidate must fall through)", got)
 	}
 }
+
+// TestResolveFallbackDownOnAnthropicIngress：/v1/messages 入口的主候选（Anthropic 直通模型）失败后，
+// 兜底到 down 候选时按 Anthropic 入口的进入形态（kind + 转换后的 OpenAI 请求体）解析并成功返回。
+func TestResolveFallbackDownOnAnthropicIngress(t *testing.T) {
+	e, upA, upB := newResilienceEnv(t, failAll(http.StatusServiceUnavailable, "primary down"), failThenSucceed(0, 0))
+	primary := mustCreateProviderModel(t, e.store, withCompat(
+		newAnthropicProviderModel("mock-primary", upA.URL()),
+		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn})))
+	backup := mustCreateProviderModel(t, e.store, newProviderModel("anthropic-down-up", upB.URL()))
+
+	downB := mustCreateDown(t, e.store, "down-b")
+	mustAddTarget(t, e.store, downB.ID, backup.ID, 0)
+	outer := mustAddCandidateService(t, e.store, "outer-svc")
+	mustAddTarget(t, e.store, outer.ID, primary.ID, 0)
+	mustAddTarget(t, e.store, outer.ID, downB.ID, 1)
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+	mustBindServiceModels(t, e.store, key.ID, outer.ID)
+
+	resp := e.postMessagesAPIKey(t, token, anthropicReq("outer-svc", 64))
+	assertStatus(t, resp, http.StatusOK)
+	if got := resp.Header.Get("X-AIGate-Fallback-Model"); got != "anthropic-down-up" {
+		t.Fatalf("X-AIGate-Fallback-Model = %q, want anthropic-down-up (down fallback must resolve on anthropic ingress)", got)
+	}
+	_ = readBody(t, resp)
+	if upB.CallsFor("anthropic-down-up") != 1 {
+		t.Fatalf("downB's up calls = %d, want 1", upB.CallsFor("anthropic-down-up"))
+	}
+}

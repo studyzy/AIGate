@@ -291,6 +291,7 @@ func (h *Handler) resolveFallbacks(
 	key *model.APIKey,
 	primary *model.Resolved,
 	reqBody map[string]any,
+	kind IngressKind,
 ) []*model.Resolved {
 	if primary == nil {
 		return nil
@@ -308,16 +309,17 @@ func (h *Handler) resolveFallbacks(
 					"service_model_id", primary.ServiceModelID)
 				continue
 			}
-			// 成环检查以最外层 router 为根：down 候选若指回请求命名的下游即视为环。
+			// 成环检查以最外层 router 为根：path 始终包含根 id，并在递归前加入本层 down id。
+			// 若 down 候选指回请求命名的下游（根），直接判定成环并跳过。
 			path := map[uint]bool{primary.ServiceModelID: true}
-			if path[c.DownstreamID] {
+			if path[down.ID] {
 				slog.Warn("fallback downstream candidate forms a routing loop, skipping",
 					"downstream_id", c.DownstreamID, "service_model_id", primary.ServiceModelID)
 				continue
 			}
 			path[down.ID] = true
 			// 递归深度从 root=0 起算，down 候选本身是第一层（depth 0 → 递归深度 1）。
-			sub, _, rerr := h.resolveRouter(ctx, key, reqBody, KindChat, down, 1, path)
+			sub, _, rerr := h.resolveRouter(ctx, key, reqBody, kind, down, 1, path)
 			if rerr != nil {
 				slog.Warn("resolve fallback downstream candidate failed, skipping",
 					"error", rerr, "downstream_id", c.DownstreamID,
