@@ -67,8 +67,8 @@ test("creates a model service from the strategy form, adds a target and previews
 
   // 候选上游边：列表里编辑作用域/优先级，保存后落库。
   const row = page.getByRole("row").filter({ hasText: serviceName }).first();
-  await row.getByRole("button", { name: "Upstreams" }).click();
-  const targets = page.getByRole("dialog", { name: /Candidate upstreams/ });
+  await row.getByRole("button", { name: "Routing settings" }).click();
+  const targets = page.getByRole("dialog", { name: /Routing settings/ });
   await expect(targets.getByText("No candidate upstreams yet")).toBeVisible();
 
   await targets.getByTestId("new-target-provider").selectOption(String(upstreamID));
@@ -155,8 +155,8 @@ test("narrows a global edge to key scope and back", async ({ page, request }) =>
   await login(page);
   await page.getByRole("link", { name: "Model services" }).click();
   const row = page.getByRole("row").filter({ hasText: "svc-narrow-" + suffix }).first();
-  await row.getByRole("button", { name: "Upstreams" }).click();
-  const targets = page.getByRole("dialog", { name: /Candidate upstreams/ });
+  await row.getByRole("button", { name: "Routing settings" }).click();
+  const targets = page.getByRole("dialog", { name: /Routing settings/ });
 
   const scope = targets.getByTestId(/^target-scope-/).first();
   const scopeID = targets.getByTestId(/^target-scope-id-/).first();

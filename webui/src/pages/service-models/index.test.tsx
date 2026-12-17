@@ -553,9 +553,12 @@ describe("service model page", () => {
   it("stops creating edge drafts when a target POST fails and keeps the drawer open", async () => {
     const mocked = vi.mocked(api);
     const original = mocked.getMockImplementation();
+    let failing = true;
     mocked.mockImplementation(((path: string, init?: { method?: string; body?: string }) => {
       if (String(path) === "/admin/service-models/77/targets" && init?.method === "POST") {
-        return Promise.reject(new Error("target exploded"));
+        const body = JSON.parse(String(init?.body ?? "{}")) as { scope: string };
+        // 第二条边（global）先失败：第一条（key 作用域）已成功 POST，重试时不得再发。
+        if (failing && body.scope === "global") return Promise.reject(new Error("target exploded"));
       }
       return original?.(path, init);
     }) as never);
@@ -565,17 +568,44 @@ describe("service model page", () => {
       fireEvent.change(within(dialog).getByTestId("service-model-name"), { target: { value: "svc-fail" } });
       const select = (await within(dialog).findByTestId("new-target-provider")) as HTMLSelectElement;
       await waitFor(() => expect(select.querySelector('option[value="9"]')).toBeTruthy());
+      // 第一条：key 作用域。第二条：global。
       fireEvent.change(select, { target: { value: "9" } });
+      fireEvent.change(within(dialog).getByTestId("new-target-scope"), { target: { value: "key" } });
+      fireEvent.change(within(dialog).getByTestId("new-target-scope-id"), { target: { value: "7" } });
       fireEvent.click(within(dialog).getByTestId("new-target-add"));
       await waitFor(() => expect(within(dialog).getByTestId("new-target-row-0")).toBeTruthy());
+      fireEvent.change(select, { target: { value: "9" } });
+      fireEvent.change(within(dialog).getByTestId("new-target-scope"), { target: { value: "global" } });
+      fireEvent.click(within(dialog).getByTestId("new-target-add"));
+      await waitFor(() => expect(within(dialog).getByTestId("new-target-row-1")).toBeTruthy());
       fireEvent.click(within(dialog).getByTestId("service-model-save"));
 
       await waitFor(() => expect(within(dialog).getByText("target exploded")).toBeTruthy());
       // 抽屉不关：用户可重试建边；服务本身已创建，后续保存不应再 POST 服务。
       expect(screen.getByRole("dialog", { name: "New model service" })).toBeTruthy();
       await waitFor(() => {
-        expect(callBodies("/admin/service-models/77/targets", "POST")).toHaveLength(1);
+        expect(callBodies("/admin/service-models/77/targets", "POST")).toHaveLength(2);
       });
+
+      // 修复后用户在抽屉里改了名字：第二次保存必须把改动 PUT 到已建好的服务上，
+      // 并且只补发失败的那条边（已成功的第一条不重发）。
+      failing = false;
+      fireEvent.change(within(dialog).getByTestId("service-model-name"), { target: { value: "svc-fail-edited" } });
+      fireEvent.click(within(dialog).getByTestId("service-model-save"));
+
+      await waitFor(() => {
+        const puts = callBodies("/admin/service-models/77", "PUT");
+        expect(puts).toHaveLength(1);
+        expect(puts[0]).toMatchObject({ name: "svc-fail-edited" });
+      });
+      await waitFor(() => {
+        const posts = callBodies("/admin/service-models/77/targets", "POST");
+        expect(posts).toHaveLength(3);
+        expect(posts.filter((b) => b.scope === "key")).toHaveLength(1);
+        expect(posts.filter((b) => b.scope === "global")).toHaveLength(2);
+      });
+      // 服务只 POST 一次；第二次保存用 PUT 带上改动，不再 POST 服务。
+      expect(callBodies("/admin/service-models", "POST")).toHaveLength(1);
     } finally {
       mocked.mockImplementation(original as never);
     }

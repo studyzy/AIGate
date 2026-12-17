@@ -845,6 +845,9 @@ function NewServiceDrawer({
   const { tokenDraft, tokenError, setTokens } = useCapabilityInputs(null);
   // 建服务成功后记下 id：候选边重试时不再重复 POST 服务本身。
   const [createdID, setCreatedID] = useState<number | null>(null);
+  // 已成功 POST 的草稿下标：某条边失败后重试时只补发剩下的边，
+  // 否则已建成功的边会被重复 POST（四元组唯一，后端会 409）。
+  const [postedDrafts, setPostedDrafts] = useState<Set<number>>(() => new Set());
 
   const activeStrategy = strategies.find((s) => s.name === form.routing_strategy);
   const set = <K extends keyof ServiceModelInput>(key: K, value: ServiceModelInput[K]) =>
@@ -870,16 +873,21 @@ function NewServiceDrawer({
     setError(null);
     try {
       let id = createdID;
+      const body: ServiceModelInput = { ...form, routing_strategy_args: JSON.stringify(args) };
       if (id === null) {
-        const body: ServiceModelInput = { ...form, routing_strategy_args: JSON.stringify(args) };
         const created = await api<{ id: number }>("/admin/service-models", {
           method: "POST",
           body: JSON.stringify(body),
         });
         id = created.id;
         setCreatedID(id);
+      } else {
+        // 服务已建好但候选边上次失败：这次保存要把期间改过的字段一并 PUT（PUT 是局部更新，
+        // 传完整表单即可），否则用户改过的名字/描述会被静默丢弃。
+        await api("/admin/service-models/" + id, { method: "PUT", body: JSON.stringify(body) });
       }
-      for (const draft of drafts) {
+      for (const [index, draft] of drafts.entries()) {
+        if (postedDrafts.has(index)) continue;
         await api("/admin/service-models/" + id + "/targets", {
           method: "POST",
           body: JSON.stringify({
@@ -890,6 +898,7 @@ function NewServiceDrawer({
             enabled: true,
           }),
         });
+        setPostedDrafts((prev) => new Set(prev).add(index));
       }
       toast(t("common.saved"), "success");
       await onSaved();

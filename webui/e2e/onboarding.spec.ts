@@ -50,8 +50,8 @@ test("guides an empty install to a working key", async ({ page, request }) => {
   await expect(serviceRow).toBeVisible();
 
   // 候选上游：一条 global 边，让这个对外名有实际可达的上游。
-  await serviceRow.getByRole("button", { name: "Upstreams" }).click();
-  const targetsDialog = page.getByRole("dialog", { name: /Candidate upstreams/ });
+  await serviceRow.getByRole("button", { name: "Routing settings" }).click();
+  const targetsDialog = page.getByRole("dialog", { name: /Routing settings/ });
   await targetsDialog.getByTestId("new-target-provider").selectOption(String(upstreamID));
   await targetsDialog.getByTestId("new-target-add").click();
   await expect(targetsDialog.getByTestId(/^target-enabled-/).first()).toBeVisible();
