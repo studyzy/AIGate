@@ -52,6 +52,25 @@ affected tables) and SQLite picks the schema up through AutoMigrate.
 
 ### Added
 
+- **Embedding models (end to end).** New upstream protocol `openai-embeddings` (upstream
+  `POST <url>/embeddings`; `url` must include `/v1`) and new data-plane ingress
+  `POST /v1/embeddings`: it resolves the downstream service model through the same chain as
+  `/v1/chat/completions` (key binding, quota, routing strategy, candidates), forwards with
+  only `model` replaced by the upstream `model_id`, relays the upstream status and body (2xx
+  bodies have the top-level `model` rewritten to the downstream name; non-2xx error bodies
+  pass through byte-for-byte), and applies the same 60 s rate-limit buckets, circuit breaker
+  and fallback (fallback candidates are restricted to the embedding protocol family). An
+  embedding request has no output tokens, so its TPM reservation is the estimated input size
+  without the default output reserve. Embedding models default to `billing_mode: input_only`;
+  on a 200 response usage rows record `completion_tokens = 0` and
+  `total_tokens = prompt_tokens`, and a missing upstream `usage` is estimated from the input
+  text. Chat/Responses/decision ingresses reject embedding models, `/v1/embeddings` rejects
+  non-embedding models, `guardrail` chat-model resolution and admin model connectivity probes
+  are protocol-family aware (embedding models are probed via `/embeddings`), and changing
+  `model_type` across families (chat ↔ embedding ↔ decision) is blocked while a manual
+  target references the model. `GET /v1/models` keeps `"mode": "chat"` for embedding models
+  (downstream rows do not carry the upstream protocol), and request-log/callback capture
+  does not include `/v1/embeddings`.
 - **All-models key bindings.** Administrators can bind a key to `service_model_id: 0` through
   `bindings` on `POST /admin/keys` and `PUT /admin/keys/{id}`: a runtime wildcard over every
   enabled downstream service model, so models added later become usable without re-binding.

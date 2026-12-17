@@ -400,6 +400,47 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
 
+  /v1/embeddings:
+    post:
+      tags: [data-plane]
+      summary: OpenAI 兼容的嵌入请求
+      description: |
+        把 OpenAI 兼容的嵌入请求（`input` 字符串或数组，可选 `dimensions` / `encoding_format`）转发到
+        `protocol_type` 为 `openai-embeddings` 的上游模型。入口与 `/v1/chat/completions` 使用同一条
+        模型解析链（密钥绑定、配额、路由策略、候选集）。
+
+        - 只接受 `openai-embeddings` 模型；chat/决策模型在该入口的候选集里被协议族过滤，返回
+          `400 no available upstream model for this model`，不会到达上游。
+        - 响应状态码透传；仅 2xx 响应体会把顶层 `model` 回显为下游名，非 2xx 的上游错误体逐字透传。
+        - 与 `/v1/chat/completions` 同一套限流桶（密钥整体、密钥 × 下游模型、选中的上游模型）；
+          嵌入请求没有输出 token，TPM 预留只按估算输入（不叠加默认输出预留）。
+        - 支持 fallback（只保留嵌入协议族的候选）与熔断；不支持流式。
+        - `billing_mode=input_only` 为嵌入模型默认；200 时用量记 `completion_tokens=0`、
+          `total_tokens=prompt_tokens`，响应体 `usage` 保持上游原值。
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OpenAIEmbeddingsRequest'
+      responses:
+        '200':
+          description: 嵌入结果（`data[]` 向量 + 上游 `usage`）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenAIEmbeddingsResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/QuotaExceeded'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+
   /v1/decisions:
     post:
       tags: [data-plane]
@@ -957,7 +998,7 @@ paths:
               properties:
                 model_type:
                   type: string
-                  enum: [openai-completions, anthropic-messages, gemini-generate-content]
+                  enum: [openai-completions, anthropic-messages, gemini-generate-content, openai-embeddings]
                 url:
                   type: string
                   description: 与上游 ai_model 行 url 语义一致（openai 带 /v1，anthropic 为 host，gemini 带 /v1beta）
@@ -4694,6 +4735,56 @@ components:
     # ------------------------------------------------------------------
     # 管理面：模型
     # ------------------------------------------------------------------
+    OpenAIEmbeddingsRequest:
+      type: object
+      required: [model, input]
+      properties:
+        model:
+          type: string
+          description: 该密钥绑定的下游服务模型名。
+        input:
+          description: 输入文本（字符串）或文本数组。
+          oneOf:
+            - type: string
+            - type: array
+              items:
+                type: string
+        dimensions:
+          type: integer
+          description: 输出向量维度（可选，透传上游）。
+        encoding_format:
+          type: string
+          description: 输出编码格式（可选，透传上游）。
+        user:
+          type: string
+          description: 终端用户标识（可选，透传上游）。
+
+    OpenAIEmbeddingsResponse:
+      type: object
+      properties:
+        object:
+          type: string
+          description: 上游返回（通常为 `"list"`）。
+        model:
+          type: string
+          description: 2xx 时回显为下游服务模型名；非 2xx 上游错误体原样透传。
+        data:
+          type: array
+          items:
+            type: object
+            properties:
+              object:
+                type: string
+              embedding:
+                type: array
+                items:
+                  type: number
+              index:
+                type: integer
+        usage:
+          type: object
+          description: 上游原值；上游未返回时 provider 按输入估算兜底。
+
     DecisionsRequest:
       type: object
       required: [model, input, questions]
@@ -4863,7 +4954,7 @@ components:
           type: string
         protocol_type:
           type: string
-          enum: [openai-completions, anthropic-messages, openai-responses, openai-decisions, systemone, gemini-generate-content]
+          enum: [openai-completions, anthropic-messages, openai-responses, openai-decisions, systemone, gemini-generate-content, openai-embeddings]
           description: |
             上游协议（`ai_model.protocol_type` 的单一事实源；原字段名 `model_type`）。
             它同时决定 `url` 的拼接方式：
@@ -4876,6 +4967,7 @@ components:
             - `gemini-generate-content`：转发到 `<url>/models/{model}:generateContent`
               （`url` 须含 `/v1beta`，如 `https://generativelanguage.googleapis.com/v1beta`；
               流式走 `:streamGenerateContent?alt=sse`）
+            - `openai-embeddings`：转发到 `<url>/embeddings`（`url` 须含 `/v1`；嵌入模型默认 `billing_mode=input_only`）
 
             `url` 末尾的斜杠会被去除。未知或空值按 `openai-completions` 处理（兼容历史数据）。
         custom_http_headers:
@@ -5047,7 +5139,7 @@ components:
           type: string
         model_type:
           type: string
-          enum: [openai-completions, anthropic-messages, openai-responses, openai-decisions, systemone, gemini-generate-content]
+          enum: [openai-completions, anthropic-messages, openai-responses, openai-decisions, systemone, gemini-generate-content, openai-embeddings]
           description: 协议值（请求字段名；落库到 `ai_model.protocol_type`，响应字段为 `protocol_type`）。
         custom_http_headers:
           type: object
@@ -5122,7 +5214,7 @@ components:
           type: string
         model_type:
           type: string
-          enum: [openai-completions, anthropic-messages, openai-responses, openai-decisions, systemone, gemini-generate-content]
+          enum: [openai-completions, anthropic-messages, openai-responses, openai-decisions, systemone, gemini-generate-content, openai-embeddings]
           description: 协议值（请求字段名；落库到 `ai_model.protocol_type`，响应字段为 `protocol_type`）。
         custom_http_headers:
           type: object
@@ -5187,11 +5279,11 @@ components:
           type: string
         model_type:
           type: string
-          enum: [openai-completions, anthropic-messages, openai-responses, openai-decisions, systemone, gemini-generate-content]
+          enum: [openai-completions, anthropic-messages, openai-responses, openai-decisions, systemone, gemini-generate-content, openai-embeddings]
         billing_mode:
           type: string
           enum: [per_token, input_only]
-          description: 计费口径：per_token（默认，如实记账）或 input_only（completion 记 0）；决策类 protocol_type 创建时缺省为 input_only。
+          description: 计费口径：per_token（默认，如实记账）或 input_only（completion 记 0）；决策类 protocol_type 与 openai-embeddings 创建时缺省为 input_only。
         custom_http_headers:
           type: object
           nullable: true
@@ -5261,7 +5353,7 @@ components:
           type: string
         model_type:
           type: string
-          enum: [openai-completions, anthropic-messages, openai-responses, openai-decisions, systemone, gemini-generate-content]
+          enum: [openai-completions, anthropic-messages, openai-responses, openai-decisions, systemone, gemini-generate-content, openai-embeddings]
           description: 协议值（请求字段名；落库到 `ai_model.protocol_type`）。
         billing_mode:
           type: string
@@ -7468,7 +7560,7 @@ components:
           description: 凭据**名**（可指向库中已有或本次导入的凭据）；空 = 不引用
         model_type:
           type: string
-          enum: [openai-completions, anthropic-messages, openai-responses, openai-decisions, systemone, gemini-generate-content]
+          enum: [openai-completions, anthropic-messages, openai-responses, openai-decisions, systemone, gemini-generate-content, openai-embeddings]
           description: 协议值（写入 `ai_model.protocol_type`）。
         quota_day:
           type: integer

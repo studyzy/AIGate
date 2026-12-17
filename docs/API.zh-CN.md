@@ -245,7 +245,7 @@ fail-open 处理并记 `slog.Warn`（**不**回退到进程内计数），见 `d
 上游桶满时跳到候选链的下一个候选；全部已满且未发起任何尝试时返回 `429`（仅熔断跳过仍为
 `502`；一旦发起过尝试，既有失败语义不变）。`background: true` 的 Responses 在创建 queued 行
 之前先预留主上游（满 → `429`，不建行）。`/v1/decisions`、`/v1/systemone`、路由策略的内部决策
-调用、MCP 面与 `GET /v1/models` **不接入**限流。
+调用、MCP 面与 `GET /v1/models` **不接入**限流；`/v1/embeddings` 接入同一套桶。
 
 ### POST /v1/messages
 
@@ -333,7 +333,7 @@ message_start → content_block_start → content_block_delta* → content_block
 
 上游桶满时跳到下一个候选；全部已满且未发起任何尝试 → `429`（仅熔断跳过仍为 `502`）。
 `/v1/decisions`、`/v1/systemone`、路由策略的内部决策调用、MCP 面与 `GET /v1/models`
-**不接入**限流。
+**不接入**限流；`/v1/embeddings` 接入同一套桶。
 
 **已知限制**
 
@@ -377,7 +377,7 @@ curl http://127.0.0.1:8080/v1/messages \
 | `data[].max_input_tokens` | integer | 派生的输入上限：`context_window - max_output_tokens`，未配输出上限时取 `context_window`；减法结果 `<= 0` 或未配置时省略。这是**派生值**，不是上游数字的透传。 |
 | `data[].input` / `data[].input_modalities` | string[] | `supports_image` 为 true 时 `["text","image"]`，否则 `["text"]`。 |
 | `data[].output_modalities` | string[] | 恒为 `["text"]`。 |
-| `data[].mode` | string | 恒为 `"chat"`（网关只转发对话请求）。 |
+| `data[].mode` | string | 恒为 `"chat"`。嵌入模型同样以 `"chat"` 出现：下游服务模型行（`model_type='down'`）的 `protocol_type` 恒为空串、不保存上游协议，网关无法在不额外按行查上游的情况下标成 `"embedding"`；请按模型名区分。 |
 | `data[].effort.supported_levels` | string[] | `effort_levels` 去掉 `none`；未配置、或只配了 `none`（过滤后无可下发档位）时省略。 |
 | `data[].supported_reasoning_levels` / `data[].reasoning.supported_efforts` | string[] | `effort_levels` 去掉 `minimal`（保留 `none` 作为关闭开关）；未配置或过滤后无档位时省略。 |
 
@@ -637,7 +637,7 @@ response.created → response.in_progress
 
 上游桶满时跳到下一个候选；全部已满且未发起任何尝试 → `429`（仅熔断跳过仍为 `502`）。
 `background: true` 在创建 queued 行之前先预留主上游（满 → `429`，不建行）。`/v1/decisions`、
-`/v1/systemone`、路由策略的内部决策调用、MCP 面与 `GET /v1/models` **不接入**限流。
+`/v1/systemone`、路由策略的内部决策调用、MCP 面与 `GET /v1/models` **不接入**限流；`/v1/embeddings` 接入同一套桶。
 
 **不支持的能力**
 
@@ -770,6 +770,22 @@ GET 就能拿到结果或失败原因：
 | 400 | `response already finished and cannot be cancelled` | 行已终态（响应体另含 `response` 字段）。 |
 | 500 | `internal server error` | — |
 
+### POST /v1/embeddings（嵌入模型）
+
+把 OpenAI 兼容的嵌入请求（`input` 字符串或数组，可选 `dimensions` / `encoding_format`）转发到 `protocol_type` 为 `openai-embeddings` 的上游。入口与 `/v1/chat/completions` 使用同一条模型解析链（密钥绑定、配额、路由策略、候选集），再转发到 `<url>/embeddings`，请求体只把 `model` 替换为解析出的上游 `model_id`。
+
+- **协议守卫**：只接受 `openai-embeddings` 模型；chat 或决策模型在该入口的候选集里被协议族过滤，返回 `400 no available upstream model for this model`，不会到达上游。
+- **响应**：`Content-Type: application/json`，状态码透传；只有 2xx 响应体的顶层 `model` 会回显为下游服务模型名，非 2xx 的上游错误体逐字原样透传。不支持流式。
+- **限流、熔断与降级**：与 `/v1/chat/completions` 同一套 60 秒窗口桶（密钥整体、密钥 × 下游服务模型、选中的上游模型）。嵌入请求没有输出 token，TPM 预留只按估算输入（不叠加默认输出预留）；fallback 候选只保留同一协议族（嵌入）。
+- **计费**：嵌入模型默认 `billing_mode: input_only`；200 响应的用量行记 `completion_tokens = 0`、`total_tokens = prompt_tokens`，响应体里的 `usage` 仍保持上游原值。上游未返回 `usage` 时，provider 按输入文本估算兜底。
+
+```bash
+curl http://127.0.0.1:8080/v1/embeddings \
+  -H "Authorization: Bearer sk-your-data-plane-key" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"text-embedding-3-small","input":"hello world"}'
+```
+
 ### POST /v1/decisions 与 POST /v1/systemone（决策模型）
 
 决策模型不生成文本，只回答「有类型的问题」并返回概率。网关同时开放两种协议入口，
@@ -783,7 +799,7 @@ GET 就能拿到结果或失败原因：
 两条入口都**不支持流式**：请求体出现 `stream: true` 直接返回 `400`。
 
 这两条入口（以及 `decision` 路由策略发起的内部决策调用）**不接入**限流；只有
-`/v1/chat/completions`、`/v1/messages` 与 `/v1/responses` 接入。
+`/v1/chat/completions`、`/v1/messages`、`/v1/responses` 与 `/v1/embeddings` 接入。
 
 #### 请求：OpenAI Decisions 形态
 
@@ -887,8 +903,8 @@ OpenAI 入口返回 `{"type":"refusal","name":...}`；System One 上游的 422 `
 | `model_name` | string | 展示名。 |
 | `url` | string | 上游基础地址。 |
 | `credential_id` | integer | 引用的凭据 ID；`0` 表示未引用。 |
-| `protocol_type` | string | 上游协议（`ai_model.protocol_type`，原 `model_type`）：`openai-completions`、`anthropic-messages`、`openai-responses`、`openai-decisions`、`systemone` 或 `gemini-generate-content`。同时决定 `url` 的拼接方式（见 §8「运行须知」）。 |
-| `billing_mode` | string | 计费口径：`per_token`（默认，如实记账）或 `input_only`（completion 记 0）。决策类 `protocol_type` 创建时缺省为 `input_only`。 |
+| `protocol_type` | string | 上游协议（`ai_model.protocol_type`，原 `model_type`）：`openai-completions`、`anthropic-messages`、`openai-responses`、`openai-decisions`、`systemone`、`gemini-generate-content` 或 `openai-embeddings`。同时决定 `url` 的拼接方式（见 §8「运行须知」）。 |
+| `billing_mode` | string | 计费口径：`per_token`（默认，如实记账）或 `input_only`（completion 记 0）。决策类 `protocol_type` 与 `openai-embeddings` 创建时缺省为 `input_only`。 |
 | `custom_http_headers` | object \| null | 允许透传的头（字符串值）。 |
 | `compat_options` | object | `/v1/responses` 的模型兼容选项（见 §2 `POST /v1/responses`「模型兼容选项」）；未配置时为 `{}`。 |
 | `quota_day` | integer | 模型级日 token 配额；`-1` 表示不限。 |
@@ -926,7 +942,7 @@ OpenAI 入口返回 `{"type":"refusal","name":...}`；System One 上游的 422 `
 | `model_name` | string | 否 | `""` | |
 | `url` | string | **是** | — | 去空白后必须非空。 |
 | `credential_id` | integer | 否 | `0` | 必须引用存在的凭据，否则 `400 credential <id> not found`。 |
-| `model_type` | string | **是** | — | 新上游行的协议值（写入 `ai_model.protocol_type`；**响应**字段为 `protocol_type`）。必须为 `openai-completions`、`anthropic-messages`、`openai-responses`、`openai-decisions`、`systemone` 或 `gemini-generate-content`。 |
+| `model_type` | string | **是** | — | 新上游行的协议值（写入 `ai_model.protocol_type`；**响应**字段为 `protocol_type`）。必须为 `openai-completions`、`anthropic-messages`、`openai-responses`、`openai-decisions`、`systemone`、`gemini-generate-content` 或 `openai-embeddings`。 |
 | `billing_mode` | string | 否 | 按 `protocol_type` 推 | `per_token` 或 `input_only`；决策类模型缺省为 `input_only`。 |
 | `custom_http_headers` | object | 否 | 无 | 字符串值的 JSON 对象；`null` 存为空值。 |
 | `compat_options` | object | 否 | `{}` | 严格校验：未知字段或越界取值返回 `400`，文案指明字段（如 `compat_options.responses_route must be one of: chat, messages`）。 |
@@ -2020,7 +2036,7 @@ payload 的分节名（`provider_models[]`、`service_models[]`、`targets[]`、
 | `provider_models[].provider` / `model_id` | string | `model_id` 必填；`(provider, model_id)` 为幂等键。 |
 | `provider_models[].url` | string | 必填。 |
 | `provider_models[].credential` | string | 凭据**名**；空 = 不引用凭据。必须能解析到库中/本次计划的凭据。 |
-| `provider_models[].model_type` | string | 协议值（写入 `ai_model.protocol_type`）：`openai-completions`、`anthropic-messages`、`openai-responses`、`openai-decisions`、`systemone` 或 `gemini-generate-content`。 |
+| `provider_models[].model_type` | string | 协议值（写入 `ai_model.protocol_type`）：`openai-completions`、`anthropic-messages`、`openai-responses`、`openai-decisions`、`systemone`、`gemini-generate-content` 或 `openai-embeddings`。 |
 | `provider_models[].model_name` | string | 可选展示名。 |
 | `provider_models[].quota_day` / `enabled` | integer / bool | 可选；默认 `-1` / `true`。 |
 | `provider_models[].context_window` | integer | 可选能力声明；须 `>= 0`（校验同 `POST /admin/provider-models`），并复制到自动创建的服务模型。 |
@@ -3329,6 +3345,7 @@ MCP 面沿用 `401 missing API key` / `401 invalid API key`，并增加
 
 | 事项 | 说明 |
 |------|------|
+| 请求日志 / 回调采集 | 请求/响应采集（请求日志与 callback 中间件）只覆盖 `/v1/chat/completions`、`/v1/messages`、`/v1/responses`、`/v1/decisions`、`/v1/systemone`；本次 `/v1/embeddings` **不采集**。 |
 | 上游 URL 拼接 | 见下方「上游 URL 拼接规则」。`url` 末尾的斜杠会被去除。 |
 | SSRF 策略 | 出站请求（上游与 webhook 接收端）始终经 URL、拨号与重定向校验。私网/回环地址**默认放行**；以 `-allow-private-upstreams=false`（或 `AIGATE_ALLOW_PRIVATE_UPSTREAMS=false`）启动收紧为严格模式。永久拒绝集（云元数据、link-local、未指定、多播、TEST-NET）在任何配置下都拦截。 |
 | 请求体大小 | 数据面默认每请求 200 MiB（可用 `-max-request-body-mb` 调整）、管理面与用户面 1 MiB；超限直接拒绝（数据面 413、管理面/用户面 400），不截断。 |
@@ -3348,6 +3365,7 @@ MCP 面沿用 `401 missing API key` / `401 invalid API key`，并增加
 | `openai-decisions` | `<host>/v1` | `<url>/decisions` |
 | `systemone` | `<host>/v1` | `<url>/systemone` |
 | `gemini-generate-content` | `https://generativelanguage.googleapis.com/v1beta` | `<url>/models/{model}:generateContent`（流式 `<url>/models/{model}:streamGenerateContent?alt=sse`） |
+| `openai-embeddings` | `<host>/v1` | `<url>/embeddings` |
 
 `url` 末尾的斜杠会被去除。因此：
 `https://api.openai.com/v1` 配 `openai-responses` → `https://api.openai.com/v1/responses`；
