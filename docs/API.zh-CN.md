@@ -582,7 +582,7 @@ response.created → response.in_progress
    `status: queued`，**立即返回该对象**（HTTP `200`）。
 2. 后台任务把状态推进为 `in_progress`，最终落到 `completed` / `failed`（或取消后的 `cancelled`）。
 3. 客户端用 `GET /v1/responses/{id}` 轮询。`POST` 的回包与后台写回之前的 `GET` 是**同一行、
-   原样相同**的内容。
+   逐字相同**的内容。
 4. 任务总时长受 `-response-background-timeout` 限制（默认 `30m`）。
 
 `background: true` 要求落库（结果要有地方存放）：`store` 恒为 `true`，显式 `store: false` 返回
@@ -2363,7 +2363,7 @@ curl -X POST http://127.0.0.1:8080/admin/currency-rates \
 | `""` / `"token"`（缺省） | `SUM(total_tokens)` —— 存量规则行为完全不变。 |
 | `"cost"` | `SUM(cost_platform_nanos)` 与 `limit × 1_000_000_000` 比较；`limit` 是结算币种的**整单位**金额，上限 `9,223,372,036`（`MaxCostLimit`；超过返回 `400 cost limit must be <= 9223372036`）。 |
 
-其余取值写入时被拒绝。`unit=token`（含空串）会被规范化掉，故存量规则文本原样节不变。
+其余取值写入时被拒绝。`unit=token`（含空串）会被规范化掉，故存量规则文本逐字节不变。
 逐条规则的视图里怎么体现见 `/api/user/quota`（§4.2）。`/api/user/quota` 的 `used` 是
 十进制字符串；cost 规则下为平台结算币种纳元。配额拒绝触发的 `quota.exceeded` webhook 中，
 `used` 同样在 cost 规则下为纳元、token 规则下为 token 数（`limit` 仍为规则配置值）。

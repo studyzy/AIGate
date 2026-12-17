@@ -40,7 +40,7 @@ import (
 type lookaroundValidator func(text string, start, end int) (int, bool)
 
 // lookaroundCoarse 是 8 条断言型的粗定位正则（上游正则去掉断言后的等价定位部分）。
-// 名字与 patterns.json 的 name 原样一致。
+// 名字与 patterns.json 的 name 逐字一致。
 var lookaroundCoarse = map[string]string{
 	// \b(?!000|666|9\d{2})\d{3}(?!00)\d{2}(?!0000)\d{4}\b → 9 位数字 + 号段校验。
 	// 粗定位去掉 \b 交给 Unicode 边界重放（见 validateSSNNoDash 的首尾判定）。
@@ -145,7 +145,7 @@ func (m *lookaroundMatcher) FindAll(text string) []Span {
 	return spans
 }
 
-// ipv6Alternatives 是上游 ipv6 正则的 9 个交替分支，顺序与上游原样一致。
+// ipv6Alternatives 是上游 ipv6 正则的 9 个交替分支，顺序与上游逐字一致。
 // 每个分支编译成「锚定在候选起点」的正则，FindAll 按上游的
 // 「分支顺序优先、分支内贪婪优先」次序枚举，以复现 Python 回溯取首个成立的匹配。
 var ipv6Alternatives = []*regexp.Regexp{

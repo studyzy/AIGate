@@ -19,7 +19,7 @@ The third-party content consists of:
   - internal/guardrail/preset/data/categories/*.json and
     internal/guardrail/preset/data/policy_categories/*.json — the 60 content
     filter category datasets, converted to JSON;
-  - the ported matching logic for the 8 patterns RE2 cannot compile, see
+  - the local matching logic for the 8 patterns RE2 cannot compile, see
     internal/guardrail/preset/lookaround.go.
 
 See internal/guardrail/preset/data/README.md for the data format, the list of

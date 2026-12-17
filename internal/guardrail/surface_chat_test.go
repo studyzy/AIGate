@@ -535,7 +535,7 @@ func TestChatSurfaceApplyMessages(t *testing.T) {
 	})
 
 	t.Run("回显行保持原结构", func(t *testing.T) {
-		// 与原样返回 Messages() 等价：body 必须原样节不变（数组仍分块、null 仍是 null）。
+		// 与原样返回 Messages() 等价：body 必须逐字节不变（数组仍分块、null 仍是 null）。
 		body := newChatRequestBody()
 		s := guardrail.NewChatRequestSurface(body)
 		before, err := json.Marshal(body)

@@ -70,7 +70,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **WebUI service-model routing form.** New service models default to `simple-shuffle`; strategy
   `json` fields render as editable JSON textareas, and auto-created target edges carry an
   "Auto" badge. Creating or updating a provider model invalidates the service-model cache.
-- **WebUI 亮色/暗色主题**：支持亮色、暗色与跟随系统三态，配色实现 DSH Web 的 token；切换控件位于顶栏语言切换旁与登录页右上角，偏好记忆在 `localStorage` 的 `aigate.ui.theme`（默认跟随系统），首屏内联脚本避免加载时闪白。
+- **WebUI 亮色/暗色主题**：支持亮色、暗色与跟随系统三态，配色复刻 DSH Web 的 token；切换控件位于顶栏语言切换旁与登录页右上角，偏好记忆在 `localStorage` 的 `aigate.ui.theme`（默认跟随系统），首屏内联脚本避免加载时闪白。
 
 ### Changed
 

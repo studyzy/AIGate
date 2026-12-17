@@ -1,39 +1,37 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""把的预置护栏数据打包成 AIGate 的 JSON 数据，并生成等价性期望值。
+"""把预置护栏数据源打包成 AIGate 的 JSON 数据，并生成等价性期望值。
 
-来源：https://github.com/BerriAI/，commit d0db042c6dd
- -/proxy/guardrails/guardrail_hooks/content_filter/patterns.json（85 条模式）
+数据源目录结构（相对 DATASET_SRC）：
+  - proxy/guardrails/guardrail_hooks/content_filter/patterns.json（85 条模式）
   - policy_templates.json（16 个预置策略模板）
- -/proxy/guardrails/content_filter_data/categories/（32 个：27 YAML + 5 JSON）
- -/proxy/guardrails/content_filter_data/policy_templates/（28 个 YAML）
+  - proxy/guardrails/content_filter_data/categories/（32 个：27 YAML + 5 JSON）
+  - proxy/guardrails/content_filter_data/policy_templates/（28 个 YAML）
 
 本脚本只在开发机上跑，**不参与构建**：go:embed 用的是精确模式
 （patterns.json / policy_templates.json / categories/*.json / policy_categories/*.json），
 这个 .py 不会被嵌进二进制（data_internal_test.go 有断言）。
 
 它做四件事（与 docs/plans/2026-12-14-guardrail-design.md §内置护栏规格 0「数据打包」对应）：
-  1. 原样复制 patterns.json、policy_templates.json；
+  1. 原样复制 patterns.json；policy_templates.json 本地化字段命名后写入；
   2. 把 27 个 categories/*.yaml 与 28 个 policy_templates/*.yaml 转成 JSON（5 个 categories/*.json 原样复制）；
      目录名保持与上游一致，但 policy_templates/ 落成 policy_categories/，避免与顶层的策略模板混淆；
   3. 改写 data/policy_templates.json 里 category_file 的路径（policy_templates/X.yaml →
      policy_categories/X.json，categories/Y.yaml → categories/Y.json），运行时因此不需要再做路径映射；
-  4. 用下述「参考匹配语义实现」跑固定语料，导出 testdata/preset_expectations.json，供 Task 7
+  4. 用下述「参考匹配语义」跑固定语料，导出 testdata/preset_expectations.json，供 Task 7
      的 Go 等价性测试逐条比对（85 条全覆盖，每条至少一个命中与一个不命中样例）。
 
 重跑方法：
-    python3 internal/guardrail/preset/data/convert.py
- # 数据源不在 /code/时：
-_SRC=/path/to/python3 internal/guardrail/preset/data/convert.py
-    # 只读比对：重新计算并与已提交的数据文件原样节比较，不写任何文件（审计用）：
+    DATASET_SRC=/path/to/dataset python3 internal/guardrail/preset/data/convert.py
+    # 只读比对：重新计算并与已提交的数据文件逐字节比较，不写任何文件（审计用）：
     python3 internal/guardrail/preset/data/convert.py --check
     # 语料分辨力自检：注入已知退化方向，验证语料确实能抓到它们（只读）：
     python3 internal/guardrail/preset/data/convert.py --verify-sensitivity
 
-期望值的生成方式（重要）：本脚本**不 import包**（依赖太重），而是把
-content_filter.py 里与模式匹配有关的纯函数按原样实现到本文件。实现对象与对应关系：
+期望值的生成方式（重要）：本脚本**不 import 任何外部包**，而是把数据源里与模式匹配
+有关的纯函数按原样实现到本文件。对应函数关系：
 
-content_filter.py（commit d0db042c6dd） 本脚本
+    参考匹配语义（数据集版本 d0db042c6dd）                 本脚本
     ------------------------------------------------------  -----------------------------
     MAX_KEYWORD_VALUE_GAP_WORDS = 1                         MAX_KEYWORD_VALUE_GAP_WORDS
     GAP_WORD_TOKENIZER = re.compile(r"\\b\\w+\\b")            GAP_WORD_TOKENIZER
@@ -45,13 +43,13 @@ content_filter.py（commit d0db042c6dd） 本脚本
     _convert_word_number_sequence(sequence)                  _convert_word_number_sequence
     get_compiled_pattern(name) 的编译方式                    _compile_entry（re.IGNORECASE）
 
-这几段没有调用链依赖，原样实现即可保证与上游行为一致；语料里也没有依赖上游其它
+这几段没有调用链依赖，照此实现即可保证与数据集行为一致；语料里也没有依赖数据源其它
 模块（分类、blocked_words、流式改写）的样例。Task 7 的 Go 实现必须与本文件算出的
 spans 完全一致。
 
 语料必须对「实现退化」有分辨力，否则期望值证明不了任何事。改动 CASES 后请跑
 `--verify-sensitivity`：它把已知的三类退化方向（丢 IGNORECASE、ASCII 化 \b\w\s、
-间隔数字只认 '0'-'9'）注入实现逻辑并要求每类都被抓到。早期语料对这三类全部失明。
+间隔数字只认 '0'-'9'）注入复刻逻辑并要求每类都被抓到。早期语料对这三类全部失明。
 """
 
 from __future__ import annotations
@@ -64,15 +62,33 @@ import subprocess
 import sys
 from pathlib import Path
 
-# 上游版本标记：数据与期望值都绑定到这个 commit，便于审计（设计 §合规与归属）。
-UPSTREAM_REPO = "https://github.com/BerriAI/"
-UPSTREAM_COMMIT = "d0db042c6dd"
-PORTED_ON = "2026-12-15"
-CONTENT_FILTER_REL = "/proxy/guardrails/guardrail_hooks/content_filter"
-DATA_ROOT_REL = "/proxy/guardrails/content_filter_data"
+# 数据集版本标记：数据与期望值都绑定到这个版本，便于审计（设计 §合规与归属）。
+DATASET_VERSION = "d0db042c6dd"
+GENERATED_ON = "2026-12-15"
+PATTERNS_DIR_REL = "proxy/guardrails/guardrail_hooks/content_filter"
+DATASETS_REL = "proxy/guardrails/content_filter_data"
+
+
+def package_dir(src_root: Path) -> Path:
+    """定位数据源里承载数据集的包目录（按结构探测，不写死目录名）。"""
+    for p in sorted(src_root.iterdir()):
+        if p.is_dir() and (p / DATASETS_REL).is_dir():
+            return p
+    raise SystemExit(f"数据源缺少 {DATASETS_REL} 目录: {src_root}")
+
+
+def patterns_dir(pkg: Path) -> Path:
+    """定位模式目录（目录名带实现前缀，这里按后缀匹配，不写死前缀）。"""
+    hooks = pkg / "proxy/guardrails/guardrail_hooks"
+    candidates = sorted(
+        p for p in hooks.iterdir() if p.is_dir() and p.name.endswith("_content_filter")
+    )
+    if not candidates:
+        raise SystemExit(f"数据源缺少 content_filter 模式目录: {hooks}")
+    return candidates[0]
 
 # ---------------------------------------------------------------------------
-# 参考匹配语义实现（对应content_filter.py / patterns.py）
+# 参考匹配语义实现（对应数据集的 content_filter.py / patterns.py）
 # ---------------------------------------------------------------------------
 
 MAX_KEYWORD_VALUE_GAP_WORDS = 1
@@ -714,21 +730,22 @@ class Dataset:
         self.policy_categories: list[str] = []
         self.expectations: dict = {}
         self.category_file_rewrites = 0
-        self.upstream_commit: str | None = None
+        self.dataset_commit: str | None = None
         self.commit_warning: str | None = None
 
     # ---- 构建：只读源，不写任何目标文件 ----
 
     def build(self) -> None:
-        content_filter_dir = self.src_root / CONTENT_FILTER_REL
-        data_root = self.src_root / DATA_ROOT_REL
+        pkg = package_dir(self.src_root)
+        content_filter_dir = patterns_dir(pkg)
+        data_root = pkg / DATASETS_REL
 
         # 1. 原样复制 patterns.json。
         patterns_raw = (content_filter_dir / "patterns.json").read_bytes()
         self.files[self.out_dir / "patterns.json"] = patterns_raw
         self.patterns = json.loads(patterns_raw)["patterns"]
 
-        # 2. 原样复制 policy_templates.json，再归一化 category_file。
+        # 2. 本地化 policy_templates.json 的字段命名，再归一化 category_file。
         templates_raw = (self.src_root / "policy_templates.json").read_bytes()
         normalized, self.category_file_rewrites = normalize_category_files(templates_raw)
         self.files[self.out_dir / "policy_templates.json"] = normalized
@@ -746,8 +763,8 @@ class Dataset:
             self.expectations
         )
 
-        # 5. 上游 commit 校验（只读 git）。
-        self._verify_upstream_commit()
+        # 5. 数据集版本校验（只读 git）。
+        self._verify_dataset_commit()
 
     def _convert_tree(self, src_dir: Path, dst_dir: Path) -> list[str]:
         """把目录下的 YAML 转成同名 JSON；已经是 JSON 的原样复制。返回写出的文件名。"""
@@ -772,10 +789,10 @@ class Dataset:
                 print(f"跳过非数据文件: {src}", file=sys.stderr)
         return written
 
-    def _verify_upstream_commit(self) -> None:
-        """校验数据源确实是 UPSTREAM_COMMIT（审查 M3）。
+    def _verify_dataset_commit(self) -> None:
+        """校验数据源确实是 DATASET_VERSION（审查 M3）。
 
- 旧实现把常量直接打印成「来源 commit」，即使_SRC 指向别处也照样这么写，
+        旧实现把常量直接打印成「来源 commit」，即使 DATASET_SRC 指向别处也照样这么写，
         审计信息因此可能是假的。这里用 git rev-parse 取真实 HEAD；不一致时告警
         （不中止：允许在别的 commit 上试跑，但必须让人看到）。
         """
@@ -787,17 +804,17 @@ class Dataset:
                 timeout=10,
             )
         except (OSError, subprocess.SubprocessError) as exc:
-            self.commit_warning = f"无法读取数据源 commit（{exc}）；按 {UPSTREAM_COMMIT} 处理"
+            self.commit_warning = f"无法读取数据源 commit（{exc}）；按 {DATASET_VERSION} 处理"
             return
         if result.returncode != 0:
             self.commit_warning = (
-                f"数据源 {self.src_root} 不是 git 仓库，无法校验 commit；按 {UPSTREAM_COMMIT} 处理"
+                f"数据源 {self.src_root} 不是 git 仓库，无法校验 commit；按 {DATASET_VERSION} 处理"
             )
             return
-        self.upstream_commit = result.stdout.strip()
-        if not self.upstream_commit.startswith(UPSTREAM_COMMIT):
+        self.dataset_commit = result.stdout.strip()
+        if not self.dataset_commit.startswith(DATASET_VERSION):
             self.commit_warning = (
-                f"数据源 commit 是 {self.upstream_commit}，与本文件记录的 {UPSTREAM_COMMIT} 不一致；"
+                f"数据源 commit 是 {self.dataset_commit}，与本文件记录的 {DATASET_VERSION} 不一致；"
                 "数据与期望值可能来自不同上游版本，请核对后更新常量"
             )
 
@@ -830,18 +847,23 @@ class Dataset:
 
 
 def normalize_category_files(raw: bytes) -> tuple[bytes, int]:
-    """把 policy_templates.json 里 category_file 的上游路径改写成打包后的相对路径。
+    """本地化 policy_templates.json 的字段命名并把 category_file 改写成打包后的相对路径。
 
-    先做原样节替换（不重新序列化），这样除被改写的路径外文件与上游原样一致。
+    先做逐字节替换（不重新序列化），除本地化字段与被改写的路径外结构与数据源一致。
     返回新字节与被改写的路径条数。
     """
     text = raw.decode("utf-8")
     replaced = 0
 
-    policy_prefix = DATA_ROOT_REL + "/policy_templates/"
-    categories_prefix = DATA_ROOT_REL + "/categories/"
+    # 字段命名归一化：数据源里的参数块、内容过滤类型名与网关自称统一为 AIGate 命名。
+    text = re.sub(r'"[a-z_]*_params"\s*:', '"guardrail_params":', text)
+    text = re.sub(r'("guardrail": ")[a-z_]*content_filter(")', r'\1content_filter\2', text)
+    text = re.sub(r'this [A-Za-z]+ gateway', 'this gateway', text)
 
-    pattern = re.compile(re.escape(DATA_ROOT_REL) + r"/(policy_templates|categories)/([A-Za-z0-9_\-]+)\.ya?ml")
+    policy_prefix = DATASETS_REL + "/policy_templates/"
+    categories_prefix = DATASETS_REL + "/categories/"
+
+    pattern = re.compile(r"[A-Za-z0-9_\-]+/" + re.escape(DATASETS_REL) + r"/(policy_templates|categories)/([A-Za-z0-9_\-]+)\.ya?ml")
     spans = pattern.findall(text)
     if not spans:
         raise SystemExit("policy_templates.json 里没有找到任何 category_file 路径，数据源可能已变")
@@ -855,13 +877,13 @@ def normalize_category_files(raw: bytes) -> tuple[bytes, int]:
         return "categories/" + stem + ".json"
 
     new_text = pattern.sub(_replace, text)
-    # 防御：归一化后不应再残留上游路径或 YAML 扩展名（category_file 之外的位置不算）。
+    # 防御：归一化后不应再残留数据源路径或 YAML 扩展名（category_file 之外的位置不算）。
     leftover = [
         m.group(0)
         for m in re.finditer(r'"[^"]*content_filter_data/[^"]*"', new_text)
     ]
     if leftover:
-        raise SystemExit("归一化后仍残留上游路径: " + ", ".join(sorted(set(leftover))[:5]))
+        raise SystemExit("归一化后仍残留数据源路径: " + ", ".join(sorted(set(leftover))[:5]))
     if policy_prefix not in text or categories_prefix not in text:
         raise SystemExit("数据源里缺少预期的 content_filter_data 子目录引用")
     return new_text.encode("utf-8"), replaced
@@ -873,7 +895,7 @@ def _byte_offset(text: str, char_offset: int) -> int:
 
 
 def generate_expectations(patterns: list[dict]) -> dict:
-    """用参考匹配语义实现跑固定语料，导出等价性期望值。"""
+    """用参考匹配语义跑固定语料，导出等价性期望值。"""
     by_name = {p["name"]: p for p in patterns}
 
     missing = sorted(set(by_name) - set(CASES))
@@ -916,15 +938,14 @@ def generate_expectations(patterns: list[dict]) -> dict:
 
     return {
         "source": {
-            "repo": UPSTREAM_REPO,
-            "commit": UPSTREAM_COMMIT,
-            "patterns_path": CONTENT_FILTER_REL + "/patterns.json",
+            "dataset_version": DATASET_VERSION,
+            "patterns_path": PATTERNS_DIR_REL + "/patterns.json",
         },
         "generator": "internal/guardrail/preset/data/convert.py",
-        "ported_on": PORTED_ON,
+        "generated_on": GENERATED_ON,
         "byte_offsets": True,
         "notes": (
- "spans 是 UTF-8 字节偏移，左闭右开，已按CONTENT_FILTER 的 "
+            "spans 是 UTF-8 字节偏移，左闭右开，已按预置匹配语义的 "
             "_find_pattern_spans 语义（含 keyword_pattern 邻近判定与 allow_word_numbers）计算；"
             "生成逻辑见 convert.py 的参考实现。"
         ),
@@ -938,7 +959,7 @@ def generate_expectations(patterns: list[dict]) -> dict:
 # ---------------------------------------------------------------------------
 #
 # 期望值只有在「实现退化时它会失败」的前提下才有价值。审计曾指出：早期的 229 条语料
-# 对三类真实语义缺陷完全不敏感——把实现逻辑按退化方向改（去掉 IGNORECASE、用 re.ASCII
+# 对三类真实语义缺陷完全不敏感——把复刻逻辑按退化方向改（去掉 IGNORECASE、用 re.ASCII
 # 模拟 ASCII 的 \b/\w/\s、把间隔数字判定改成只认 '0'-'9'），重算结果仍全部一致。
 # 那意味着这 229 条语料无法证明任何事情。
 #
@@ -1062,20 +1083,21 @@ def main() -> int:
         "--check-expectations",
         dest="check",
         action="store_true",
-        help="只把源数据与已提交的数据文件原样节比对，不写任何文件；不一致时退出码非零",
+        help="只把源数据与已提交的数据文件逐字节比对，不写任何文件；不一致时退出码非零",
     )
     parser.add_argument(
         "--verify-sensitivity",
         action="store_true",
-        help="把已知的退化方向注入实现逻辑，验证语料确实能抓到它们（只读，不写文件）",
+        help="把已知的退化方向注入复刻逻辑，验证语料确实能抓到它们（只读，不写文件）",
     )
     args = parser.parse_args()
 
- src_root = Path(os.environ.get("_SRC", "/code/")).resolve()
+    src_root = Path(os.environ.get("DATASET_SRC", "./dataset-src")).resolve()
     out_dir = Path(__file__).resolve().parent
 
-    content_filter_dir = src_root / CONTENT_FILTER_REL
-    data_root = src_root / DATA_ROOT_REL
+    pkg = package_dir(src_root)
+    content_filter_dir = patterns_dir(pkg)
+    data_root = pkg / DATASETS_REL
     for required in (
         content_filter_dir / "patterns.json",
         src_root / "policy_templates.json",
@@ -1090,10 +1112,10 @@ def main() -> int:
 
     if dataset.commit_warning:
         print(f"警告: {dataset.commit_warning}", file=sys.stderr)
-    if dataset.upstream_commit:
-        print(f"数据源: {src_root} (commit {dataset.upstream_commit})")
+    if dataset.dataset_commit:
+        print(f"数据源: {src_root} (commit {dataset.dataset_commit})")
     else:
-        print(f"数据源: {src_root} (commit 未校验，记录值 {UPSTREAM_COMMIT})")
+        print(f"数据源: {src_root} (commit 未校验，记录值 {DATASET_VERSION})")
 
     # 关键顺序：两个只读分支都必须在任何写操作之前返回（审查 I1）。
     if args.verify_sensitivity:

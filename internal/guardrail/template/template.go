@@ -112,9 +112,9 @@ type enrichmentSpec struct {
 
 // definition 是模板里的一条护栏定义。
 type definition struct {
-	GuardrailName string         `json:"guardrail_name"`
-	GuardrailParams guardrailParams  `json:"guardrail_params"`
-	GuardrailInfo map[string]any `json:"guardrail_info"`
+	GuardrailName   string          `json:"guardrail_name"`
+	GuardrailParams guardrailParams `json:"guardrail_params"`
+	GuardrailInfo   map[string]any  `json:"guardrail_info"`
 }
 
 // guardrailParams 覆盖 policy_templates.json 里出现的全部 7 个键。
@@ -236,7 +236,7 @@ type createGuardrailsFn func(context.Context, []model.Guardrail) error
 //
 // params 提供模板顶层 parameters 的值（如 brand_name）；modelID 只对带
 // llm_enrichment 的两个模板必填，复用裁判护栏的 ResolveChatModel 校验；
-// prefix 原样加在 guardrail_name 前，可用 name_prefix 避免与既有护栏撞名。
+// prefix 逐字加在 guardrail_name 前，可用 name_prefix 避免与既有护栏撞名。
 func Instantiate(
 	ctx context.Context, store *model.Store, id string, params map[string]string, modelID uint, prefix string,
 ) (*InstantiateResult, error) {

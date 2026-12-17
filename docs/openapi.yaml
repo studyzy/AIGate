@@ -583,7 +583,7 @@ paths:
         | 字段 | 类型 | 缺省 | 说明 |
         |---|---|---|---|
         | `store` | bool | `true` | 是否把本轮的累积对话落库。非布尔值 → 400 `invalid store`。 |
-        | `previous_response_id` | string | — | 以该 ID 的历史为前缀续接。行不存在或不属于本用户 → 404 `previous response not found`（两者原样节一致）。 |
+        | `previous_response_id` | string | — | 以该 ID 的历史为前缀续接。行不存在或不属于本用户 → 404 `previous response not found`（两者逐字节一致）。 |
         | `conversation` | string 或 `{"id": "..."}` | — | 以会话中最新完成的一行为前缀续接；会话尚无可用行时按新会话处理。与 `previous_response_id` 互斥 → 400 `previous_response_id and conversation are mutually exclusive`。 |
         | `background` | bool | `false` | 为 `true` 时立即返回 `queued` 对象，后台执行；`store` 恒为 `true`，显式 `store: false` → 400 `background requires store to be true`。非布尔值 → 400 `invalid background`。 |
 
@@ -6178,7 +6178,7 @@ components:
             - `"cost"`：窗口内 `SUM(cost_platform_nanos)` 与 `limit × 1_000_000_000` 比较，
               `limit` 是结算币种的**整单位金额**，上限 `9,223,372,036`。
 
-            写入时 `unit=token`（含空串）会被规范化为省略该键，故存量规则文本原样节不变。
+            写入时 `unit=token`（含空串）会被规范化为省略该键，故存量规则文本逐字节不变。
             429 响应的 `unit` / `currency` 告诉你本次拒绝的口径。
         global_token_quota_rules:
           type: string
@@ -8059,7 +8059,7 @@ components:
           description: '`llm_enrichment` 使用的 chat 模型'
         name_prefix:
           type: string
-          description: 原样前加在模板产出的护栏名前
+          description: 逐字前加在模板产出的护栏名前
 
     GuardrailInstantiateResult:
       type: object

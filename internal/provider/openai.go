@@ -250,8 +250,8 @@ func extractOpenAIUsage(data string, prev *Usage) *Usage {
 			TotalTokens      int `json:"total_tokens"`
 			CachedTokens     int `json:"cached_tokens"` // Moonshot/Kimi.
 			PromptDetails    struct {
-				CachedTokens        int `json:"cached_tokens"`         // OpenAI Chat Completions.
-				CacheWriteTokens    int `json:"cache_write_tokens"`    // OpenRouter.
+				CachedTokens        int `json:"cached_tokens"`      // OpenAI Chat Completions.
+				CacheWriteTokens    int `json:"cache_write_tokens"` // OpenRouter.
 				CacheCreationTokens int `json:"cache_creation_tokens"`
 			} `json:"prompt_tokens_details"`
 			InputDetails struct {

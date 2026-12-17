@@ -20,7 +20,7 @@
 
 - **全新安装**：直接导入 `sql/init.sql`，其中已包含上述三张表；不要另跑增量脚本。
 - **已部署实例（MySQL 不自动迁移）**：执行一次 `sql/20261214-guardrails.sql`。该文件是三段
-  `CREATE TABLE IF NOT EXISTS`，幂等，DDL 与设计 §6.1 原样一致
+  `CREATE TABLE IF NOT EXISTS`，幂等，DDL 与设计 §6.1 逐字一致
   （注意：该增量脚本与其余 `sql/2026*.sql` 一样只适用于 **0.2.x**；升级到 v0.3.0 的模型路由
   重构版本需用新版 `sql/init.sql` 全新安装，见 CHANGELOG）：
 

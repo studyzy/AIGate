@@ -47,7 +47,7 @@ import (
 const (
 	// guardrailNamesHeader 列出本次 pre_call 执行过的护栏名，逗号分隔、按护栏 ID 升序。
 	guardrailNamesHeader = "X-AIGate-Guardrails"
-	// guardrailOutcomeHeader 是结论确定时写出的最终裁决，取值与内部 Action 原样一致。
+	// guardrailOutcomeHeader 是结论确定时写出的最终裁决，取值与内部 Action 逐字一致。
 	guardrailOutcomeHeader = "X-AIGate-Guardrail-Outcome"
 )
 
@@ -216,7 +216,7 @@ func setGuardrailNamesHeader(h http.Header, dec *guardrail.Decision) {
 	h.Set(guardrailNamesHeader, strings.Join(names, ","))
 }
 
-// setGuardrailOutcomeHeader 写 X-AIGate-Guardrail-Outcome；取值与内部 Action 原样一致（§5.6）。
+// setGuardrailOutcomeHeader 写 X-AIGate-Guardrail-Outcome；取值与内部 Action 逐字一致（§5.6）。
 func setGuardrailOutcomeHeader(h http.Header, action guardrail.Action) {
 	h.Set(guardrailOutcomeHeader, string(action))
 }
@@ -804,7 +804,7 @@ func deliverGuardrailResponseLogCopy(s *guardrailSink, completeStreaming []strin
 // （post_call block 时为 400）进入用量行。
 //
 // 只有装配了护栏引擎、且当前 writer 是 guardrailSink 时才推迟；其余情形立即提交，
-// 与未接入护栏时原样一致。
+// 与未接入护栏时逐字一致。
 func (h *Handler) logUsageDeferred(
 	ctx context.Context,
 	w http.ResponseWriter,

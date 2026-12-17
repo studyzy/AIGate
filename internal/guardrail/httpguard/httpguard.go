@@ -11,8 +11,9 @@
 //
 //
 
-// Package httpguard 实现 http 护栏：按通用远程护栏契约对接第三方
-// 内容安全服务（设计 §内置护栏规格 4）。
+// Package httpguard 实现 http 护栏：按通用远程护栏契约对接第三方内容安全服务
+// （设计 §内置护栏规格 4）。请求/响应字段名按该契约固定，不随本仓库命名习惯改动，
+// 因此出站 JSON 里的标识字段沿用契约原名。
 //
 // 边界：
 //   - 出站只走 provider.DoSSRFProtectedRequest + provider.ReadUpstreamBody，
@@ -282,12 +283,12 @@ type requestData struct {
 // outbound 是通用远程护栏请求的契约形状。
 type outbound struct {
 	InputType          string            `json:"input_type"`
-	GuardrailCallID      string            `json:"litellm_call_id"`
-	GuardrailTraceID     string            `json:"litellm_trace_id"`
+	GuardrailCallID    string            `json:"litellm_call_id"`
+	GuardrailTraceID   string            `json:"litellm_trace_id"`
 	Texts              []string          `json:"texts"`
 	StructuredMessages []outboundMessage `json:"structured_messages"`
 	RequestData        requestData       `json:"request_data"`
-	GuardrailVersion     string            `json:"litellm_version"`
+	GuardrailVersion   string            `json:"litellm_version"`
 	Model              string            `json:"model"`
 }
 
@@ -388,12 +389,12 @@ func (k *kind) outboundFor(ctx context.Context, in *guardrail.EvalInput) *outbou
 	}
 	return &outbound{
 		InputType:          inputType(in),
-		GuardrailCallID:      in.RequestID,
-		GuardrailTraceID:     in.RequestID,
+		GuardrailCallID:    in.RequestID,
+		GuardrailTraceID:   in.RequestID,
 		Texts:              texts,
 		StructuredMessages: rows,
 		RequestData:        data,
-		GuardrailVersion:     version.Version,
+		GuardrailVersion:   version.Version,
 		Model:              in.Model,
 	}
 }

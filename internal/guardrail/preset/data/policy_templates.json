@@ -1295,7 +1295,7 @@
   {
     "id": "mcp-security-unregistered-server-block",
     "title": "MCP Security: Block Unregistered Servers",
- "description": "Blocks requests that reference MCP servers not registered on thisgateway. Prevents unauthorized tool access via unregistered MCP endpoints.",
+    "description": "Blocks requests that reference MCP servers not registered on this gateway. Prevents unauthorized tool access via unregistered MCP endpoints.",
     "icon": "ShieldCheckIcon",
     "iconColor": "text-red-500",
     "iconBg": "bg-red-50",

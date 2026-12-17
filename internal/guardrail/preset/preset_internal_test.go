@@ -34,12 +34,11 @@ import (
 // expectationFile 是期望值的结构，与 convert.py 的导出格式一一对应。
 type expectationFile struct {
 	Source struct {
-		Repo         string `json:"repo"`
-		Commit       string `json:"commit"`
-		PatternsPath string `json:"patterns_path"`
+		DatasetVersion string `json:"dataset_version"`
+		PatternsPath   string `json:"patterns_path"`
 	} `json:"source"`
 	Generator    string `json:"generator"`
-	PortedOn     string `json:"ported_on"`
+	GeneratedOn  string `json:"generated_on"`
 	ByteOffsets  bool   `json:"byte_offsets"`
 	PatternCount int    `json:"pattern_count"`
 	Patterns     []struct {
@@ -70,8 +69,8 @@ func loadExpectations(t *testing.T) *expectationFile {
 // TestPresetMatchesExpectations 逐条比对全部 85 条预置的命中区间。
 func TestPresetMatchesExpectations(t *testing.T) {
 	exp := loadExpectations(t)
-	if exp.Source.Commit != "d0db042c6dd" {
-		t.Errorf("期望值来源 commit = %q, want d0db042c6dd", exp.Source.Commit)
+	if exp.Source.DatasetVersion != "d0db042c6dd" {
+		t.Errorf("期望值数据集版本 = %q, want d0db042c6dd", exp.Source.DatasetVersion)
 	}
 	if !exp.ByteOffsets {
 		t.Error("期望值声明 spans 不是字节偏移")
@@ -569,7 +568,7 @@ func TestProvenanceFiles(t *testing.T) {
 }
 
 // TestPythonSemanticsParity 覆盖 Go 与 Python re 之间三处容易被忽略的语义差异。
-// 这些用例全部来自「Go 实现与 Python 实现实现」的差分对比（8.5 万条随机语料，
+// 这些用例全部来自「Go 实现与 Python 复刻实现」的差分对比（8.5 万条随机语料，
 // 见 data/README.md 的等价性说明）：下面的每一条都曾在某一版实现里不一致。
 func TestPythonSemanticsParity(t *testing.T) {
 	cases := []struct {
@@ -640,7 +639,7 @@ func TestBranchBoundaryInvariants(t *testing.T) {
 }
 
 // TestMatcherMetadata 钉住 /kinds 与 /presets 需要的两个导出元数据：
-// description 与 patterns.json 原样一致，Contextual() 恰好覆盖 21 条上下文型。
+// description 与 patterns.json 逐字一致，Contextual() 恰好覆盖 21 条上下文型。
 func TestMatcherMetadata(t *testing.T) {
 	entries, err := loadPatterns()
 	if err != nil {

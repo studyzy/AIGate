@@ -13,7 +13,8 @@
 
 package guardrail
 
-// 本文件是流式 SSE 累积器与响应侧流式模式裁决的白盒用例（设计 §5.4、§与// 实现的对账第 6/7 条）。白盒是因为 NewAccumulator 返回的解析器选择、8 MiB 截断
+// 本文件是流式 SSE 累积器与响应侧流式模式裁决的白盒用例（设计 §5.4）。
+// 白盒是因为 NewAccumulator 返回的解析器选择、8 MiB 截断
 // 与 Engine.StreamModeFor 的快照期白名单都只在包内可见。
 
 import (

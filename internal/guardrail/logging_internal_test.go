@@ -74,7 +74,7 @@ func detailOf(t *testing.T, r model.GuardrailRun) map[string]any {
 	return detail
 }
 
-// TestLoggingContracts 钉住 brief 的原样接口：两个快照结构与队列容量。
+// TestLoggingContracts 钉住 brief 的逐字接口：两个快照结构与队列容量。
 func TestLoggingContracts(t *testing.T) {
 	if LoggingOnlyQueueSize != 256 {
 		t.Errorf("LoggingOnlyQueueSize = %d, want 256", LoggingOnlyQueueSize)
@@ -196,7 +196,7 @@ func TestSubmitAfterSurfaceRelease(t *testing.T) {
 	_ = surface
 }
 
-// judgeLikeEvaluate 实现裁判护栏对两侧的取文方式（llmjudge.textUnderReview）：
+// judgeLikeEvaluate 复刻裁判护栏对两侧的取文方式（llmjudge.textUnderReview）：
 // request 取末尾连续 user 块，response 拼全部 Texts。
 func judgeLikeEvaluate(in *EvalInput) (*Verdict, error) {
 	var text string
