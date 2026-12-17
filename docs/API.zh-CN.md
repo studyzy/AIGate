@@ -377,7 +377,7 @@ curl http://127.0.0.1:8080/v1/messages \
 | `data[].max_input_tokens` | integer | 派生的输入上限：`context_window - max_output_tokens`，未配输出上限时取 `context_window`；减法结果 `<= 0` 或未配置时省略。这是**派生值**，不是上游数字的透传。 |
 | `data[].input` / `data[].input_modalities` | string[] | `supports_image` 为 true 时 `["text","image"]`，否则 `["text"]`。 |
 | `data[].output_modalities` | string[] | 恒为 `["text"]`。 |
-| `data[].mode` | string | 恒为 `"chat"`。嵌入模型同样以 `"chat"` 出现：下游服务模型行（`model_type='down'`）的 `protocol_type` 恒为空串、不保存上游协议，网关无法在不额外按行查上游的情况下标成 `"embedding"`；请按模型名区分。 |
+| `data[].mode` | string | 由该下游模型的候选上游协议族推导：任一候选为嵌入族（`openai-embeddings`）→ `"embedding"`；否则任一候选为决策族（`openai-decisions` / `systemone`）→ `"decisions"`；其余（含没有候选边）→ `"chat"`。下游行本身不保存上游协议，`mode` 每次请求按 `ai_model_targets` 边的候选上游计算。 |
 | `data[].effort.supported_levels` | string[] | `effort_levels` 去掉 `none`；未配置、或只配了 `none`（过滤后无可下发档位）时省略。 |
 | `data[].supported_reasoning_levels` / `data[].reasoning.supported_efforts` | string[] | `effort_levels` 去掉 `minimal`（保留 `none` 作为关闭开关）；未配置或过滤后无档位时省略。 |
 
@@ -1129,10 +1129,16 @@ curl -X PUT http://127.0.0.1:8080/admin/provider-models/1 \
 | `{"ok": false, "error_kind": "…", "message": "…"}` | `error_kind` 与连通性探测同一枚举。 |
 
 成功时还会返回 `model_info`：解析后的能力真值形状数组（`id`，以及可选的 `name`、
-`context_window`、`max_output_tokens`、`supports_image`、`effort_levels`），与 `models` 一一对应、
+`context_window`、`max_output_tokens`、`supports_image`、`effort_levels`、`mode`），与 `models` 一一对应、
 顺序一致；只包含上游确实声明过的字段，上游只给 id 时每项也只有 `id`。`models` 仍是
 `string[]`，失败响应不变。解析器同时接受 DeepSeek 标准格式、能力字段格式以及
 OpenAI / Anthropic / Gemini 的老形状，把各路别名归一到这一套字段。
+
+`mode` 取自上游模型项的 `mode`（别名优先级 `mode` > `model_info.mode` > `architecture.mode`），
+只保留 `chat` / `embedding` / `decisions` 三种；LiteLLM 的 `evaluation` 归一为 `decisions`，
+缺失或未知值省略该字段（如 LiteLLM 返回的无 `mode` 模型）。新建供应商时，控制台按此字段自动
+选择模型协议：`embedding` → `openai-embeddings`，`decisions` → `openai-decisions`，其余沿用
+表单选择的协议。
 
 出站请求复用数据面 SSRF 防护：私网/回环地址默认放行，启动加 `-allow-private-upstreams=false` 收紧后才会被拦截，归类为 `network_unreachable`。
 
@@ -2781,6 +2787,12 @@ MySQL 表（`guardrails`、`guardrail_bindings`、`guardrail_runs`）；部署�
 
 四个已注册类型：`keyword`（本地关键词/正则）、`llm_judge`（LLM 裁判）、
 `decision_model`（决策模型）、`http`（通用远程 HTTP 护栏）。
+
+`keyword` 的规则动作接受 `block` / `mask` / `log` / `tokenize`。`tokenize` 把命中片段替换为可逆令牌
+（`[[AIGATE_PII:<TYPE>:<16 hex>]]`）后再转发上游，并在响应里还原；映射存在内存或 Redis
+（`-redis-url`），经主密钥加密。作用域 = 虚拟密钥 + 可选会话标识（`X-AIGate-Session-Id` 头优先，
+`metadata.session_id` 次之并在转发前剥离）。未配主密钥或存储失败时 `tokenize` 降级为不可逆的
+`mask_tag`。请求/响应日志与回调记录掩码片段（如 `ab****om`），不落原文。
 
 **护栏对象**（列表、详情、创建与更新的响应）：
 

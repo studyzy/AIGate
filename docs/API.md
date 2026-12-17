@@ -365,7 +365,7 @@ curl http://127.0.0.1:8080/v1/messages \
 
 ### GET /v1/models
 
-Every entry carries `"mode": "chat"`, including embedding models: downstream service-model rows (`model_type='down'`, `protocol_type` is always empty) do not store the upstream protocol, so the gateway cannot label an entry as `"embedding"` without an extra per-row upstream lookup. Callers distinguish embedding models by model name.
+`mode` is derived from the protocol family of the service model's candidate upstreams: any candidate in the embedding family (`openai-embeddings`) → `"embedding"`; otherwise any candidate in the decision family (`openai-decisions` / `systemone`) → `"decisions"`; otherwise (including no candidate edges) → `"chat"`. Downstream rows do not store an upstream protocol; `mode` is computed per request from the `ai_model_targets` edges.
 
 List the models available to the presented key, in OpenAI list format.
 
@@ -390,7 +390,7 @@ List the models available to the presented key, in OpenAI list format.
 | `data[].max_input_tokens` | integer | Derived input ceiling: `context_window - max_output_tokens`, or `context_window` when the output limit is absent. Omitted when the subtraction is `<= 0` or nothing is configured. This is a **derived** value, not a pass-through of an upstream number. |
 | `data[].input` / `data[].input_modalities` | string[] | `["text","image"]` when `supports_image`, otherwise `["text"]`. |
 | `data[].output_modalities` | string[] | Always `["text"]`. |
-| `data[].mode` | string | Always `"chat"`; the gateway only forwards conversation requests. |
+| `data[].mode` | string | Derived from candidate upstream protocol families: `"embedding"`, `"decisions"`, or `"chat"` (default, including no candidates). |
 | `data[].effort.supported_levels` | string[] | `effort_levels` without `none`; omitted when unconfigured or when only `none` was configured (nothing left to advertise). |
 | `data[].supported_reasoning_levels` / `data[].reasoning.supported_efforts` | string[] | `effort_levels` without `minimal` (`none` stays as the off switch); omitted when unconfigured or when filtering leaves no level. |
 
@@ -1166,11 +1166,18 @@ The result follows the connectivity convention — always HTTP `200`, with succe
 
 On success the body also carries `model_info`: an array of the parsed capability truth shape
 (`id`, and optionally `name`, `context_window`, `max_output_tokens`, `supports_image`,
-`effort_levels`), one entry per id in `models` and in the same order. Only fields the upstream
+`effort_levels`, `mode`), one entry per id in `models` and in the same order. Only fields the upstream
 actually declared appear; an upstream that returns bare ids yields entries with only `id`.
 `models` stays a `string[]`, and the failure body is unchanged. The parser accepts DeepSeek-style
 and capability-rich listings as well as the legacy OpenAI / Anthropic / Gemini shapes, normalising
 their aliases into this shape.
+
+`mode` comes from the upstream model entry's `mode` (alias priority `mode` > `model_info.mode` >
+`architecture.mode`) and is normalised to `chat` / `embedding` / `decisions`: LiteLLM's
+`evaluation` maps to `decisions`, and missing or unknown values omit the field (e.g. LiteLLM
+entries without a `mode`). When creating a provider in the console, this field selects the model
+protocol automatically: `embedding` → `openai-embeddings`, `decisions` → `openai-decisions`, and
+anything else keeps the protocol chosen in the form.
 
 Outbound requests use the data-plane SSRF protection: private/loopback targets are allowed by default; with `-allow-private-upstreams=false` they are blocked and reported as `network_unreachable`.
 
@@ -2971,6 +2978,14 @@ on the current instance; other instances converge within the 30 s snapshot TTL.
 
 Four kinds are registered: `keyword` (local keywords/regex), `llm_judge` (LLM judge),
 `decision_model` (decision model) and `http` (generic remote HTTP guardrail).
+
+`keyword` rules accept `block` / `mask` / `log` / `tokenize`. `tokenize` replaces matched
+spans with reversible tokens (`[[AIGATE_PII:<TYPE>:<16 hex>]]`) before forwarding and restores
+them in the response; mappings live in memory or Redis (`-redis-url`), encrypted with the
+master key. Scope is the virtual key plus an optional session id from `X-AIGate-Session-Id`
+(header precedence) or `metadata.session_id` (stripped before forwarding). Without a master
+key, or on storage errors, `tokenize` degrades to the irreversible `mask_tag`. Request and
+response logs/callbacks record masked PII fragments (`ab****om`) instead of raw text.
 
 **Guardrail object** (returned by the list, detail, create and update routes):
 

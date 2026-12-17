@@ -326,6 +326,8 @@ paths:
 
   /v1/chat/completions:
     post:
+      parameters:
+        - $ref: '#/components/parameters/SessionIdHeader'
       tags: [data-plane]
       summary: OpenAI 兼容的对话补全（流式 / 非流式）
       description: |
@@ -543,6 +545,8 @@ paths:
 
   /v1/messages:
     post:
+      parameters:
+        - $ref: '#/components/parameters/SessionIdHeader'
       tags: [data-plane]
       summary: Anthropic Messages 入站（文本 / 工具 / 图片，流式 / 非流式）
       description: |
@@ -612,6 +616,8 @@ paths:
 
   /v1/responses:
     post:
+      parameters:
+        - $ref: '#/components/parameters/SessionIdHeader'
       tags: [data-plane]
       summary: OpenAI Responses 入站（有状态 / 无状态，流式 / 非流式）
       description: |
@@ -1050,6 +1056,10 @@ paths:
                             type: string
                             enum: [none, minimal, low, medium, high, xhigh, max]
                           description: 支持的 reasoning_effort 等级（升序）
+                        mode:
+                          type: string
+                          enum: [chat, embedding, decisions]
+                          description: 上游声明的模型类型；evaluation 归一为 decisions，缺失或未知值时省略
                       required: [id]
                   error_kind:
                     type: string
@@ -4238,6 +4248,17 @@ components:
       schema:
         type: string
 
+    SessionIdHeader:
+      name: X-AIGate-Session-Id
+      in: header
+      required: false
+      description: |
+        可逆令牌化的会话级映射作用域标识（1–128 字节）。缺失时退化为单请求作用域。
+        须由调用方生成不可猜测的值且不得跨用户复用（同密钥下知道该值即可共享映射）。
+        也可通过 body 的 metadata.session_id 传入（转发前会被剥离）。
+      schema:
+        type: string
+
   responses:
     BadRequest:
       description: 请求体或参数非法
@@ -4598,8 +4619,8 @@ components:
                 description: 恒为 `["text"]`
               mode:
                 type: string
-                enum: [chat]
-                description: 恒为 `chat`
+                enum: [chat, embedding, decisions]
+                description: 由下游服务模型候选上游的协议族推导：嵌入族 → `embedding`、决策族（openai-decisions / systemone）→ `decisions`，其余（含无候选边）→ `chat`
               effort:
                 type: object
                 description: 未配置或无可下发档位时省略
@@ -8108,6 +8129,11 @@ components:
           type: string
         actions:
           type: array
+          items:
+            type: string
+        rule_actions:
+          type: array
+          description: 规则级合法动作（keyword 为 block/mask/log/tokenize）
           items:
             type: string
         supports_mask:

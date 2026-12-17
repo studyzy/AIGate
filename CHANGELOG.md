@@ -68,9 +68,26 @@ affected tables) and SQLite picks the schema up through AutoMigrate.
   non-embedding models, `guardrail` chat-model resolution and admin model connectivity probes
   are protocol-family aware (embedding models are probed via `/embeddings`), and changing
   `model_type` across families (chat ↔ embedding ↔ decision) is blocked while a manual
-  target references the model. `GET /v1/models` keeps `"mode": "chat"` for embedding models
-  (downstream rows do not carry the upstream protocol), and request-log/callback capture
-  does not include `/v1/embeddings`.
+  target references the model, and request-log/callback capture does not include `/v1/embeddings`.
+- **Model `mode` (`chat` / `embedding` / `decisions`).** `POST /admin/provider-models/discover`
+  now parses the upstream `mode` of each model (`mode` > `model_info.mode` > `architecture.mode`,
+  LiteLLM's `evaluation` normalised to `decisions`, unknown/missing omitted) and returns it as
+  `model_info[].mode`. The provider drawer maps it on import: `embedding` creates
+  `openai-embeddings` models, `decisions` creates `openai-decisions` models, everything else
+  keeps the form's protocol; the protocol select no longer offers `systemone` for new models
+  (existing `systemone` models stay editable; the protocol remains accepted by the API and
+  `/v1/systemone`). `GET /v1/models` now derives `data[].mode` from the service model's
+  candidate upstream protocol families (embedding → `embedding`, decision → `decisions`,
+  otherwise `chat`, including models with no candidates) instead of always `"chat"`.
+- **Reversible PII tokenization (guardrails).** `keyword` rules accept a new `tokenize`
+  action: matched spans are replaced with `[[AIGATE_PII:<TYPE>:<16 hex>]]` tokens before
+  reaching the upstream model and restored in responses (streaming SSE included, including
+  Responses `*.done` / `completed` events). Mappings live in memory or Redis (`-redis-url`),
+  encrypted with the master key; scope is the virtual key plus an optional session id from
+  `X-AIGate-Session-Id` or `metadata.session_id` (stripped before forwarding). Degrades to
+  the irreversible `mask_tag` when the master key is missing or storage fails. Request and
+  response logs/callbacks (including Langfuse) now record masked PII fragments
+  (first 2 + `****` + last 2 runes) instead of raw text.
 - **All-models key bindings.** Administrators can bind a key to `service_model_id: 0` through
   `bindings` on `POST /admin/keys` and `PUT /admin/keys/{id}`: a runtime wildcard over every
   enabled downstream service model, so models added later become usable without re-binding.
