@@ -148,7 +148,7 @@ func (h *Handler) handleResponses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 回显口径：响应体、response_states.request_model 与 lifecycle 的 GET 回显一律用下游名
-	// （service_models.name），而不是客户端的原始拼写——归一化后大小写/分隔符可能不同，
+	// （ai_model.name），而不是客户端的原始拼写——归一化后大小写/分隔符可能不同，
 	// 回显它会让「请求什么就回什么」在客户端看来是另一个模型。此处覆盖一次，后续所有
 	// 落库与回显路径（含 background）都取这个值。
 	if resolved.ServiceModelName != "" {

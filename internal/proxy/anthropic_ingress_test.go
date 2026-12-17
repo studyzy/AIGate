@@ -290,7 +290,7 @@ func TestAnthropicIngress_ConversionNonStreaming(t *testing.T) {
 	if !strings.HasPrefix(msg.ID, "msg_") {
 		t.Fatalf("response id = %q, want msg_ prefix", msg.ID)
 	}
-	// 回显下游名（service_models.name），与直通路径和 chat 路径同一口径（设计 §7）。
+	// 回显下游名（ai_model.name），与直通路径和 chat 路径同一口径（设计 §7）。
 	if msg.Model != "mock-gpt" {
 		t.Fatalf("response model = %q, want the downstream name %q", msg.Model, "mock-gpt")
 	}

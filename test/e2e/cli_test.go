@@ -100,8 +100,8 @@ func TestE2E_CLI_ClosedLoop(t *testing.T) {
 		}
 	})
 
-	// 2. provider-models create --data @file：解析 id，并直连数据库断言 provider_models 落库。
-	t.Run("2. provider-models create and the row exists in provider_models", func(t *testing.T) {
+	// 2. provider-models create --data @file：解析 id，并直连数据库断言 ai_model 落库。
+	t.Run("2. provider-models create and the row exists in ai_model", func(t *testing.T) {
 		file := cliDataFile(t, "model.json", map[string]any{
 			"provider":   "mock",
 			"model_id":   cliModelID,
@@ -120,11 +120,11 @@ func TestE2E_CLI_ClosedLoop(t *testing.T) {
 		modelRowID = created.ID
 
 		var stored string
-		if err := db.QueryRow(`SELECT model_id FROM provider_models WHERE id = ?`, modelRowID).Scan(&stored); err != nil {
-			t.Fatalf("failed to read provider_models row %d directly: %v", modelRowID, err)
+		if err := db.QueryRow(`SELECT model_id FROM ai_model WHERE id = ?`, modelRowID).Scan(&stored); err != nil {
+			t.Fatalf("failed to read ai_model row %d directly: %v", modelRowID, err)
 		}
 		if stored != cliModelID {
-			t.Errorf("provider_models.model_id expected %q, got %q", cliModelID, stored)
+			t.Errorf("ai_model.model_id expected %q, got %q", cliModelID, stored)
 		}
 
 		// 数据面请求的是下游名：CLI 建完上游后，再经 CLI 建下游名与关联边。

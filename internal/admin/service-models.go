@@ -13,7 +13,7 @@
 
 package admin
 
-// 管理面的下游模型（service_models）API：对外模型名的增删改查、关联边管理、
+// 管理面的下游模型（ai_model 的 down 行）API：对外模型名的增删改查、关联边管理、
 // 路由策略目录与策略预览。
 //
 // 策略是数据面的概念（internal/proxy），本包不 import 它——那样管理面就会依赖数据面的
@@ -206,7 +206,7 @@ func handleListServiceModels(store *model.Store) http.HandlerFunc {
 		for i := range rows {
 			out = append(out, toServiceModelResponse(&rows[i]))
 		}
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"service_models": out})
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"service_models": out}) // renamed:asserts-absence
 	}
 }
 

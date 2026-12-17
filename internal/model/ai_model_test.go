@@ -58,7 +58,7 @@ func TestAIModelTableShape(t *testing.T) {
 			t.Errorf("ai_model lacks column %s", col)
 		}
 	}
-	for _, old := range []string{"provider_models", "service_models"} {
+	for _, old := range []string{"provider_models", "service_models"} { // renamed:asserts-absence
 		if modelTableExists(t, store, old) {
 			t.Errorf("legacy table %s still exists", old)
 		}

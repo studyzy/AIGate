@@ -13,7 +13,7 @@
 
 package proxy
 
-// 本文件实现 simple-shuffle 策略：按路由实例（service_models）的 routing_strategy_args
+// 本文件实现 simple-shuffle 策略：按路由实例（ai_model）的 routing_strategy_args
 // 里的权重对候选做加权随机。权重按 provider_model_id 配置，未列出的候选使用 default_weight。
 
 import (

@@ -273,7 +273,7 @@ func seedServiceRoute(t *testing.T, store *model.Store, keyID uint, providerMode
 
 // primary 返回一个上游模型 ID，作为 mustCreateKey 的绑定入参。
 //
-// 第二个参数已无语义（候选顺序由 service_model_targets 的 (priority, provider_model_id)
+// 第二个参数已无语义（候选顺序由 ai_model_targets 的 (priority, provider_model_id)
 // 决定，不再来自密钥绑定的 sort_order）；保留签名只为让既有调用点保持逐字可读。
 func primary(providerModelID uint, _ int) uint { return providerModelID }
 

@@ -44,7 +44,7 @@ func TestProviderModelHasNoSecretColumns(t *testing.T) {
 }
 
 // TestSchemaHasNoLegacyBindingTable 断言旧绑定表实体已不存在：密钥与模型的绑定只剩
-// api_key_service_models（可见性）与 service_model_targets（路由边）。
+// api_key_service_models（可见性）与 ai_model_targets（路由边）。
 func TestSchemaHasNoLegacyBindingTable(t *testing.T) {
 	_, dsn := newTestStoreAt(t)
 	db := openReadDB(t, dsn)

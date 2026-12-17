@@ -79,7 +79,7 @@ type selfKeyListResponse struct {
 
 // m3bImportPayload 构造 M3b 的导入载荷（五段业务实体 + 分组 + 用户）。
 //
-// 处理顺序：groups → users → credentials → provider_models → service_models → targets → keys。
+// 处理顺序：groups → users → credentials → provider-models → service-models → targets → keys。
 // 引用一律按名字（credential/service_model/provider+model_id），因此这里不需要预知自增 ID。
 //
 // 注意 decision 是当前唯一已注册的路由策略，且要求 decision_model_id 指向决策协议模型；
@@ -104,7 +104,7 @@ func m3bImportPayload(dryRun bool, upstreamURL string) map[string]any {
 				"enabled": true,
 			},
 		},
-		"provider_models": []map[string]any{
+		"provider_models": []map[string]any{ // renamed:asserts-absence
 			{
 				"provider": "mock", "model_id": "m3b-legacy", "model_name": "m3b-legacy",
 				"url": upstreamURL + "/v1", "credential": "m3b-legacy-cred",
@@ -116,7 +116,7 @@ func m3bImportPayload(dryRun bool, upstreamURL string) map[string]any {
 				"model_type": "openai-decisions", "quota_day": -1, "enabled": true,
 			},
 		},
-		"service_models": []map[string]any{
+		"service_models": []map[string]any{ // renamed:asserts-absence
 			{
 				"name": "m3b-legacy", "enabled": true, "routing_strategy": "decision",
 				// 站点级决策模型引用：这里填一个不存在的 ID 也能通过（ValidateConfig 只做
@@ -135,7 +135,7 @@ func m3bImportPayload(dryRun bool, upstreamURL string) map[string]any {
 			{
 				"name": "m3b-legacy-key", "user": "m3b-u", "group": "m3b-g", "max_tokens": 0,
 				"token":          legacyTokenE2E,
-				"service_models": []string{"m3b-legacy"},
+				"service_models": []string{"m3b-legacy"}, // renamed:asserts-absence
 			},
 		},
 	}
@@ -601,11 +601,11 @@ func TestE2E_Admin_CredentialAndImport(t *testing.T) {
 				t.Errorf("credentials.secrets_json contains plaintext: %q", secrets)
 			}
 
-			// provider_models 上根本没有密钥列（双通道删除后密钥只在凭据里）。
+			// ai_model 上根本没有密钥列（双通道删除后密钥只在凭据里）。
 			// 直接问 schema 要列清单，比「读到空串」更强：列要是回来了就会红。
 			for _, gone := range []string{"api_key", "user_key_required"} { // renamed:asserts-absence
-				if tableHasColumn(t, db, "provider_models", gone) {
-					t.Errorf("provider_models still carries the removed secret column %q", gone)
+				if tableHasColumn(t, db, "ai_model", gone) {
+					t.Errorf("ai_model still carries the removed secret column %q", gone)
 				}
 			}
 		},
@@ -617,7 +617,7 @@ func TestE2E_Admin_CredentialAndImport(t *testing.T) {
 		func(t *testing.T) {
 			tables := []string{
 				"user_groups", "users", "credentials",
-				"provider_models", "service_models", "service_model_targets", "api_keys",
+				"ai_model", "ai_model_targets", "api_keys",
 			}
 			before := make(map[string]int, len(tables))
 			for _, tb := range tables {
@@ -643,8 +643,7 @@ func TestE2E_Admin_CredentialAndImport(t *testing.T) {
 				}
 			}
 
-			// 正式导入：counted 的 7 张表各新建至少一条
-			// （groups/users/credentials/provider_models×2/service_models/targets/keys）。
+			// 正式导入：counted 的 6 张表各新建至少一条（groups/users/credentials/ai_model/ai_model_targets/keys）。
 			status, body = doRequest(t, http.MethodPost, gw.baseURL+"/admin/import", adminAuth,
 				mustJSON(t, m3bImportPayload(false, openAIMock.URL())))
 			if status != http.StatusOK {
@@ -1070,7 +1069,7 @@ func TestE2E_Admin_ModelsAndForwardingFixture(t *testing.T) {
 				got.Body,
 			)
 		}
-		// 上游收到的是 provider_models.model_id（部署里的原始模型名）。
+		// 上游收到的是 ai_model.model_id（部署里的原始模型名）。
 		if upstreamReq.Model != openAIModelID {
 			t.Errorf(
 				"the model received by the upstream should be %q, got %q (request body: %s)",
@@ -1234,7 +1233,7 @@ func m2CreateGroup(t *testing.T, baseURL, adminAuth, name, rules string) int64 {
 }
 
 // m2CreateKey 经 aigatectl 创建一把绑定下游模型的密钥，返回 (id, 一次性明文 token)。
-// serviceModelID 是下游名（service_models）的 id：绑定只表达可见性，与上游无关。
+// serviceModelID 是下游名（ai_model 的 down 行）的 id：绑定只表达可见性，与上游无关。
 func m2CreateKey(t *testing.T, baseURL, adminAuth string, ownerID, groupID, serviceModelID int64) (int64, string) {
 	t.Helper()
 	payload := map[string]any{
@@ -1291,7 +1290,7 @@ func m3bCreateSelfKey(t *testing.T, baseURL, userToken string, serviceModelID in
 // TestE2E_Admin_AutoServiceModelFlow 覆盖「创建上游模型即自动生成路由实例」的端到端链路：
 // 新建 provider model 后，GET /admin/service-models 能读到 provider/model_id 且策略默认为
 // simple-shuffle；其 targets 恰好 1 条 auto_created=true 的自动候选边，且边上不带 weight
-// （权重只存在 service_models.routing_strategy_args）；随后经该自动路由实例发起的 chat
+// （权重只存在 ai_model.routing_strategy_args）；随后经该自动路由实例发起的 chat
 // 请求成功，写入 routing_strategy_args.weights 后再次请求仍然成功。
 func TestE2E_Admin_AutoServiceModelFlow(t *testing.T) {
 	bin := requireEnv(t, envBinKey)
@@ -1324,7 +1323,7 @@ func TestE2E_Admin_AutoServiceModelFlow(t *testing.T) {
 				ID              int64  `json:"id"`
 				Name            string `json:"name"`
 				RoutingStrategy string `json:"routing_strategy"`
-			} `json:"service_models"`
+			} `json:"service_models"` // renamed:asserts-absence
 		}
 		adminCLI(t, cliBin, gw.baseURL, &list, "service-models", "list")
 
@@ -1379,7 +1378,7 @@ func TestE2E_Admin_AutoServiceModelFlow(t *testing.T) {
 		if !autoCreated {
 			t.Errorf("the auto target should have auto_created=true, response: %s", body)
 		}
-		// 权重只存在 service_models.routing_strategy_args 里：候选边不得出现 weight 字段。
+		// 权重只存在 ai_model.routing_strategy_args 里：候选边不得出现 weight 字段。
 		if _, ok := target["weight"]; ok {
 			t.Errorf("the auto target must not expose a weight field, response: %s", body)
 		}

@@ -773,7 +773,7 @@ func TestResponsesIngress_StreamingPassthrough(t *testing.T) {
 
 // TestResponsesState_RequestModelIsDownstreamName：客户端用**归一化后的另一种拼写**
 // （小写 + 不同分隔符）请求下游名时，落库的 request_model 与回包的 model 都必须是
-// service_models.name 的原样值，而不是客户端的原始拼写。
+// ai_model.name 的原样值，而不是客户端的原始拼写。
 //
 // 为什么必须钉住：responses_lifecycle 的 GET 直接回显 request_model 作为 out["model"]，
 // 若它写的是客户端拼写，同一份响应在 POST 与后续 GET 上会给出两个不同的 model 值，

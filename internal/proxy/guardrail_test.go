@@ -772,7 +772,7 @@ func TestGuardrailWebhookEvents(t *testing.T) {
 }
 
 // TestGuardrailWebhookEventEchoesDownstreamName：webhook 事件的 data.model 按回显口径
-// 报下游名 service_models.name，而不是上游 model_id（设计 §7 / 裁决 38）。
+// 报下游名 ai_model.name，而不是上游 model_id（设计 §7 / 裁决 38）。
 func TestGuardrailWebhookEventEchoesDownstreamName(t *testing.T) {
 	e, eng := newGuardrailEnv(t, respondConstantJSON(http.StatusOK, okChatBodyHello))
 	capture := installGuardrailEventCapture(t, e)

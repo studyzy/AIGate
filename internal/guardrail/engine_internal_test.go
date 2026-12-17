@@ -184,7 +184,7 @@ func testSurface(texts ...string) *contractSurface {
 
 // testModelID / testKeyID 是 testMeta 使用的固定目标 ID。
 // 绑定行有外键式校验（Store 会查目标是否存在），因此测试必须先建出这两行：
-// scope=model 的目标是下游 service_models.id（裁决 37），scope=key 的是 api_keys.id。
+// scope=model 的目标是下游 ai_model.id（裁决 37），scope=key 的是 api_keys.id。
 const (
 	testModelID = 100
 	testKeyID   = 200

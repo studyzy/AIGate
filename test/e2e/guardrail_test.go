@@ -45,7 +45,7 @@ const (
 var guardrailRequestIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 // postGuardrailChat 以指定下游名向数据面发一次非流式 chat 请求，返回状态码、响应头与响应体。
-// 下游名由用例在准备阶段生成（service_models.name_key 全局唯一），故作为参数传入。
+// 下游名由用例在准备阶段生成（ai_model.name_key 全局唯一），故作为参数传入。
 func postGuardrailChat(t *testing.T, baseURL, apiKey, model, content string) (int, http.Header, []byte) {
 	t.Helper()
 

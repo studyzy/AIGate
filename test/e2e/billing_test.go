@@ -667,7 +667,7 @@ func TestE2E_Billing_ModelCurrencyEmptyUsesPriceCurrency(t *testing.T) {
 // TestE2E_Billing_ModelCapabilitiesInModelList 验证四个能力字段能经管理面往返，
 // 并在数据面 GET /v1/models 下发给下游 Agent。
 //
-// 能力声明挂在**下游名**（service_models）上：它是对外承诺的口径，与具体路由到哪个
+// 能力声明挂在**下游名**（ai_model 的 down 行）上：它是对外承诺的口径，与具体路由到哪个
 // 上游无关。这些字段是纯能力声明，网关不据此做任何逻辑处理——因此断言的重点是
 // 「如实下发」，而不是任何转发行为变化。未配置时下发 null / false / null
 // （区别于 0 与空数组）。
@@ -761,7 +761,7 @@ func TestE2E_Billing_ModelCapabilitiesInModelList(t *testing.T) {
 		t.Fatalf("%s effort_levels = %v, want [low medium high]", richName, rich["effort_levels"])
 	}
 	// 别名超集：常量/身份类别名字段每行都在，能力派生字段由同一份真值投影。
-	// name/display_name 是对外的下游服务名（service_models.name），不是上游 model_name。
+	// name/display_name 是对外的下游服务名（ai_model.name），不是上游 model_name。
 	if rich["name"] != richName || rich["display_name"] != richName || rich["mode"] != "chat" {
 		t.Fatalf("cap-rich identity aliases = %v / %v / %v, want name/display_name=%q", rich["name"], rich["display_name"], rich["mode"], richName)
 	}

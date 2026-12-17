@@ -266,7 +266,7 @@ func TestCreateAPIKeyWithServiceModelsAndRateLimits(t *testing.T) {
 	}
 }
 
-// TestResolvedCarriesRateLimits 覆盖限流列从 provider_models 传到 Resolved 与 Candidate。
+// TestResolvedCarriesRateLimits 覆盖限流列从 ai_model 传到 Resolved 与 Candidate。
 func TestResolvedCarriesRateLimits(t *testing.T) {
 	store := newTestStore(t)
 	ctx := testCtx()

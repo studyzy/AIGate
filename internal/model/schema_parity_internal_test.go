@@ -29,15 +29,16 @@ import (
 
 const initSQLPath = "../../sql/init.sql"
 
-// TestInitSQLRenameIsComplete 断言表改名在 MySQL 建表脚本两侧都完成：
-// ai_model 必须存在、旧表名不得残留；只服务已删 BYOK 结构的两个列
-// （ai_model.api_key 与已退役的 BYOK 开关列）同样不得残留。
+// TestInitSQLRenameIsComplete 断言 ai_model 合并后的表集合在 MySQL 建表脚本侧完成：
+// 合并表 ai_model、关联边表 ai_model_targets 必须存在，两张被合并的旧表与旧边表不得残留；
+// 只服务已删 BYOK 结构的两个列（ai_model.api_key 与已退役的 BYOK 开关列）同样不得残留。
 //
 // 两张旧表与 settings 的 auto_router_* 列属 Task 12 的删除清单，
 // 其断言在 TestInitSQLDropsLegacyStructures（legacy_structure_internal_test.go）。
 //
-// 断言里的旧名字一律用字符串拼接写出，避免本文件自身命中 TestNoRawSQLLegacyIdentifiers
-// 的文本扫描——那条断言禁的是**代码与裸 SQL** 里的旧字面量，而这里恰恰要断言它已消失。
+// 断言里的旧名字一律用字符串拼接写出或带 renamed:asserts-absence 标记，避免本文件自身
+// 命中 TestNoRawSQLLegacyIdentifiers 的文本扫描——那条断言禁的是**代码与裸 SQL** 里的
+// 旧字面量，而这里恰恰要断言它已消失。
 //
 // 与 TestInitSQLMatchesModels 的区别：后者是「模型 ↔ init.sql」的双向精确比对，
 // 会在 GORM 与 SQL 同时漏改时依旧通过；这里直接把旧名字钉死为不存在。
@@ -47,8 +48,22 @@ func TestInitSQLRenameIsComplete(t *testing.T) {
 	if _, ok := tables["ai_model"]; !ok {
 		t.Error("sql/init.sql 缺少表 ai_model")
 	}
-	if _, ok := tables["ai"+"_models"]; ok {
+	if _, ok := tables["ai_model_targets"]; !ok {
+		t.Error("sql/init.sql 缺少表 ai_model_targets")
+	}
+	if _, ok := tables["api_key_service_models"]; !ok {
+		t.Error("sql/init.sql 缺少表 api_key_service_models")
+	}
+	if _, ok := tables["api_key_model_rate_limits"]; !ok {
+		t.Error("sql/init.sql 缺少表 api_key_model_rate_limits")
+	}
+	if _, ok := tables["ai_models"]; ok { // renamed:asserts-absence
 		t.Error("sql/init.sql 仍定义旧表 ai_models（应为 ai_model）") // renamed:asserts-absence
+	}
+	for _, gone := range []string{"provider_models", "service_models", "service_model_targets"} { // renamed:asserts-absence
+		if _, ok := tables[gone]; ok {
+			t.Errorf("sql/init.sql 仍定义旧表 %s（合并为 ai_model / ai_model_targets）", gone)
+		}
 	}
 
 	// 已无读写者的两列：与 GORM 字段一起删除，保持双向精确比对。

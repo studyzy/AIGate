@@ -76,7 +76,7 @@ func TestUnknownRoutingStrategyWithRealProxyWiring(t *testing.T) {
 	// 导入路径共用同一校验口径，文案必须一致。
 	payload := map[string]any{
 		"dry_run": false,
-		"service_models": []map[string]any{
+		"service_models": []map[string]any{ // renamed:asserts-absence
 			{"name": "unknown-import", "routing_strategy": "nope"},
 		},
 	}

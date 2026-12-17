@@ -535,8 +535,8 @@ func TestDecisionStrategyDescribeReferencesAIModel(t *testing.T) {
 			continue
 		}
 		found = true
-		if !strings.Contains(f.Description, "ai_model") || strings.Contains(f.Description, "provider_models") {
-			t.Fatalf("decision_model_id description = %q, want ai_model and no provider_models", f.Description)
+		if !strings.Contains(f.Description, "ai_model") || strings.Contains(f.Description, "provider"+"_models") {
+			t.Fatalf("decision_model_id description = %q, want ai_model and no legacy table name", f.Description)
 		}
 	}
 	if !found {

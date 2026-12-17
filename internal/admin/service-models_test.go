@@ -114,7 +114,7 @@ type serviceModelResp struct {
 }
 
 type serviceModelListResp struct {
-	ServiceModels []serviceModelResp `json:"service_models"`
+	ServiceModels []serviceModelResp `json:"service_models"` // renamed:asserts-absence
 }
 
 // serviceModelTargetResp 是关联边的对外表示。
@@ -738,7 +738,7 @@ func TestDeleteServiceModelCascades(t *testing.T) {
 	}
 	// 密钥绑定清空。
 	//
-	// 刻意**不**经 GET /admin/keys 断言：该视图 inner-JOIN service_models，
+	// 刻意**不**经 GET /admin/keys 断言：该视图 inner-JOIN ai_model（down 行），
 	// 而此刻下游名已被删除，JOIN 必然 0 行——即使级联 DELETE 整条被删掉，断言也照样通过
 	// （空断言）。ListServiceModelIDsByOwner 只 JOIN api_keys，能真实反映绑定表内容。
 	boundIDs, err := store.ListServiceModelIDsByOwner(context.Background(), ownerID)
@@ -899,10 +899,10 @@ func TestServiceModelResponseHasKindDown(t *testing.T) {
 	assertStatus(t, status, http.StatusOK, body)
 	list := mustDecode[serviceModelListResp](t, body)
 	if len(list.ServiceModels) != 1 || list.ServiceModels[0].Kind != "down" {
-		t.Errorf("list service_models = %+v, want one item with kind down", list.ServiceModels)
+		t.Errorf("service model list = %+v, want one item with kind down", list.ServiceModels)
 	}
 	if len(list.ServiceModels) == 1 && list.ServiceModels[0].ProtocolType != "" {
-		t.Errorf("list service_models protocol_type = %q, want empty for down rows",
+		t.Errorf("service model list protocol_type = %q, want empty for down rows",
 			list.ServiceModels[0].ProtocolType)
 	}
 }

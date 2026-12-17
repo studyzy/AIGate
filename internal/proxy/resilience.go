@@ -240,7 +240,7 @@ type fallbackChain struct {
 //   - context_window 已配置且小于本次输入估算的模型：同一份历史放不下。
 //
 // 窗口取的是候选自己声明的值：Resolved.ContextWindow 与 Candidate.ContextWindow 来自同一条
-// provider_models 行（MatchTargets 已 SELECT context_window），两处口径必然一致。
+// ai_model 行（MatchTargets 已 SELECT context_window），两处口径必然一致。
 //
 // primary 永远在链上（它已经通过了配额与解析），fallback 只在其后追加。
 func buildFallbackChain(primary *model.Resolved, fallbacks []*model.Resolved, inputTokens int) fallbackChain {

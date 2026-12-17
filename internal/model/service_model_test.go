@@ -256,10 +256,10 @@ func TestUpdateAIModelTargetFieldTypesAndNoMutation(t *testing.T) {
 }
 
 // TestDeleteServiceModelCascades 覆盖下游模型删除的级联契约（模型层）：
-// 同一事务内清 service_model_targets、api_key_service_models 与 guardrail_bindings(scope=model)，
+// 同一事务内清 ai_model_targets、api_key_service_models 与 guardrail_bindings(scope=model)，
 // 保留 scope=site/key 的护栏绑定与上游模型本身。
 //
-// 这里直接断言**绑定表**而非管理面视图：管理面的密钥绑定视图 inner-JOIN service_models，
+// 这里直接断言**绑定表**而非管理面视图：管理面的密钥绑定视图 inner-JOIN ai_model（down 行），
 // 下游名删掉后 JOIN 必然为空，用它断言等于没有断言。
 func TestDeleteServiceModelCascades(t *testing.T) {
 	store := newTestStore(t)

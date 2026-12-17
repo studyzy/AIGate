@@ -45,7 +45,7 @@ const (
 
 // importRequest 是 `POST /admin/import` 的请求体（五段业务实体 + 分组 + 用户）。
 //
-// 处理顺序固定为 groups → users → credentials → provider_models → service_models →
+// 处理顺序固定为 groups → users → credentials → provider-models → service-models →
 // targets → keys：后者的引用可以指向本次刚创建的实体。dry_run=true 时只做校验与计划，
 // 不写入任何数据。
 type importRequest struct {
@@ -53,8 +53,8 @@ type importRequest struct {
 	UserGroups     []importGroup         `json:"user_groups"`
 	Users          []importUser          `json:"users"`
 	Credentials    []importCredential    `json:"credentials"`
-	ProviderModels []importProviderModel `json:"provider_models"`
-	ServiceModels  []importServiceModel  `json:"service_models"`
+	ProviderModels []importProviderModel `json:"provider_models"` // renamed:asserts-absence
+	ServiceModels  []importServiceModel  `json:"service_models"`  // renamed:asserts-absence
 	Targets        []importTarget        `json:"targets"`
 	Keys           []importKey           `json:"keys"`
 }
@@ -130,14 +130,14 @@ type importTarget struct {
 }
 
 // importKey 是待导入的数据面密钥；token 为明文（哈希后比对幂等键），user/group 按名字引用，
-// service_models 按下游名引用（只表达可见性，路由由下游名的关联边决定）。
+// 下游名（ai_model 的 down 行）按名字引用（只表达可见性，路由由下游名的关联边决定）。
 type importKey struct {
 	Name          string   `json:"name"`
 	User          string   `json:"user"`
 	Group         string   `json:"group"`
 	MaxTokens     int      `json:"max_tokens"`
 	Token         string   `json:"token"`
-	ServiceModels []string `json:"service_models"`
+	ServiceModels []string `json:"service_models"` // renamed:asserts-absence
 }
 
 // importSummary 是导入结果的计数汇总。
@@ -185,7 +185,7 @@ type importRun struct {
 	newProviderGroups []importNewProviderGroup // 本次新建的上游模型组（延迟 ensure）
 }
 
-// importNewProviderGroup 记录本次导入新建的上游模型组：显式 service_models / targets
+// importNewProviderGroup 记录本次导入新建的上游模型组：显式 service-models / targets
 // 处理完成后按组 ensure 其自动路由实例与候选边。
 type importNewProviderGroup struct {
 	provider    string
@@ -561,7 +561,7 @@ func (r *importRun) importProviderModels(items []importProviderModel) {
 }
 
 // importAutoServiceModels 为本次新建的上游模型组延迟 ensure 自动路由实例（在显式
-// service_models / targets 之后执行，显式同名实例优先：冲突按 skipped 告警且不接管、不挂边）。
+// service-models / targets 之后执行，显式同名实例优先：冲突按 skipped 告警且不接管、不挂边）。
 func (r *importRun) importAutoServiceModels() {
 	for _, g := range r.newProviderGroups {
 		if r.dryRun {

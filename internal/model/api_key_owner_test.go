@@ -163,7 +163,7 @@ func TestResolveAPIKeyForModel_Branches(t *testing.T) {
 }
 
 // TestCreateProviderModelHasNoSecretColumn 钉住「上游模型行不保存任何密钥」：
-// 实体上没有密钥字段，SQLite（AutoMigrate）建出的 provider_models 也没有密钥列。
+// 实体上没有密钥字段，SQLite（AutoMigrate）建出的 ai_model 也没有密钥列。
 //
 // 这是双通道删除（模型自带 key / 绑定级 key）后的结构性不变量：不是「写入时保持空串」，
 // 而是根本没有可写的列。

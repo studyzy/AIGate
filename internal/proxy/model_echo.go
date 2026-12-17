@@ -15,7 +15,7 @@ package proxy
 
 // 响应体回显下游名（设计 §7「回显口径」）。
 //
-// 客户端请求用的是下游模型名（service_models.name），因此响应体里的 model 字段必须
+// 客户端请求用的是下游模型名（ai_model.name），因此响应体里的 model 字段必须
 // 回显同一个名字，否则「发出 A、收回 B」会让客户端的模型校验与日志归因错位。
 // 实际选中的上游 model_id 只经 X-AIGate-Routed-Model / X-AIGate-Fallback-Model 告知，
 // 两条口径刻意不同，不要合并（裁决 38）。

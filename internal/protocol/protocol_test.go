@@ -30,12 +30,12 @@ func TestDecisionTypeConstants(t *testing.T) {
 }
 
 // TestGeminiTypeConstant 钉死 gemini-generate-content 的字面量：
-// 它同时出现在 provider_models.model_type 落库值、管理面校验与文档三处。
+// 它同时出现在 ai_model.model_type 落库值、管理面校验与文档三处。
 func TestGeminiTypeConstant(t *testing.T) {
 	if protocol.TypeGeminiGenerateContent != "gemini-generate-content" {
 		t.Fatalf("TypeGeminiGenerateContent = %q", protocol.TypeGeminiGenerateContent)
 	}
 	if len(protocol.TypeGeminiGenerateContent) > 32 {
-		t.Fatalf("model_type 超出 provider_models.model_type 的 VARCHAR(32): %d", len(protocol.TypeGeminiGenerateContent))
+		t.Fatalf("model_type 超出 ai_model.protocol_type 的 VARCHAR(32): %d", len(protocol.TypeGeminiGenerateContent))
 	}
 }
