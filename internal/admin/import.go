@@ -501,6 +501,11 @@ func (r *importRun) importProviderModels(items []importProviderModel) {
 				"credential not found: "+strings.TrimSpace(item.Credential))
 			continue
 		}
+		billingMode, msg := resolveBillingMode(item.ModelType, "")
+		if msg != "" {
+			r.record(importKindProviderModel, ref, importActionError, msg)
+			continue
+		}
 		m := &model.AIModel{
 			ModelType:     model.AIModelKindUp,
 			Provider:      provider,
@@ -509,6 +514,7 @@ func (r *importRun) importProviderModels(items []importProviderModel) {
 			URL:           item.URL,
 			CredentialID:  credentialID,
 			ProtocolType:  item.ModelType,
+			BillingMode:   billingMode,
 			CompatOptions: compat,
 			QuotaDay:      -1,
 			Enabled:       true,

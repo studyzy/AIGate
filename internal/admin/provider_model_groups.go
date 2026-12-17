@@ -210,14 +210,14 @@ func handleUpdateModelGroup(store *model.Store, src *billing.StoreSource) http.H
 			return
 		}
 		if req.ModelType != nil {
-			newIsDecision := IsDecisionModelType(*req.ModelType)
+			newFamily := modelTypeFamily(*req.ModelType)
 			rows, err := store.ListProviderModelGroup(r.Context(), id)
 			if err != nil {
 				writeLookupError(w, err, "model")
 				return
 			}
 			for _, row := range rows {
-				if IsDecisionModelType(row.ProtocolType) == newIsDecision {
+				if modelTypeFamily(row.ProtocolType) == newFamily {
 					continue
 				}
 				// 只有手工候选边（auto_created=false）阻塞跨族变更；自动边由自动维护流程管理。
