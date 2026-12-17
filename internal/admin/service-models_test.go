@@ -657,6 +657,90 @@ func TestKeyCreateBindingsAreAtomic(t *testing.T) {
 	}
 }
 
+// 通配密钥的详情与列表视图必须一致地回显 service_model_id: 0 项。
+func TestKeyBindingsAllModelsEcho(t *testing.T) {
+	withStrategies(t)
+	srv, store, token := newAdminServer(t)
+	ownerID := seedOwner(t, store)
+
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/keys", token, map[string]any{
+		"name":     "all-models-key",
+		"user_id":  ownerID,
+		"bindings": []map[string]any{{"service_model_id": 0}},
+	})
+	assertStatus(t, status, http.StatusCreated, body)
+	created := mustDecode[keyResp](t, body)
+	assertAllModelsBindingView(t, created.Bindings)
+
+	status, body = doRequest(t, srv, http.MethodGet, "/admin/keys/"+itoa(created.ID), token, nil)
+	assertStatus(t, status, http.StatusOK, body)
+	assertAllModelsBindingView(t, mustDecode[keyResp](t, body).Bindings)
+
+	status, body = doRequest(t, srv, http.MethodGet, "/admin/keys", token, nil)
+	assertStatus(t, status, http.StatusOK, body)
+	list := mustDecode[keyListResp](t, body)
+	if len(list.Keys) != 1 || list.Keys[0].ID != created.ID {
+		t.Fatalf("key list = %+v, want only key %d", list.Keys, created.ID)
+	}
+	assertAllModelsBindingView(t, list.Keys[0].Bindings)
+}
+
+// assertAllModelsBindingView 断言绑定视图只含首位的通配哨兵项。
+func assertAllModelsBindingView(t *testing.T, bindings []bindingResp) {
+	t.Helper()
+	if len(bindings) != 1 {
+		t.Fatalf("bindings = %+v, want one all-models entry", bindings)
+	}
+	if b := bindings[0]; b.ServiceModelID != 0 || b.Name != "*" || !b.Enabled {
+		t.Fatalf("all-models binding view = %+v, want service_model_id=0, name=*, enabled=true", b)
+	}
+}
+
+// 0 与正 ID 混用在创建与整体替换两条路径都是 400，且不产生半更新。
+func TestKeyBindingsAllModelsExclusiveRejected(t *testing.T) {
+	withStrategies(t)
+	srv, store, token := newAdminServer(t)
+	ownerID := seedOwner(t, store)
+	svc := createServiceModelBody(t, srv, token, serviceModelBody("Exclusive-Svc"))
+	mixed := []map[string]any{{"service_model_id": 0}, {"service_model_id": svc.ID}}
+
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/keys", token, map[string]any{
+		"name":     "mixed-key",
+		"user_id":  ownerID,
+		"bindings": mixed,
+	})
+	assertStatus(t, status, http.StatusBadRequest, body)
+	assertExclusiveError(t, body)
+
+	created := createKey(t, srv, token, ownerID, []map[string]any{{"service_model_id": svc.ID}})
+	status, body = doRequest(t, srv, http.MethodGet, "/admin/keys/"+itoa(created.ID), token, nil)
+	assertStatus(t, status, http.StatusOK, body)
+	before := mustDecode[keyResp](t, body).Bindings
+	if len(before) != 1 || before[0].ServiceModelID != svc.ID {
+		t.Fatalf("bindings before rejected update = %+v, want only svc %d", before, svc.ID)
+	}
+
+	status, body = doRequest(t, srv, http.MethodPut, "/admin/keys/"+itoa(created.ID), token,
+		map[string]any{"bindings": mixed})
+	assertStatus(t, status, http.StatusBadRequest, body)
+	assertExclusiveError(t, body)
+
+	status, body = doRequest(t, srv, http.MethodGet, "/admin/keys/"+itoa(created.ID), token, nil)
+	assertStatus(t, status, http.StatusOK, body)
+	after := mustDecode[keyResp](t, body).Bindings
+	if len(after) != len(before) || after[0] != before[0] {
+		t.Fatalf("bindings changed by rejected update: got %+v, want %+v", after, before)
+	}
+}
+
+// assertExclusiveError 断言 400 文案说明 0 必须独占。
+func assertExclusiveError(t *testing.T, body []byte) {
+	t.Helper()
+	if msg := decodeError(t, body).Error.Message; !strings.Contains(msg, "service_model_id 0 must be exclusive") {
+		t.Fatalf("error message = %q, want exclusive notice, body: %s", msg, body)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // 删除引用检查与级联
 // ---------------------------------------------------------------------------

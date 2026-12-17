@@ -118,6 +118,13 @@ func BuildKeyResponse(ctx context.Context, store *model.Store, k *model.APIKey) 
 	if err != nil {
 		return KeyResponse{}, err
 	}
+	allModels, err := store.HasAllModelsBinding(ctx, k.ID)
+	if err != nil {
+		return KeyResponse{}, fmt.Errorf("check all-models binding for key %d: %w", k.ID, err)
+	}
+	if allModels {
+		bindings = withAllModelsBinding(bindings)
+	}
 	servers, err := mcpServersByID(ctx, store)
 	if err != nil {
 		return KeyResponse{}, err
@@ -149,6 +156,13 @@ func ListKeyResponses(ctx context.Context, store *model.Store, keys []model.APIK
 	if err != nil {
 		return nil, err
 	}
+	allModelsKeyIDs, err := store.ListAllModelsBindingKeyIDs(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("list all-models binding key ids: %w", err)
+	}
+	for id := range allModelsKeyIDs {
+		bindingsByKey[id] = withAllModelsBinding(bindingsByKey[id])
+	}
 	servers, err := mcpServersByID(ctx, store)
 	if err != nil {
 		return nil, err
@@ -171,6 +185,19 @@ func ListKeyResponses(ctx context.Context, store *model.Store, keys []model.APIK
 		out = append(out, NewKeyResponse(&keys[i], bindingsByKey[keys[i].ID], grants, rpm, tpm))
 	}
 	return out, nil
+}
+
+// allModelsBindingView 是 service_model_id = 0 通配绑定的展示项：
+// JOIN 型绑定视图取不到哨兵行，故由组装层补出（其余字段无下游名可对应）。
+func allModelsBindingView() model.ServiceModelBindingInfo {
+	return model.ServiceModelBindingInfo{ServiceModelID: 0, Name: "*", Enabled: true}
+}
+
+// withAllModelsBinding 在绑定视图首位补出通配项；nil 输入也返回非 nil 切片。
+func withAllModelsBinding(bindings []model.ServiceModelBindingInfo) []model.ServiceModelBindingInfo {
+	out := make([]model.ServiceModelBindingInfo, 0, len(bindings)+1)
+	out = append(out, allModelsBindingView())
+	return append(out, bindings...)
 }
 
 // mcpServersByID 一次取回服务器目录，供授权视图补出 name/prefix。
