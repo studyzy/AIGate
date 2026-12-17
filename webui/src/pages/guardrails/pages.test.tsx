@@ -6,7 +6,7 @@ const ORIGINAL_NODE_ENV = vi.hoisted(() => {
 });
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import type { ReactNode } from "react";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -72,6 +72,26 @@ const FIXTURES = vi.hoisted(() => ({
     estimated_latency_ms: 5,
     available: true,
   } as GuardrailTemplate,
+  zhTemplate: {
+    id: "aviation-operations-security",
+    title: "航空运营安全",
+    description: "防止 AI 泄露航班运营数据",
+    complexity: "高",
+    tags: ["航空", "安全"],
+    definition_count: 5,
+    requires_parameters: true,
+    parameters: [
+      {
+        name: "brand_name",
+        label: "你的航空公司/品牌名称",
+        type: "string",
+        required: true,
+        placeholder: "例如：Acme Airlines",
+      },
+    ],
+    estimated_latency_ms: 2000,
+    available: true,
+  } as GuardrailTemplate,
 }));
 
 vi.mock("@/lib/api", () => ({
@@ -80,7 +100,10 @@ vi.mock("@/lib/api", () => ({
     if (url === "/admin/guardrails") return Promise.resolve({ items: [FIXTURES.guardrail] });
     if (url === "/admin/guardrails/kinds") return Promise.resolve({ items: [] });
     if (url === "/admin/guardrails/presets") return Promise.resolve({ items: [] });
-    if (url === "/admin/guardrails/templates") return Promise.resolve({ items: [FIXTURES.template] });
+    if (url === "/admin/guardrails/templates") {
+      const lang = new URLSearchParams(String(path).split("?")[1] ?? "").get("lang");
+      return Promise.resolve({ items: [lang === "zh-CN" ? FIXTURES.zhTemplate : FIXTURES.template] });
+    }
     if (url === "/admin/guardrails/templates/baseline-pii-protection/instantiate") {
       return Promise.resolve({
         created: ["tpl-credentials-api-keys"],
@@ -189,5 +212,25 @@ describe("guardrail pages", () => {
     expect(screen.getByTestId("template-results").textContent).toContain("tpl-financial-pii · name already exists");
     expect(screen.getByTestId("template-pending").textContent).toContain("Pending enable list");
     expect(screen.getByTestId("pending-tpl-credentials-api-keys")).toBeTruthy();
+  });
+
+  it("requests templates in the current language and renders localized fields after a switch", async () => {
+    renderPage(<GuardrailsPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Templates" }));
+    expect(await screen.findByTestId("template-baseline-pii-protection")).toBeTruthy();
+    expect(api).toHaveBeenCalledWith("/admin/guardrails/templates?lang=en");
+
+    act(() => setLang("zh-CN"));
+
+    const card = await screen.findByTestId("template-aviation-operations-security");
+    expect(api).toHaveBeenCalledWith("/admin/guardrails/templates?lang=zh-CN");
+    expect(card.textContent).toContain("航空运营安全");
+    expect(card.textContent).toContain("高");
+    expect(card.textContent).toContain("航空");
+
+    fireEvent.click(within(card).getByRole("button", { name: "选择" }));
+    expect(screen.getByLabelText("你的航空公司/品牌名称")).toBeTruthy();
+    expect(screen.getByText("例如：Acme Airlines")).toBeTruthy();
   });
 });

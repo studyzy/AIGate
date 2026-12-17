@@ -198,7 +198,8 @@ export const guardrailKeys = {
   all: ["guardrails"],
   kinds: ["guardrail-kinds"],
   presets: ["guardrail-presets"],
-  templates: ["guardrail-templates"],
+  templatesAll: ["guardrail-templates"],
+  templates: (lang: string) => ["guardrail-templates", lang],
   bindings: (id: ID) => ["guardrail-bindings", id],
   runs: (filter: GuardrailRunFilter) => ["guardrail-runs", filter],
   runDetail: (id: ID) => ["guardrail-run", id],
@@ -239,10 +240,13 @@ export function usePresets() {
   });
 }
 
-export function useTemplates() {
+export function useTemplates(lang: string) {
   return useQuery({
-    queryKey: guardrailKeys.templates,
-    queryFn: () => api<{ items: GuardrailTemplate[] }>("/admin/guardrails/templates"),
+    queryKey: guardrailKeys.templates(lang),
+    queryFn: () =>
+      api<{ items: GuardrailTemplate[] }>(
+        "/admin/guardrails/templates?lang=" + encodeURIComponent(lang),
+      ),
   });
 }
 

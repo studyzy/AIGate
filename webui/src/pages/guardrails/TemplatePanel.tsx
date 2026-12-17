@@ -67,8 +67,8 @@ function PendingRow({ name, guardrail }: { name: string; guardrail: Guardrail | 
 
 /** 模板列表 → 参数填写 → 批量实例化 → created/skipped 结果 → 待启用清单（设计 §7.3、§805）。 */
 export function TemplatePanel() {
-  const { t } = useI18n();
-  const templates = useTemplates();
+  const { t, lang } = useI18n();
+  const templates = useTemplates(lang);
   const models = useModels();
   const guardrails = useGuardrails();
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -78,7 +78,7 @@ export function TemplatePanel() {
   const [result, setResult] = useState<GuardrailInstantiateResult | null>(null);
 
   const instantiate = useApiMutation(
-    [guardrailKeys.all, guardrailKeys.templates],
+    [guardrailKeys.all, guardrailKeys.templatesAll],
     (vars: { id: string; input: GuardrailInstantiateInput }) => instantiateTemplate(vars.id, vars.input),
     { successKey: "common.saved", onSuccess: (data) => setResult(data) },
   );
