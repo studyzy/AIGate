@@ -822,11 +822,33 @@ func (h *Handler) handleModels(w http.ResponseWriter, r *http.Request) {
 	if key == nil {
 		return
 	}
-	infos, err := h.store.ListKeyServiceModels(r.Context(), key.ID, true)
+	all, err := h.store.HasAllModelsBinding(r.Context(), key.ID)
 	if err != nil {
-		slog.Error("list key service models failed", "error", err, "key_id", key.ID)
+		slog.Error("check all models binding failed", "error", err, "key_id", key.ID)
 		httpx.WriteError(w, http.StatusInternalServerError, msgInternalError)
 		return
+	}
+	var infos []model.ServiceModel
+	if all {
+		// 通配绑定可见所有已启用的下游名，含未来新增的。
+		rows, err := h.store.ListServiceModels(r.Context())
+		if err != nil {
+			slog.Error("list service models failed", "error", err, "key_id", key.ID)
+			httpx.WriteError(w, http.StatusInternalServerError, msgInternalError)
+			return
+		}
+		for _, m := range rows {
+			if m.Enabled && m.Name != "" {
+				infos = append(infos, m)
+			}
+		}
+	} else {
+		infos, err = h.store.ListKeyServiceModels(r.Context(), key.ID, true)
+		if err != nil {
+			slog.Error("list key service models failed", "error", err, "key_id", key.ID)
+			httpx.WriteError(w, http.StatusInternalServerError, msgInternalError)
+			return
+		}
 	}
 	data := make([]map[string]any, 0, len(infos))
 	created := time.Now().Unix()
