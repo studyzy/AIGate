@@ -28,6 +28,7 @@ type PendingModel = {
 const MAX_AUTO_SELECT = 20;
 
 // DiscoveredModel 是上游模型列表解析后的能力真值形状，字段名与 POST /admin/provider-models 一致。
+// mode 是上游声明的模型类型：chat / embedding / decisions。
 type DiscoveredModel = {
   id: string;
   name?: string;
@@ -35,7 +36,24 @@ type DiscoveredModel = {
   max_output_tokens?: number;
   supports_image?: boolean;
   effort_levels?: string[];
+  mode?: string;
 };
+
+// MODEL_TYPE_OF_MODE：导入时按上游 mode 选协议（嵌入 → openai-embeddings，
+// 决策 → openai-decisions）；chat 或缺失时沿用表单选择的 model_type。
+function modelTypeForMode(mode: string | undefined, fallback: string): string {
+  if (mode === "embedding") return "openai-embeddings";
+  if (mode === "decisions") return "openai-decisions";
+  return fallback;
+}
+
+// modeLabelKey 把上游 mode 映射到 i18n 键；未知/缺失返回 null（不展示 mode 标签）。
+function modeLabelKey(mode: string | undefined): "provider.mode.chat" | "provider.mode.embedding" | "provider.mode.decisions" | null {
+  if (mode === "chat") return "provider.mode.chat";
+  if (mode === "embedding") return "provider.mode.embedding";
+  if (mode === "decisions") return "provider.mode.decisions";
+  return null;
+}
 type DiscoverResult = {
   ok: boolean;
   models?: string[];
@@ -240,7 +258,7 @@ export function ProviderDrawer({ group, onClose }: { group: ProviderGroup | null
               model_id: id,
               model_name: meta?.name || id,
               url,
-              model_type: modelType,
+              model_type: modelTypeForMode(meta?.mode, modelType),
               enabled: true,
               rpm_limit: 0,
               tpm_limit: 0,
@@ -396,7 +414,8 @@ export function ProviderDrawer({ group, onClose }: { group: ProviderGroup | null
               <option value="openai-responses">openai-responses</option>
               <option value="gemini-generate-content">gemini-generate-content</option>
               <option value="openai-decisions">openai-decisions</option>
-              <option value="systemone">systemone</option>
+              {/* 存量 systemone 模型保留当前值可选/展示，但新建时不再暴露第二种决策协议。 */}
+              {modelType === "systemone" ? <option value="systemone">systemone</option> : null}
               <option value="openai-embeddings">openai-embeddings</option>
             </Select>
           </Field>
@@ -535,7 +554,7 @@ export function ProviderDrawer({ group, onClose }: { group: ProviderGroup | null
                   // 上游只给了 id 时没有可展示的能力，不渲染占位摘要（避免每行都是「— · — · —」）。
                   const hasCapabilities =
                     meta !== undefined &&
-                    Boolean(meta.name || meta.context_window || meta.max_output_tokens || meta.supports_image || meta.effort_levels?.length);
+                    Boolean(meta.name || meta.context_window || meta.max_output_tokens || meta.supports_image || meta.effort_levels?.length || modeLabelKey(meta.mode));
                   return (
                     <label key={id} className="flex items-center gap-2 text-sm">
                       <input
@@ -555,6 +574,7 @@ export function ProviderDrawer({ group, onClose }: { group: ProviderGroup | null
                             efforts: meta.effort_levels?.join(",") || "—",
                           })}
                           {meta.supports_image ? " · " + t("provider.imageSupported") : ""}
+                          {modeLabelKey(meta.mode) ? " · " + t(modeLabelKey(meta.mode)!) : ""}
                         </span>
                       ) : null}
                       {exists ? <span className="text-xs text-slate-500">{t("provider.existing")}</span> : null}

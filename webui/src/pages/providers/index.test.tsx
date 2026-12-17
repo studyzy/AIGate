@@ -67,6 +67,7 @@ type InstallApiOptions = {
   failModelPut?: Record<number, string>;
   failVariantPost?: Record<number, string>;
   applyVariantPosts?: boolean;
+  discover?: { ok: boolean; models?: string[]; model_info?: Array<Record<string, unknown>> };
 };
 
 function installApi(
@@ -88,7 +89,7 @@ function installApi(
       return Promise.resolve({ service_models: [] });
     }
     if (path === "/admin/provider-models/discover" && method === "POST") {
-      return Promise.resolve({ ok: true, models: ["discovered-model"] });
+      return Promise.resolve(options.discover ?? { ok: true, models: ["discovered-model"] });
     }
     if (/^\/admin\/provider-models\/\d+\/prices$/.test(path) && method === "GET") {
       return Promise.resolve({ prices: currentPrices });
@@ -589,6 +590,65 @@ describe("ProvidersPage", () => {
         credential_ids: [0],
       });
     });
+  });
+
+  it("maps discovered mode to protocol on create and stops offering systemone", async () => {
+    installApi(baseModels, [], {
+      discover: {
+        ok: true,
+        models: ["lay-decision", "emb-a", "chat-a", "no-mode-a"],
+        model_info: [
+          { id: "lay-decision", mode: "decisions" },
+          { id: "emb-a", mode: "embedding" },
+          { id: "chat-a", mode: "chat" },
+          { id: "no-mode-a" },
+        ],
+      },
+    });
+    renderPage();
+    await screen.findByTestId("provider-row-openai");
+    fireEvent.click(screen.getByRole("button", { name: "New provider" }));
+    const drawer = await screen.findByRole("dialog", { name: "New provider" });
+
+    const select = within(drawer).getByLabelText("Model type") as HTMLSelectElement;
+    expect([...select.options].map((o) => o.value)).not.toContain("systemone");
+    expect([...select.options].map((o) => o.value)).toContain("openai-decisions");
+
+    fireEvent.change(within(drawer).getByTestId("provider-input"), { target: { value: "mixed-prov" } });
+    fireEvent.change(within(drawer).getByLabelText("Endpoint"), { target: { value: "http://mixed/v1" } });
+    fireEvent.change(select, { target: { value: "anthropic-messages" } });
+    fireEvent.click(within(drawer).getByTestId("provider-credential-none"));
+    fireEvent.click(within(drawer).getByRole("button", { name: "Fetch models" }));
+
+    await within(drawer).findByTestId("fetch-meta-lay-decision");
+    // 上游声明的 mode 标签展示在拉取列表里。
+    expect(within(drawer).getByTestId("fetch-meta-lay-decision").textContent).toContain("Decisions");
+    expect(within(drawer).getByTestId("fetch-meta-emb-a").textContent).toContain("Embedding");
+    fireEvent.click(within(drawer).getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      const calls = apiCalls("/admin/provider-model-groups", "POST");
+      expect(calls).toHaveLength(4);
+      const byModel = new Map(calls.map((c) => [c.model_id as string, c]));
+      expect(byModel.get("lay-decision")).toMatchObject({ model_type: "openai-decisions" });
+      expect(byModel.get("emb-a")).toMatchObject({ model_type: "openai-embeddings" });
+      expect(byModel.get("chat-a")).toMatchObject({ model_type: "anthropic-messages" });
+      expect(byModel.get("no-mode-a")).toMatchObject({ model_type: "anthropic-messages" });
+    });
+  });
+
+  it("keeps the current systemone protocol visible when editing a legacy systemone provider", async () => {
+    installApi([row({ id: 30, credential_id: 1, protocol_type: "systemone", provider: "sys", model_id: "sys-model" })]);
+    renderPage();
+    await screen.findByTestId("provider-row-sys");
+    const providerRow = screen.getByTestId("provider-row-sys");
+    fireEvent.click(within(providerRow).getByRole("button", { name: /sys/i }));
+    fireEvent.click(within(providerRow).getByRole("button", { name: "Edit" }));
+    const drawer = await screen.findByRole("dialog", { name: "Edit provider" });
+
+    const select = within(drawer).getByLabelText("Model type") as HTMLSelectElement;
+    expect(select.value).toBe("systemone");
+    expect([...select.options].map((o) => o.value)).toContain("systemone");
   });
 
   it("creates a no-credential provider with credential_ids [0]", async () => {
