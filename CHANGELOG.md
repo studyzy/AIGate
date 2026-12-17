@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### ⚠️ Breaking
+
+**The model tables are merged back into a single `ai_model` table, and downstream candidates
+may now be routed recursively.** There is no automatic migration, dual-write or compatibility
+layer; MySQL deploys import the updated `sql/init.sql` on a fresh database (or recreate the
+affected tables) and SQLite picks the schema up through AutoMigrate.
+
+- **Schema.** `provider_models` and `service_models` are replaced by one `ai_model` table with
+  a `model_type` column (`up` | `down`) telling the two kinds apart; the protocol column is
+  renamed to `protocol_type` (empty string on `down` rows, default `openai-completions` on
+  `up` rows). Routing edges move to `ai_model_targets(router_id, upstream_id, scope, scope_id,
+  priority, enabled, auto_created)`: `router_id` must be a `down` row; `upstream_id` may be an
+  `up` row **or another `down` row**. `api_key_service_models.service_model_id` is renamed to
+  `api_key_service_models.model_id`; usage/billing columns `provider_model_id` /
+  `service_model_id` keep their names and refer to the `ai_model` rows.
+- **Admin API.** `/admin/provider-models*` and `/admin/service-models*` keep their resource
+  paths and filter the shared `ai_model` table by `model_type`. Model responses gain a
+  read-only `kind` (`up` | `down`); the protocol value is returned as `protocol_type` (the
+  request bodies keep `model_type` to express the protocol value). Target create/update
+  messages now read `upstream model N not found` / `this upstream model is already a target in
+  the same scope`; the cross-family change error reads `upstream model is a target of N
+  service model(s); detach it before changing model_type family`. `decision_model_id` points
+  to an `ai_model.id` that must be an `up` row with a decision protocol, otherwise the
+  decision call fails with `decision model is not a decision-protocol model`.
+- **Data plane.** A `down` candidate recurses: it is resolved through its own strategy and
+  candidate edges. Recursion has a depth limit of 4 (`400 routing depth limit exceeded`) and
+  detects cycles (`400 routing loop detected`); recursive hops only consider `global` scope
+  edges. Fallback chains resolve `down` candidates recursively too. The response body still
+  echoes the outermost requested downstream name; `X-AIGate-Routed-Model` reports the finally
+  selected `up` row's `model_id`.
+- **WebUI model-service page.** Row actions split into Routing settings / Preview / Edit /
+  Delete; the Routing settings drawer combines strategy, params and candidate edges, the Edit
+  drawer keeps basic info + capabilities only, the new model-service drawer configures
+  everything in one form, and the preview diagram shows candidate upstream instances → routing
+  strategy + params → downstream model. Strategy args get a visual editor (weight rows, a
+  decision-model dropdown), and the decision-routing candidate picker selects downstream
+  models directly.
+
 ### Added
 
 - **Localized guardrail policy template cards.** `GET /admin/guardrails/templates` accepts an

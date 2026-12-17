@@ -197,7 +197,7 @@ aigatectl self keys --help             # 子组：list/get/create/update/delete/
 - `--page` / `--page-size` 只出现在 `usage logs`、`self usage logs`、`webhooks deliveries` 上。
 - `--format` 只出现在 `usage export` 上。
 - `--provider-model-id` 与 `--service-model-id` 是取代已退役 `--ai-model-id` 的两个模型维度：
-  前者按上游部署（`provider_models`）过滤，后者按调用方请求的下游名（`service_models`）过滤；
+  前者按上游部署（`model_type='up'` 的 `ai_model` 行）过滤，后者按调用方请求的下游名（`model_type='down'` 的 `ai_model` 行）过滤；
   二者可同时给出，所有用量命令都暴露它们。
 - `--year`（4 位年份，缺省按当前业务年度）只出现在 `calendar list` 上；
   `--from` / `--to`（ISO 4217 币种）只出现在 `rates list` 上，二者服务端均为必填，

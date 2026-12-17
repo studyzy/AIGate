@@ -210,8 +210,8 @@ Key points:
 - `--format` appears only on `usage export`.
 - `--provider-model-id` and `--service-model-id` are the two model dimensions that replaced
   the retired `--ai-model-id` filter: the former selects by the upstream deployment
-  (`provider_models`), the latter by the downstream name a caller requested
-  (`service_models`). They can be combined, and both are offered on every usage command.
+  (`ai_model` row with `model_type='up'`), the latter by the downstream name a caller requested
+  (`ai_model` row with `model_type='down'`). They can be combined, and both are offered on every usage command.
 - `--year` (a 4-digit year; omitted means the current business year) appears only on
   `calendar list`; `--from` / `--to` (ISO 4217 codes) appear only on `rates list` and are
   required by the server — omitting one is reported by the gateway as a 400.

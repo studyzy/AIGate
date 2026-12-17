@@ -334,7 +334,7 @@ paths:
         把 OpenAI Chat Completions 请求转发给密钥绑定命中的上游模型。
         网关只读取并改写 `model`、`stream`、`max_tokens`、`max_completion_tokens`，其余字段原样转发。
 
-        模型解析：`model` 必填，按下游服务模型（`service_models`）的归一化 `name_key` 精确匹配
+        模型解析：`model` 必填，按下游服务模型（`ai_model` 中 `model_type='down'` 的行）的归一化 `name_key` 精确匹配
         （小写、去空白、`/` `:` 归一为 `-`）；不再有 `provider/model_id` 前缀消歧，也不再有 primary 兜底。
         - 未给出或空串 → 400 `model is required`
         - 未命中任何启用的下游名 → 400 `unknown model`
@@ -410,7 +410,7 @@ paths:
         接受 OpenAI Decisions 请求体（`input` + `questions` 数组），返回 `answers` 数组，
         顺序与请求 `questions` 一致。
 
-        **上游路径**：命中模型 `model_type` 为 `openai-decisions` 时同协议直通；
+        **上游路径**：命中模型 `protocol_type` 为 `openai-decisions` 时同协议直通；
         为 `systemone` 时由网关翻译（有损字段 `assets` 无法到达，会返回 400）。
 
         不支持流式：`stream: true` 返回 400。别名 `POST /decisions` 行为完全一致。
@@ -446,7 +446,7 @@ paths:
         接受 System One 请求体（`state` + `questions` 对象），返回以问题名为 key 的
         `answers` 对象。
 
-        **上游路径**：命中模型 `model_type` 为 `systemone` 时同协议直通；
+        **上游路径**：命中模型 `protocol_type` 为 `systemone` 时同协议直通；
         为 `openai-decisions` 时由网关翻译（`safety_identifier` 无法到达，会返回 400）。
 
         不支持流式：`stream: true` 返回 400。别名 `POST /systemone` 行为完全一致。
@@ -485,7 +485,7 @@ paths:
       tags: [data-plane]
       summary: 列出密钥可用的模型
       description: |
-        以 OpenAI list 格式返回密钥绑定的**启用**下游服务模型（`service_models`），`id` 为下游名
+        以 OpenAI list 格式返回密钥绑定的**启用**下游服务模型（`ai_model` 中 `model_type='down'` 的行），`id` 为下游名
         `name`，不再注入 `auto` 伪模型。
       security:
         - bearerAuth: []
@@ -512,7 +512,7 @@ paths:
         请求校验：`model` 必填、`max_tokens` 必填且 > 0，否则 400 `invalid_request_error`；
         未知字段忽略（前向兼容）。
 
-        上游按命中模型的 `model_type` 走两条路径：
+        上游按命中模型的 `protocol_type` 走两条路径：
 
         - `openai-completions`：请求转换为 OpenAI 格式（`system` → system 消息、图片转 data URI、
           `tool_use`/`tool_result` → `tool_calls`/`role=tool`、`tools`/`tool_choice`/`stop_sequences` 映射），
@@ -601,7 +601,7 @@ paths:
         （`response storage is disabled on this gateway, previous_response_id and conversation are unavailable`）、
         `background: true`（`response storage is disabled on this gateway, background is unavailable`）。
 
-        **上游路径**：命中模型 `model_type` 为 `openai-responses` 时直通上游 `/responses`
+        **上游路径**：命中模型 `protocol_type` 为 `openai-responses` 时直通上游 `/responses`
         （原样响应与 SSE）；为 `openai-completions` / `anthropic-messages` 时经 chat completions
         转换（有损：reasoning item、内置工具等 Responses 专有结构被丢弃）。两条路径都强制上游
         `store: false`，并在响应中把 `id` 改写为网关生成的 `resp_` + 32 位十六进制。
@@ -755,7 +755,7 @@ paths:
   /admin/provider-models:
     get:
       tags: [admin]
-      summary: 列出全部上游模型（provider_models）
+      summary: 列出全部上游模型（ai_model，model_type='up'）
       security:
         - bearerAuth: []
       responses:
@@ -833,7 +833,7 @@ paths:
         给既有目的地行补挂自动边；新 key 冲突时由目的地实例接管该行、旧实例保留并告警。
         跨 chat/decision 族修改 `model_type` 时，若该模型仍被下游服务模型的手工关联边
         （`auto_created=false`）引用，
-        返回 400 `model is a target of N service model(s); detach it before changing model_type family`。
+        返回 400 `upstream model is a target of N service model(s); detach it before changing model_type family`。
       security:
         - bearerAuth: []
       requestBody:
@@ -961,7 +961,7 @@ paths:
                   enum: [openai-completions, anthropic-messages, gemini-generate-content]
                 url:
                   type: string
-                  description: 与 provider_models.url 语义一致（openai 带 /v1，anthropic 为 host，gemini 带 /v1beta）
+                  description: 与上游 ai_model 行 url 语义一致（openai 带 /v1，anthropic 为 host，gemini 带 /v1beta）
                 api_key:
                   type: string
                   description: 直接使用该密钥（尚未落库时）；保留兼容
@@ -1238,7 +1238,7 @@ paths:
       summary: 创建模型组的凭据变体（事务）
       description: |
         按 `(provider, model_id)` 组成一个模型组，为 `credential_ids` 中每个去重后的凭据各创建一行
-        `provider_models`（同一事务），并为该组 ensure 自动创建的服务模型与 `auto_created=true`
+        上游 `ai_model` 行（`model_type='up'`，同一事务），并为该组 ensure 自动创建的服务模型与 `auto_created=true`
         候选边（默认名冲突只告警）。`credential_ids` 必填且非空，重复项按首次出现顺序去重；
         `0` 表示无凭据，不能与正数凭据混用；正数凭据必须存在。
       security:
@@ -1715,7 +1715,8 @@ paths:
       summary: 新建下游服务模型的关联边
       description: |
         四元组 `(service_model_id, provider_model_id, scope, scope_id)` 唯一；重复返回 409
-        `this provider model is already a target in the same scope`。请求体没有 weight 与
+        `this upstream model is already a target in the same scope`。`provider_model_id` 可引用
+        `up` 行或另一条 `down` 行（递归路由候选）。请求体没有 weight 与
         `auto_created` 字段：权重配置在所属服务模型的 `routing_strategy_args`，手工创建的边
         `auto_created=false`。
       security:
@@ -1754,7 +1755,8 @@ paths:
       summary: 更新关联边（局部更新）
       description: |
         边只在其所属下游名的作用域内可写：`target_id` 不属于路径中的 `{id}` 时返回 404
-        `target not found`。`provider_model_id` 须引用存在的上游模型。
+        `target not found`。`provider_model_id` 须引用存在的 `ai_model` 行（`up` 行或另一条
+        `down` 行，即递归路由候选）。
       security:
         - bearerAuth: []
       requestBody:
@@ -2116,8 +2118,8 @@ paths:
       description: |
         仍被 MCP 服务器引用时返回 409，文案
         `credential is referenced by %d mcp server(s); detach them before deleting`；
-        仍被上游模型（`provider_models.credential_id`）引用时返回 409
-        `credential is referenced by %d model(s); detach them before deleting`。需先解除引用。
+        仍被上游模型（`ai_model.credential_id`，`model_type='up'` 行）引用时返回 409
+        `credential is referenced by %d model(s); detach them before deleting`（`ai_model.credential_id`，`model_type='up'` 行）。需先解除引用。
       security:
         - bearerAuth: []
       responses:
@@ -2977,7 +2979,8 @@ paths:
       summary: 存量一次性导入（分组 / 用户 / 凭据 / 上下游模型 / 关联边 / 密钥）
       description: |
         按 `user_groups → users → credentials → provider_models → service_models → targets →
-        auto service models → keys` 顺序导入，后者的引用可指向本次刚创建的实体；
+        auto service models → keys` 顺序导入，后者的引用可指向本次刚创建的实体（`provider_models[]` / `service_models[]`
+        是导入契约分节名，分别创建 `model_type='up'` / `model_type='down'` 的 `ai_model` 行）；
         `auto service models` 步骤在显式 `service_models` / `targets` 之后执行，为本次新建的每个
         `(provider, model_id)` 组 ensure 自动服务模型与 `auto_created=true` 候选边（显式同名服务模型
         优先，冲突记为 `skipped` 告警，不计入 errors）。
@@ -3467,7 +3470,7 @@ paths:
       summary: 整体替换护栏绑定
       description: |
         `bindings` 必填。`scope` ∈ `site|model|key`；`scope=site` 要求 `target_id=0`；
-        `model`（下游服务模型 `service_models.id`）/`key`（`api_keys.id`）的目标必须存在；
+        `model`（下游服务模型 `down` 行的 `ai_model.id`）/`key`（`api_keys.id`）的目标必须存在；
         同一护栏内 `(scope,target_id)` 不可重复。
       security:
         - bearerAuth: []
@@ -4833,10 +4836,19 @@ components:
 
     Model:
       type: object
+      description: |
+        上游模型（`ai_model` 表中 `model_type='up'` 的行）。`kind` 为只读资源种类（本资源恒为 `up`）；
+        协议值输出在 `protocol_type`（请求体仍用 `model_type` 表示协议）。下游服务模型（`down` 行）见
+        `ServiceModel`，两者共用同一张 `ai_model` 表但保留两条资源路径。
       properties:
         id:
           type: integer
           format: uint
+        kind:
+          type: string
+          enum: [up, down]
+          readOnly: true
+          description: 只读资源种类；`/admin/provider-models*` 响应恒为 `up`（`ai_model.model_type`）。
         provider:
           type: string
         model_id:
@@ -4845,11 +4857,12 @@ components:
           type: string
         url:
           type: string
-        model_type:
+        protocol_type:
           type: string
           enum: [openai-completions, anthropic-messages, openai-responses, openai-decisions, systemone, gemini-generate-content]
           description: |
-            上游协议（`provider_models.model_type` 的单一事实源）。它同时决定 `url` 的拼接方式：
+            上游协议（`ai_model.protocol_type` 的单一事实源；原字段名 `model_type`）。
+            它同时决定 `url` 的拼接方式：
 
             - `openai-completions`：转发到 `<url>/chat/completions`
             - `openai-responses`：转发到 `<url>/responses`（`url` 须含 `/v1`）
@@ -4941,7 +4954,7 @@ components:
         updated_at:
           type: string
           format: date-time
-      required: [id, provider, model_id, model_name, url, model_type, quota_day, rpm_limit, tpm_limit, enabled, credential_id, currency, enable_peak_pricing, use_upstream_cost, context_window, max_output_tokens, supports_image, effort_levels, created_at, updated_at]
+      required: [id, kind, provider, model_id, model_name, url, protocol_type, quota_day, rpm_limit, tpm_limit, enabled, credential_id, currency, enable_peak_pricing, use_upstream_cost, context_window, max_output_tokens, supports_image, effort_levels, created_at, updated_at]
 
     ModelCompatOptions:
       type: object
@@ -5031,6 +5044,7 @@ components:
         model_type:
           type: string
           enum: [openai-completions, anthropic-messages, openai-responses, openai-decisions, systemone, gemini-generate-content]
+          description: 协议值（请求字段名；落库到 `ai_model.protocol_type`，响应字段为 `protocol_type`）。
         custom_http_headers:
           type: object
           nullable: true
@@ -5105,6 +5119,7 @@ components:
         model_type:
           type: string
           enum: [openai-completions, anthropic-messages, openai-responses, openai-decisions, systemone, gemini-generate-content]
+          description: 协议值（请求字段名；落库到 `ai_model.protocol_type`，响应字段为 `protocol_type`）。
         custom_http_headers:
           type: object
           nullable: true
@@ -5172,7 +5187,7 @@ components:
         billing_mode:
           type: string
           enum: [per_token, input_only]
-          description: 计费口径：per_token（默认，如实记账）或 input_only（completion 记 0）；决策类 model_type 创建时缺省为 input_only。
+          description: 计费口径：per_token（默认，如实记账）或 input_only（completion 记 0）；决策类 protocol_type 创建时缺省为 input_only。
         custom_http_headers:
           type: object
           nullable: true
@@ -5243,6 +5258,7 @@ components:
         model_type:
           type: string
           enum: [openai-completions, anthropic-messages, openai-responses, openai-decisions, systemone, gemini-generate-content]
+          description: 协议值（请求字段名；落库到 `ai_model.protocol_type`）。
         billing_mode:
           type: string
           enum: [per_token, input_only]
@@ -5412,7 +5428,7 @@ components:
         model_refs:
           type: integer
           readOnly: true
-          description: 只读；引用该凭据的 provider_models 行数
+          description: 只读；引用该凭据的上游 ai_model 行数（model_type='up'）
         mcp_refs:
           type: integer
           readOnly: true
@@ -5671,7 +5687,7 @@ components:
             minimum: 0
           description: |
             Per-downstream-model requests per minute, keyed by downstream service model name
-            (`service_models.name`). Only non-zero entries are returned; `{}` when unconfigured.
+            (`ai_model.name` of a `down` row). Only non-zero entries are returned; `{}` when unconfigured.
         model_tpm_limit:
           type: object
           additionalProperties:
@@ -5679,7 +5695,7 @@ components:
             minimum: 0
           description: |
             Per-downstream-model tokens per minute, keyed by downstream service model name
-            (`service_models.name`). Only non-zero entries are returned; `{}` when unconfigured.
+            (`ai_model.name` of a `down` row). Only non-zero entries are returned; `{}` when unconfigured.
         token_quota_rules:
           type: string
           description: 密钥级周期配额（规范化规则 JSON）；空串 = 无密钥级限制。用户面只读
@@ -5808,7 +5824,7 @@ components:
             type: integer
             minimum: 0
           description: |
-            Map of downstream service model name (`service_models.name`) to requests per minute;
+            Map of downstream service model name (`ai_model.name` of a `down` row) to requests per minute;
             `0` means unlimited for that model. Negative values are rejected with 400
             `model_rpm_limit must not be negative`, empty keys with
             `model_rpm_limit key must not be empty`, unknown names with
@@ -5819,7 +5835,7 @@ components:
             type: integer
             minimum: 0
           description: |
-            Map of downstream service model name (`service_models.name`) to tokens per minute;
+            Map of downstream service model name (`ai_model.name` of a `down` row) to tokens per minute;
             `0` means unlimited for that model. Negative values are rejected with 400
             `model_tpm_limit must not be negative`, empty keys with
             `model_tpm_limit key must not be empty`, unknown names with
@@ -5872,7 +5888,7 @@ components:
             Per-metric whole replacement: when present, replaces every per-model RPM limit (models
             absent from the map have their RPM limit cleared); `{}` clears the metric, omitted
             leaves it unchanged. Map keys are downstream service model names
-            (`service_models.name`); values `>= 0` with `0` = unlimited for that model.
+            (`ai_model.name` of a `down` row); values `>= 0` with `0` = unlimited for that model.
             Negative values, empty keys and unknown names are rejected with 400.
         model_tpm_limit:
           type: object
@@ -5883,7 +5899,7 @@ components:
             Per-metric whole replacement: when present, replaces every per-model TPM limit (models
             absent from the map have their TPM limit cleared); `{}` clears the metric, omitted
             leaves it unchanged. Map keys are downstream service model names
-            (`service_models.name`); values `>= 0` with `0` = unlimited for that model.
+            (`ai_model.name` of a `down` row); values `>= 0` with `0` = unlimited for that model.
             Negative values, empty keys and unknown names are rejected with 400.
         token_quota_rules:
           type: string
@@ -6415,11 +6431,11 @@ components:
           type: string
           description: |
             本行**结算金额**（`cost_platform_nanos`）的币种，取当前平台结算币种；
-            `cost_vendor_nanos` 的币种是记账时的 `provider_models.currency`，本字段不适用于它。
+            `cost_vendor_nanos` 的币种是记账时的 `ai_model.currency`，本字段不适用于它。
         cost_vendor_nanos:
           type: string
           pattern: '^[0-9]+$'
-          description: 记账时刻的模型币种金额（纳元，十进制字符串，币种见 `provider_models.currency`）；追加调价、改币种都不改写历史行，纠错重算除外。
+          description: 记账时刻的模型币种金额（纳元，十进制字符串，币种见 `ai_model.currency`）；追加调价、改币种都不改写历史行，纠错重算除外。
         cost_platform_nanos:
           type: string
           pattern: '^[0-9]+$'
@@ -6848,7 +6864,9 @@ components:
     ServiceModel:
       type: object
       description: |
-        下游服务模型（对外模型名 + 路由配置）。每个 `(provider, model_id)` 模型组还会被自动维护一个
+        下游服务模型（对外模型名 + 路由配置；`ai_model` 表中 `model_type='down'` 的行，与上游模型
+        §3.1 共用一张表但保留 `/admin/service-models` 资源路径）。`kind` 只读，恒为 `down`；
+        `protocol_type` 在 `down` 行恒为空串。每个 `(provider, model_id)` 模型组还会被自动维护一个
         服务模型（内部归属键 `auto_key` 不对外暴露；默认名 `<provider>/<model_id>`，超 191 rune 时
         截断并追加 `auto_key` 前缀哈希；默认 `routing_strategy=simple-shuffle`、策略参数 `{}`；
         手工同名实例不会被接管）。自动创建的候选边以 `auto_created=true` 出现在 targets 中。
@@ -6859,6 +6877,15 @@ components:
         id:
           type: integer
           format: uint
+        kind:
+          type: string
+          enum: [up, down]
+          readOnly: true
+          description: 只读资源种类；本资源恒为 `down`（`ai_model.model_type`）。
+        protocol_type:
+          type: string
+          readOnly: true
+          description: '`down` 行恒为空串（协议值只写在 `up` 行）。'
         name:
           type: string
           description: 对外展示名；响应体回显即此名
@@ -6981,8 +7008,10 @@ components:
     ServiceModelTarget:
       type: object
       description: |
-        下游服务模型到上游模型的关联边，承载作用域与顺序元数据。边上**没有 weight 字段**；
-        路由权重配置在所属服务模型的 `routing_strategy_args`。
+        下游服务模型到目标模型的关联边（`ai_model_targets(router_id, upstream_id, ...)`），承载作用域
+        与顺序元数据。`router_id` 必须是 `down` 行；`upstream_id` 可以是 `up` 行，也可以是另一条
+        `down` 行（递归路由，数据面按深度上限 4 递归解析，成环报 `routing loop detected`）。
+        边上**没有 weight 字段**；路由权重配置在所属服务模型的 `routing_strategy_args`。
       properties:
         id:
           type: integer
@@ -7022,7 +7051,7 @@ components:
         provider_model_id:
           type: integer
           format: uint
-          description: 必填；须引用存在的上游模型
+          description: 必填；须引用存在的 `ai_model` 行（`up` 行或另一条 `down` 行，递归路由）
         scope:
           type: string
           enum: [global, group, user, key]
@@ -7046,7 +7075,7 @@ components:
         provider_model_id:
           type: integer
           format: uint
-          description: 须 > 0 且引用存在的上游模型
+          description: 须 > 0 且引用存在的 `ai_model` 行（`up` 行或另一条 `down` 行）
         scope:
           type: string
           enum: [global, group, user, key]
@@ -7316,7 +7345,8 @@ components:
       description: |
         一次导入的条目集合；处理顺序固定为
         `user_groups → users → credentials → provider_models → service_models → targets →
-        auto service models → keys`，后者可引用本次刚创建的实体。`auto service models` 在显式
+        auto service models → keys`，后者可引用本次刚创建的实体（`provider_models[]` / `service_models[]`
+        是导入契约分节名，分别创建 `model_type='up'` / `model_type='down'` 的 `ai_model` 行）。`auto service models` 在显式
         `service_models` / `targets` 之后执行，为本次新建的每个 `(provider, model_id)` 组 ensure
         自动服务模型与 `auto_created=true` 候选边（显式同名服务模型优先；冲突记为 `skipped` 告警）。
         `dry_run=true` 时只做校验与计划，不写入任何数据，但会报告计划中的自动创建明细。
@@ -7412,6 +7442,7 @@ components:
         model_type:
           type: string
           enum: [openai-completions, anthropic-messages, openai-responses, openai-decisions, systemone, gemini-generate-content]
+          description: 协议值（写入 `ai_model.protocol_type`）。
         quota_day:
           type: integer
           default: -1
@@ -7752,7 +7783,7 @@ components:
           type: integer
           format: uint
           description: |
-            `scope=site` 时恒为 0；`scope=model` 指向下游服务模型 `service_models.id`
+            `scope=site` 时恒为 0；`scope=model` 指向下游服务模型 `down` 行的 `ai_model.id`
             （护栏绑定下游访问，不随候选漂移）；`scope=key` 指向 `api_keys.id`
         enabled:
           type: boolean
@@ -7772,7 +7803,7 @@ components:
           type: integer
           format: uint
           description: |
-            `scope=site` 时恒为 0；`scope=model` 指向下游服务模型 `service_models.id`；
+            `scope=site` 时恒为 0；`scope=model` 指向下游服务模型 `down` 行的 `ai_model.id`；
             `scope=key` 指向 `api_keys.id`
         enabled:
           type: boolean

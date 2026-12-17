@@ -57,7 +57,7 @@ On startup the gateway ensures that at least one `role=admin` user exists:
 |------|--------|
 | Storage | Only the SHA-256 hash and a display prefix (`sk-abcd1234…wxyz`) are persisted. Plaintext is never stored. |
 | One-time disclosure | The plaintext is returned exactly once — at creation and at rotation. No list or detail endpoint ever echoes it. |
-| Upstream credentials | Stored only in `credentials.secrets_json` and referenced by `provider_models.credential_id`; plaintext is never returned by any response (see §3.2). Model rows carry no key of their own. |
+| Upstream credentials | Stored only in `credentials.secrets_json` and referenced by `ai_model.credential_id` (upstream rows, `model_type='up'`); plaintext is never returned by any response (see §3.2). Model rows carry no key of their own. |
 | Credential secrets | Credential values are returned masked on every read (see §3.2); the plaintext is never echoed back. |
 | Webhook secrets | Webhook secrets are write-only: the read side always returns a mask (see §3.8). |
 | Rotation | `rotate` replaces the stored token hash and prefix; the previous credential stops working immediately. |
@@ -83,7 +83,7 @@ The body is an OpenAI Chat Completions object. The gateway reads and rewrites on
 
 | Field | Type | Required | Notes |
 |-------|------|----------|-------|
-| `model` | string | **yes** | Target model. Must be non-empty and resolve to a downstream service model (`service_models.name_key`) that this key is bound to (see resolution rules). |
+| `model` | string | **yes** | Target model. Must be non-empty and resolve to a downstream service model (`ai_model.name_key` with `model_type='down'`) that this key is bound to (see resolution rules). |
 | `stream` | bool | no | `true` selects SSE streaming. |
 | `max_tokens` | integer | Truncated down to the key's `max_tokens` limit when that limit is `> 0`. |
 | `max_completion_tokens` | integer | Truncated by the same ceiling. |
@@ -101,7 +101,7 @@ The body is an OpenAI Chat Completions object. The gateway reads and rewrites on
 
 **Model resolution rules**
 
-A request names a **downstream service model** (`service_models`), not an upstream row. The
+A request names a **downstream service model** (`ai_model` row with `model_type='down'`), not an upstream row. The
 service model's `name_key` (its `name` lower-cased, trimmed and with `/` `:` normalised to `-`)
 is the only match key: case and `/`/`:`/`-` differences are absorbed by that normalisation,
 and there is **no** `provider/model_id` prefix disambiguation.
@@ -114,7 +114,7 @@ and there is **no** `provider/model_id` prefix disambiguation.
 | service model exists but the key is not bound to it | `400 model not allowed for this key`. |
 | bound service model, but its candidate set is empty (most specific scope tier matched yet all its upstreams are disabled / none usable) | `400 no available upstream model for this model`. The gateway never falls back to a wider scope tier. |
 
-A service model resolves its **candidates** from `service_model_targets` edges in the most
+A service model resolves its **candidates** from `ai_model_targets` edges in the most
 specific matching scope tier, `key` > `user` > `group` > `global`; the selected candidate is
 chosen by the service model's `routing_strategy` / `routing_strategy_args` (built-ins:
 `decision`, `simple-shuffle`, `least-busy`, `latency-based`, `usage-based` and `cost-based`;
@@ -125,9 +125,22 @@ candidate set is also the fallback chain: when an
 upstream fails after retries and the selected upstream's `compat_options.fallback` is `on`,
 the next candidate is tried (see §3.11 and the `compat_options` table in §2).
 
-Three independent switches gate a candidate: `service_models.enabled`, the edge
-`service_model_targets.enabled`, and `provider_models.enabled`. A disabled downstream name is
-`unknown model`; a disabled upstream inside the matched tier surfaces as
+A candidate edge may point at an `up` row (a direct forwarding target) **or at another
+`down` row** (recursive routing): the down candidate is resolved through its own routing
+strategy and candidate edges before returning. Recursion is checked as follows: a path that
+revisits a router already on the current path fails the request with
+`400 routing loop detected`; more than 4 nested levels under the requested router fails with
+`400 routing depth limit exceeded`. Recursive hops only consider `global` scope edges (the
+key / user / group scope tiers of a down candidate are not re-evaluated, because the
+requested key did not bind that downstream name); the request's key must still be bound to
+the **requested** service model (`model not allowed for this key` otherwise). A fallback
+chain that reaches a down candidate resolves it recursively too. The response body and
+`Resolved` identity fields keep the **outermost** requested downstream name, while
+`X-AIGate-Routed-Model` reports the `model_id` of the finally selected `up` row.
+
+Three independent switches gate a candidate: the downstream service model row's `enabled`,
+the edge `ai_model_targets.enabled`, and the target `ai_model` row's `enabled`. A disabled
+downstream name is `unknown model`; a disabled upstream inside the matched tier surfaces as
 `no available upstream model for this model`.
 
 Upstream credentials are resolved live from the selected candidate's `credential_id` (first
@@ -146,7 +159,7 @@ The same resolution, quota, and `max_tokens` logic applies to `/v1/chat/completi
 | `X-AIGate-Fallback-Model` | Present only when a fallback to another candidate succeeded; carries that candidate's upstream `model_id`. `X-AIGate-Routed-Model` is updated to the final target. |
 
 The response body **echoes the downstream name the client asked for** (the
-`service_models.name`); it never carries the upstream `model_id`. The same downstream-name
+`ai_model.name` of the requested down row); it never carries the upstream `model_id`. The same downstream-name
 echo applies to `response_states.request_model`, webhook events and `GET /v1/models` (see §2
 `GET /v1/models`).
 
@@ -224,7 +237,7 @@ The response uses `Content-Type: text/event-stream` with `Cache-Control: no-cach
 This ingress (like `/v1/messages` and `/v1/responses`) is rate limited by three independent
 bucket groups: the key overall (`api_keys.rpm_limit` / `tpm_limit`), the key × downstream
 service model (`model_rpm_limit` / `model_tpm_limit` on the key), and the selected upstream
-provider model (`provider_models.rpm_limit` / `tpm_limit`). `0` = unlimited. Buckets use a fixed
+provider model (`ai_model.rpm_limit` / `tpm_limit` on the selected `up` row). `0` = unlimited. Buckets use a fixed
 **60 s** window (TTL-driven; Redis keys are prefixed `aigate:rl:`), so a burst at a window
 boundary is possible. RPM is counted once per request and never refunded; TPM reserves the input
 estimate plus an output reserve (default 1024) and is settled against real usage when the request
@@ -269,7 +282,7 @@ Validation order: `model` missing → `400 model is required`; `max_tokens` miss
 
 **Upstream paths**
 
-The resolved model's `model_type` selects one of two paths:
+The resolved upstream model's `protocol_type` selects one of two paths:
 
 | Upstream | Behaviour |
 |----------|-----------|
@@ -512,7 +525,7 @@ user, not per key).
 
 **Upstream paths**
 
-The resolved model's `model_type` selects the path:
+The resolved upstream model's `protocol_type` selects the path:
 
 | Upstream | Behaviour |
 |----------|-----------|
@@ -817,7 +830,7 @@ Decision models do not generate text. They answer typed questions and return
 probabilities. The gateway exposes both protocols and lets either ingress reach
 either upstream format (cross-protocol calls are translated by the gateway).
 
-| Ingress | Protocol | Upstream `model_type` |
+| Ingress | Protocol | Upstream `protocol_type` |
 |---------|----------|-----------------------|
 | `POST /v1/decisions` (alias `POST /decisions`) | OpenAI Decisions | `openai-decisions` or `systemone` |
 | `POST /v1/systemone` (alias `POST /systemone`) | TypeSafe System One | `systemone` or `openai-decisions` |
@@ -867,22 +880,33 @@ All `/admin/*` routes require `Authorization: Bearer <ADMIN_TOKEN>` where the to
 
 See "Authentication failures" in the appendix for `401` vs `403` semantics.
 
+Upstream models (§3.1) and downstream service models (§3.11) are two kinds of row in the
+single `ai_model` table, distinguished by `model_type` (`up` | `down`) and served through two
+separate resource paths that filter on it. `ai_model.protocol_type` holds the upstream
+protocol value (the field that was previously called `model_type`); admin model responses
+return it as `protocol_type` alongside a read-only `kind`.
+
 ### 3.1 Provider models
 
-An **upstream provider model** (`provider_models`) is one deployable upstream: provider + one
-key + one upstream `model_id`. Its rows are what downstream service models (§3.11) route to.
-Model objects returned by the API:
+An **upstream provider model** is one deployable upstream: provider + one credential + one
+upstream `model_id`. Upstream rows and downstream service models (§3.11) share the single
+`ai_model` table and are told apart by `model_type` (`up` for upstream rows, `down` for
+service models); a row is one or the other, never both. The admin API keeps the two resource
+paths (`/admin/provider-models` and `/admin/service-models`); each filters the same table by
+`model_type`. Model objects returned by the API (the `/admin/provider-models*` routes return
+`kind: "up"` rows):
 
 | Field | Type | Notes |
 |-------|------|-------|
 | `id` | integer | Server-assigned. |
+| `kind` | string | Read-only resource kind: `up` on this resource (downstream service-model responses in §3.11 return `down`). Both resources share `ai_model`. |
 | `provider` | string | Free-form label. |
 | `model_id` | string | Upstream model identifier sent to the provider. |
 | `model_name` | string | Display name. |
 | `url` | string | Upstream base URL. |
 | `credential_id` | integer | Credential referenced for the upstream key; `0` means none. |
-| `model_type` | string | Upstream protocol: `openai-completions`, `anthropic-messages`, `openai-responses`, `openai-decisions`, `systemone` or `gemini-generate-content`. It also determines how `url` is joined (see "Upstream URL joining" in §8). |
-| `billing_mode` | string | Billing basis: `per_token` (default, recorded as reported) or `input_only` (completion recorded as 0). Decision `model_type`s default to `input_only` on creation. |
+| `protocol_type` | string | Upstream protocol (`ai_model.protocol_type`, formerly `model_type`): `openai-completions`, `anthropic-messages`, `openai-responses`, `openai-decisions`, `systemone` or `gemini-generate-content`. It also determines how `url` is joined (see "Upstream URL joining" in §8). |
+| `billing_mode` | string | Billing basis: `per_token` (default, recorded as reported) or `input_only` (completion recorded as 0). Decision `protocol_type`s default to `input_only` on creation. |
 | `custom_http_headers` | object \| null | Allowed headers for passthrough (string values). |
 | `compat_options` | object | Model compatibility options for `/v1/responses` (see "Model compatibility options" in §2 `POST /v1/responses`); `{}` when unset. |
 | `quota_day` | integer | Model-level daily token quota; `-1` means unlimited. |
@@ -924,7 +948,7 @@ service model itself is retained.
 | `model_name` | string | no | `""` | |
 | `url` | string | **yes** | — | Must be non-empty after trimming. |
 | `credential_id` | integer | no | `0` | Must reference an existing credential, else `400 credential <id> not found`. |
-| `model_type` | string | **yes** | — | Must be `openai-completions`, `anthropic-messages`, `openai-responses`, `openai-decisions`, `systemone` or `gemini-generate-content`. |
+| `model_type` | string | **yes** | — | Protocol value of the new upstream row (stored in `ai_model.protocol_type`; the **response** field is `protocol_type`). Must be `openai-completions`, `anthropic-messages`, `openai-responses`, `openai-decisions`, `systemone` or `gemini-generate-content`. |
 | `billing_mode` | string | no | derived | `per_token` or `input_only`; decision models default to `input_only`. |
 | `custom_http_headers` | object | no | none | JSON object of string values; `null` stores an empty value. |
 | `compat_options` | object | no | `{}` | Strictly validated: unknown fields or out-of-range values yield `400` with a message naming the field (e.g. `compat_options.responses_route must be one of: chat, messages`). |
@@ -964,7 +988,7 @@ a warning is logged (see §3.11).
 | Status | Condition |
 |--------|-----------|
 | 201 | Created. |
-| 400 | Invalid JSON; empty `model_id`; empty `url`; invalid `model_type`; malformed `custom_http_headers`; unknown `credential_id`; negative `rpm_limit` / `tpm_limit` (`... must not be negative`). |
+| 400 | Invalid JSON; empty `model_id`; empty `url`; invalid `model_type` (protocol value); malformed `custom_http_headers`; unknown `credential_id`; negative `rpm_limit` / `tpm_limit` (`... must not be negative`). |
 | 401 / 403 | Authentication / authorisation failure. |
 | 500 | Database error. |
 
@@ -998,7 +1022,7 @@ the row to the existing destination instance and retains the old instance with a
 | `model_name` | string | |
 | `url` | string | Rejected with `400` if empty. |
 | `credential_id` | integer | `> 0` must reference an existing credential; `0` detaches the reference. |
-| `model_type` | string | Must be a valid enum. |
+| `model_type` | string | Protocol value (request field name; stored in `ai_model.protocol_type`). Must be a valid enum. |
 | `custom_http_headers` | object \| null | An object replaces the value; `null` clears it. |
 | `compat_options` | object \| null | An object replaces the whole value; `null` or `{}` clears it. Same validation as on create. |
 | `quota_day` | integer | |
@@ -1025,7 +1049,7 @@ Response `200 OK` — the updated model object.
 | Status | Condition |
 |--------|-----------|
 | 200 | Updated. |
-| 400 | Invalid JSON; empty `model_id`/`url`; invalid `model_type`; malformed `custom_http_headers`; unknown `credential_id`; negative `rpm_limit` / `tpm_limit` (`... must not be negative`); invalid id; changing `model_type` across the chat/decision family while the model still has a manual target edge (`model is a target of N service model(s); detach it before changing model_type family`). Auto-created edges do not block the change. |
+| 400 | Invalid JSON; empty `model_id`/`url`; invalid `model_type` (protocol value); malformed `custom_http_headers`; unknown `credential_id`; negative `rpm_limit` / `tpm_limit` (`... must not be negative`); invalid id; changing the protocol (`model_type` request field) across the chat/decision family while the model still has a manual target edge (`upstream model is a target of N service model(s); detach it before changing model_type family`). Auto-created edges do not block the change. |
 | 404 | Model not found. |
 
 #### DELETE /admin/provider-models/{id}
@@ -1104,7 +1128,7 @@ Request body:
 | Field | Type | Meaning |
 |-------|------|---------|
 | `model_type` | string, required | `openai-completions`, `anthropic-messages` or `gemini-generate-content`. |
-| `url` | string, required | Same semantics as `provider_models.url`: `openai-completions` is a base ending in `/v1`, `anthropic-messages` is the host. |
+| `url` | string, required | Same semantics as an upstream `ai_model` row's `url`: `openai-completions` is a base ending in `/v1`, `anthropic-messages` is the host. |
 | `api_key` | string, optional | Used directly — for a key that has not been stored yet. Retained for compatibility. |
 | `credential_id` | number, optional | Resolve the credential's first header secret instead of passing a key. `0` means no credential. |
 
@@ -1135,7 +1159,7 @@ Outbound requests use the data-plane SSRF protection: private/loopback targets a
 
 #### Model groups
 
-A **model group** is the set of `provider_models` rows sharing `(provider, model_id)`: one
+A **model group** is the set of upstream `ai_model` rows (`model_type='up'`) sharing `(provider, model_id)`: one
 logical upstream model with one or more credential/URL variants. Every variant is still an
 ordinary provider-model row; any row ID in the group can be used as `{id}` below — the server
 resolves the whole group through that row's `(provider, model_id)`.
@@ -1352,7 +1376,7 @@ Credential objects returned by the API:
 | `description` | string | |
 | `secrets` | array | Secret items; `value` is always a mask. |
 | `enabled` | bool | A disabled credential makes the referencing candidate unavailable at forward time; the gateway routes around it within candidates. |
-| `model_refs` | integer | Read-only. Number of `provider_models` rows that reference this credential. |
+| `model_refs` | integer | Read-only. Number of upstream `ai_model` rows (`model_type='up'`) that reference this credential. |
 | `mcp_refs` | integer | Read-only. Number of `mcp_servers` rows that reference this credential. |
 | `created_at` / `updated_at` | string | RFC 3339 timestamps. |
 
@@ -1453,8 +1477,8 @@ Key objects returned by the API:
 | `max_tokens` | integer | Request-side cap; `<= 0` means unlimited. |
 | `rpm_limit` | integer | Key-wide requests per minute; `0` = unlimited. |
 | `tpm_limit` | integer | Key-wide tokens per minute; `0` = unlimited. |
-| `model_rpm_limit` | object | Per-downstream-model requests per minute, keyed by downstream `service_models.name`; only non-zero entries, `{}` when unconfigured. |
-| `model_tpm_limit` | object | Per-downstream-model tokens per minute, keyed by downstream `service_models.name`; only non-zero entries, `{}` when unconfigured. |
+| `model_rpm_limit` | object | Per-downstream-model requests per minute, keyed by downstream `ai_model.name` (`model_type='down'`); only non-zero entries, `{}` when unconfigured. |
+| `model_tpm_limit` | object | Per-downstream-model tokens per minute, keyed by downstream `ai_model.name` (`model_type='down'`); only non-zero entries, `{}` when unconfigured. |
 | `token_quota_rules` | string | Per-key period quota as normalised rule JSON; `""` = no key-level limit. Read-only on the user plane. |
 | `enabled` | bool | Disabled keys fail data-plane authentication with `401`. |
 | `expires_at` | string / null | Optional expiry (RFC 3339, UTC); `null` = never expires. |
@@ -1499,8 +1523,8 @@ MCP grant view objects (`mcp_servers[]`):
 | `max_tokens` | integer | no | `0` | `<= 0` means no cap. |
 | `rpm_limit` | integer | no | `0` | Key-wide requests per minute; `0` = unlimited. Negative → `400 rpm_limit must not be negative`. |
 | `tpm_limit` | integer | no | `0` | Key-wide tokens per minute; `0` = unlimited. Negative → `400 tpm_limit must not be negative`. |
-| `model_rpm_limit` | object | no | `{}` | Map of downstream model name (`service_models.name`) → requests per minute; `0` = unlimited for that model. Negative values, empty keys and unknown downstream names yield `400`. |
-| `model_tpm_limit` | object | no | `{}` | Map of downstream model name (`service_models.name`) → tokens per minute; `0` = unlimited for that model. Negative values, empty keys and unknown downstream names yield `400`. |
+| `model_rpm_limit` | object | no | `{}` | Map of downstream model name (`ai_model.name` of a `down` row) → requests per minute; `0` = unlimited for that model. Negative values, empty keys and unknown downstream names yield `400`. |
+| `model_tpm_limit` | object | no | `{}` | Map of downstream model name (`ai_model.name` of a `down` row) → tokens per minute; `0` = unlimited for that model. Negative values, empty keys and unknown downstream names yield `400`. |
 | `token_quota_rules` | string | no | `""` | Per-key period quota (rule array JSON, validated and normalised). `""` = no key-level limit; `"[]"` = explicitly unlimited. |
 | `expires_at` | string | no | `null` | RFC 3339 timestamp; omitted/`null` = never expires. An unparsable value is rejected with `400 expires_at must be an RFC3339 timestamp`. |
 | `bindings` | array | no | none | See below. |
@@ -1564,8 +1588,8 @@ Partial update.
 | `max_tokens` | integer | |
 | `rpm_limit` | integer | `>= 0`; `0` = unlimited. Negative → `400 rpm_limit must not be negative`. |
 | `tpm_limit` | integer | `>= 0`; `0` = unlimited. Negative → `400 tpm_limit must not be negative`. |
-| `model_rpm_limit` | object | When present, **replaces the whole RPM metric** for all downstream models (per-metric whole replacement); `{}` clears it. Map keys are downstream model names (`service_models.name`), values `>= 0` (`0` = unlimited). Omit to leave it untouched. |
-| `model_tpm_limit` | object | When present, **replaces the whole TPM metric** for all downstream models (per-metric whole replacement); `{}` clears it. Map keys are downstream model names (`service_models.name`), values `>= 0` (`0` = unlimited). Omit to leave it untouched. |
+| `model_rpm_limit` | object | When present, **replaces the whole RPM metric** for all downstream models (per-metric whole replacement); `{}` clears it. Map keys are downstream model names (`ai_model.name` of a `down` row), values `>= 0` (`0` = unlimited). Omit to leave it untouched. |
+| `model_tpm_limit` | object | When present, **replaces the whole TPM metric** for all downstream models (per-metric whole replacement); `{}` clears it. Map keys are downstream model names (`ai_model.name` of a `down` row), values `>= 0` (`0` = unlimited). Omit to leave it untouched. |
 | `token_quota_rules` | string | `""` clears the key-level quota; otherwise a valid rule array (validated and normalised). |
 | `enabled` | bool | |
 | `expires_at` | string / null | An RFC 3339 value sets a new expiry (and clears `expired_at`); an explicit `null` clears both; anything else is `400`. |
@@ -2031,6 +2055,10 @@ each newly imported `(provider, model_id)` group gets its auto-created service m
 `auto_created=true` edges ensured (see §3.11), so an explicitly imported service model of the
 same name wins and the automatic ensure is skipped with a warning.
 
+The payload section names (`provider_models[]`, `service_models[]`, `targets[]`, `keys[]`) are
+the **import contract** and are unchanged; in the merged schema they create `ai_model` rows with
+`model_type='up'` / `model_type='down'` and `ai_model_targets` edges respectively.
+
 **Idempotency keys** — an entity that already exists is reported as `skipped`, so re-running
 the same payload never duplicates data:
 
@@ -2039,8 +2067,8 @@ the same payload never duplicates data:
 | `user_groups` | `name` |
 | `users` | `name` |
 | `credentials` | `name` |
-| `provider_models` | `(provider, model_id)` |
-| `service_models` | `name_key` (the normalized form of `name`) |
+| `provider_models` | `(provider, model_id)` among up rows |
+| `service_models` | `name_key` (the normalized form of `name`) among down rows |
 | `targets` | `(service_model name_key, (provider, model_id), scope, scope_id)` — keyed on the upstream's **identity** `(provider, model_id)`, not on a numeric row id, so `dry_run` resolves new rows consistently |
 | `keys` | `token` (compared after hashing) |
 
@@ -2070,7 +2098,7 @@ name-key clash records a `service_model` `skipped` warning with message
 | `provider_models[].provider` / `model_id` | string | `model_id` required; `(provider, model_id)` is the key. |
 | `provider_models[].url` | string | Required. |
 | `provider_models[].credential` | string | Credential **name**; empty = no credential. Must resolve to an existing/planned credential. |
-| `provider_models[].model_type` | string | `openai-completions`, `anthropic-messages`, `openai-responses`, `openai-decisions`, `systemone` or `gemini-generate-content`. |
+| `provider_models[].model_type` | string | Protocol value (stored in `ai_model.protocol_type`): `openai-completions`, `anthropic-messages`, `openai-responses`, `openai-decisions`, `systemone` or `gemini-generate-content`. |
 | `provider_models[].model_name` | string | Optional display name. |
 | `provider_models[].quota_day` / `enabled` | integer / bool | Optional; defaults `-1` / `true`. |
 | `provider_models[].context_window` | integer | Optional capability declaration; must be `>= 0` (validated like `POST /admin/provider-models`) and is copied to the auto-created service model. |
@@ -2085,7 +2113,7 @@ name-key clash records a `service_model` `skipped` warning with message
 | `service_models[].routing_strategy_args` | string | Strategy-private config JSON; validated and normalized like `POST /admin/service-models`. |
 | `service_models[].context_window` / `max_output_tokens` / `supports_image` / `effort_levels` | integer / integer / bool / array | Optional capability declarations; only surfaced by `/v1/models`, never enforced. |
 | `targets[].service_model` | string | Downstream **name**; required and must resolve. |
-| `targets[].provider` / `model_id` | string | Upstream model reference; required and must resolve to an existing/planned `provider_models` row. |
+| `targets[].provider` / `model_id` | string | Upstream model reference; required and must resolve to an existing/planned upstream row (`ai_model` with `model_type='up'`). |
 | `targets[].scope` / `scope_id` | string / integer | Optional; default `global` / `0`. A non-global scope requires a `scope_id`. |
 | `targets[].priority` | integer | Optional; default `0`. Lower is tried first within the scope tier. |
 | `targets[].enabled` | bool | Optional; default `true`. |
@@ -2186,7 +2214,7 @@ Each usage row carries two amounts (nanos decimal strings), both frozen at accou
 
 | Field | Currency | Meaning |
 |-------|----------|---------|
-| `cost_vendor_nanos` | `provider_models.currency` of the model at accounting time | What the request cost in the provider's currency. |
+| `cost_vendor_nanos` | `ai_model.currency` of the selected upstream row at accounting time | What the request cost in the provider's currency. |
 | `cost_platform_nanos` | `settings.platform_currency` (default `CNY`) | The same cost converted to the settlement currency, via the FX rate effective at accounting time. |
 
 Both are written once, when the request is accounted. Appending a new price, changing a
@@ -2196,7 +2224,7 @@ below). Same-currency models need no rate (`platform = vendor`). When the model 
 differs from the settlement currency and no rate covers the accounting instant, the vendor
 amount is still stored and the platform amount is recorded as `"0"`.
 
-Usage rows do not carry the model currency: join `provider_models.currency` for
+Usage rows do not carry the model currency: join `ai_model.currency` (the upstream row) for
 `cost_vendor_nanos`. That is why a summary row's `currency` describes only
 `cost_platform_nanos` / the `group_by=model` amounts, and why `cost_vendor_nanos` is
 `"0"` outside `group_by=model`.
@@ -2508,17 +2536,23 @@ the measurement:
 
 ### 3.11 Service models (downstream model names and routing)
 
-A **service model** (`service_models`) is the public, stable model name clients send as
-`model`. It owns the routing configuration (a strategy plus its private JSON config) and the set
-of candidate upstreams attached via **target edges** (`service_model_targets`). There is no
-separate routing-rule table and no `auto` pseudo-model: every request names a service model, and
-each service model is 1:1 with its routing configuration.
+A **service model** is the public, stable model name clients send as `model`. It is an
+`ai_model` row with `model_type='down'` (upstream rows are `model_type='up'`, §3.1); the two
+share the `ai_model` table but keep separate resource paths — `/admin/service-models` filters
+`model_type='down'`. A service model owns the routing configuration (a strategy plus its
+private JSON config) and the set of candidate upstreams attached via **target edges**
+(`ai_model_targets`). There is no separate routing-rule table and no `auto` pseudo-model:
+every request names a service model, and each service model is 1:1 with its routing
+configuration. A candidate edge may target an `up` row or another `down` row (recursive
+routing, §2).
 
 **Service model object**
 
 | Field | Type | Notes |
 |-------|------|-------|
 | `id` | integer | Server-assigned. |
+| `kind` | string | Read-only. Always `"down"` on this resource (upstream model responses return `"up"`). |
+| `protocol_type` | string | Always the empty string for a `down` row (`protocol_type` carries the protocol value only on `up` rows). |
 | `name` | string | Public name; echoed back to clients. `name_key` is derived from it. |
 | `name_key` | string | Read-only normalised match key (`name` lower-cased, trimmed, `/` and `:` → `-`), globally unique. The data plane matches only on it. |
 | `display_name` / `description` | string | Optional. |
@@ -2533,15 +2567,16 @@ each service model is 1:1 with its routing configuration.
 | Field | Type | Notes |
 |-------|------|-------|
 | `id` | integer | Server-assigned. |
-| `service_model_id` | integer | Owning service model. |
-| `provider_model_id` | integer | Upstream `provider_models.id`. |
+| `service_model_id` | integer | Owning service model (`ai_model_targets.router_id`; must be a `down` row). |
+| `provider_model_id` | integer | Target `ai_model.id` (`ai_model_targets.upstream_id`); may be an `up` row or another `down` row (recursive routing). |
 | `scope` / `scope_id` | string / integer | `global` (default, scope_id `0`), `key`, `user` or `group`; unknown scope → `400`. |
 | `priority` | integer | Ordering hint within a scope tier; several edges may share a priority. |
 | `enabled` | bool | Edge-level switch. |
 | `auto_created` | bool | Read-only. `true` when the edge was created/maintained by the auto-creation flow; `false` for manually created edges. Not accepted on create/update (unknown JSON fields are ignored). |
 | `created_at` / `updated_at` | string | RFC 3339 timestamps. |
 
-The edge uniqueness constraint is `(service_model_id, provider_model_id, scope, scope_id)`: the
+The edge uniqueness constraint is `(service_model_id, provider_model_id, scope, scope_id)` on
+`ai_model_targets(router_id, upstream_id, scope, scope_id)`: the
 same upstream cannot appear twice in the same scope tier. Across tiers it may.
 Target edges carry **no weight**; routing weights live only in the owning service model's
 `routing_strategy_args` (see `simple-shuffle` below).
@@ -2561,7 +2596,7 @@ auto-created instances look like ordinary service models in the response.
 | `GET /admin/service-models/strategies` | Available strategies and their config fields: `{"strategies": [...]}`. `503` when the data plane is not wired. |
 | `POST /admin/service-models/{id}/preview` | Run this service model's strategy for a real key without sending a forwarding request: `{"api_key_id", "request": {...}}` → `{"service_model_id", "strategy", "provider_model_id", "model_id", "model_name", "cause", "detail"}`. `cause` is one of `single_candidate` / `short_circuit` / `llm_classifier` / `simple_shuffle` / `least_busy` / `latency_based` / `usage_based` / `cost_based` / `first_candidate` (`first_candidate`: the strategy produced no usable answer, so the first candidate by `(priority, provider_model_id)` is used). For the `decision` strategy this really calls the decision model. |
 | `GET /admin/service-models/{id}/targets` | List edges: `{"targets": [...]}`. |
-| `POST /admin/service-models/{id}/targets` | Create an edge: `{"provider_model_id", "scope", "scope_id", "priority", "enabled"}` → `201`. Duplicate four-tuple → `409 this provider model is already a target in the same scope`; unknown `provider_model_id` → `400 provider model N not found`. |
+| `POST /admin/service-models/{id}/targets` | Create an edge: `{"provider_model_id", "scope", "scope_id", "priority", "enabled"}` → `201`. `provider_model_id` may reference an `up` row or another `down` row (`ai_model.id`). Duplicate four-tuple → `409 this upstream model is already a target in the same scope`; unknown `provider_model_id` → `400 upstream model N not found`. |
 | `PUT /admin/service-models/{id}/targets/{target_id}` | Partial update of an edge owned by service model `{id}`; a target belonging to another service model yields `404 target not found`. |
 | `DELETE /admin/service-models/{id}/targets/{target_id}` | Delete an edge: `204`. |
 
@@ -2584,17 +2619,20 @@ routing instance's `routing_strategy_args`. All strategies reject unknown fields
 and have their config normalised on write.
 
 - `decision` — asks a decision-protocol model which candidate is the cheapest that can still
-  handle the request. Config: `decision_model_id` (required, a `provider_models.id` whose
-  `model_type` is a decision protocol — a site-level ID that is not itself a candidate),
-  `max_candidates`, `max_short_tokens`, `max_context_tokens`, `max_chars`, `timeout_ms`,
-  `cooldown_seconds`, `short_circuit_enabled`. Causes: `single_candidate`, `short_circuit`,
-  `llm_classifier`.
+  handle the request. Config: `decision_model_id` (required, an `ai_model.id` that must be an
+  `up` row whose `protocol_type` is a decision protocol — `openai-decisions` or `systemone`;
+  pointing at any other row fails the decision call with
+  `decision model is not a decision-protocol model`. It is a site-level ID that is not itself
+  a candidate), `max_candidates`, `max_short_tokens`, `max_context_tokens`, `max_chars`,
+  `timeout_ms`, `cooldown_seconds`, `short_circuit_enabled`. Causes: `single_candidate`,
+  `short_circuit`, `llm_classifier`.
 - `simple-shuffle` — weighted random among the candidates. Config: `weights` (JSON object
   mapping the canonical positive base-10 `provider_model_id` string — e.g. `"12"`, not `"0"`,
   `"+1"`, `"01"` or whitespace-padded — to an integer 1..10000) and `default_weight` (integer
   1..10000, default `1`, used for any candidate not listed in `weights`). Empty input is
-  accepted and normalised to `{"weights":{},"default_weight":1}`. This is the strategy used by
-  auto-created routing instances. Cause: `simple_shuffle`.
+  accepted and normalised to `{"weights":{},"default_weight":1}`. Weight keys refer to candidate
+  `ai_model` IDs (an upstream row, or a down row when routing recursively). This is the strategy
+  used by auto-created routing instances. Cause: `simple_shuffle`.
 - `least-busy` — picks the candidate with the fewest inflight requests; ties are broken at
   random. Config: `{}` only. Cause: `least_busy`.
 - `latency-based` — picks randomly among the candidates whose average latency is within
@@ -2654,7 +2692,7 @@ created service models have no `auto_key` and are never claimed by this flow.
 
 - **Trigger points.** Creating a provider model (`POST /admin/provider-models`), creating a
   model group, adding a group variant, importing provider models (after explicit
-  `service_models` / `targets`), and the one-time startup backfill.
+  `service_models` / `targets` import sections), and the one-time startup backfill.
 - **Default name.** `<provider>/<model_id>`, normalised to `name_key` like any service model.
   If the name or its normalised key exceeds 191 runes, the name is truncated and suffixed with
   `-` plus the first 12 hex characters of the `auto_key`.
@@ -2926,7 +2964,7 @@ Four kinds are registered: `keyword` (local keywords/regex), `llm_judge` (LLM ju
 
 **Binding object**: `id`, `guardrail_id`, `scope` (`site` / `model` / `key`), `target_id`
 (`0` for `site`), `enabled`, `created_at`. `scope=model` refers to a **downstream service model**
-(`service_models.id`), so binding a guardrail to a public name does not drift when its routing
+(`ai_model.id` of a `down` row, i.e. a service model), so binding a guardrail to a public name does not drift when its routing
 candidates change. Deleting a service model or key also deletes its bindings in the same
 transaction.
 
@@ -3061,7 +3099,7 @@ Statuses: `400` (invalid body / parameter), `401`, `403`, `404` (unknown templat
 #### PUT /admin/guardrails/{id}/bindings
 
 Whole-set replacement; `bindings` is required and may be `[]` to unbind everything.
-`scope` ∈ `site|model|key`; `scope=site` requires `target_id=0`, `model` (`service_models.id`) /
+`scope` ∈ `site|model|key`; `scope=site` requires `target_id=0`, `model` (`ai_model.id` of a `down` row) /
 `key` (`api_keys.id`) must reference an existing target; `(scope, target_id)` must not repeat. Response `200 OK` —
 `{"bindings": [...]}` with the stored rows.
 
@@ -3483,10 +3521,11 @@ See [docs/deploy.md](deploy.md) for the full runbook, including the warning to b
 
 #### Upstream URL joining
 
-`provider_models.model_type` has several values, and their `url` semantics **differ from each
+`ai_model.protocol_type` (the protocol value of an `up` row; the request field behind it is
+`model_type`) has several values, and their `url` semantics **differ from each
 other** — check them one by one when configuring a model:
 
-| `model_type` | `url` should be | The gateway actually requests |
+| `protocol_type` | `url` should be | The gateway actually requests |
 |--------------|-----------------|-------------------------------|
 | `openai-completions` | `<host>/v1` | `<url>/chat/completions` |
 | `openai-responses` | `<host>/v1` | `<url>/responses` |
@@ -3499,7 +3538,7 @@ Trailing slashes on `url` are trimmed. Hence `https://api.openai.com/v1` with `o
 becomes `https://api.openai.com/v1/responses`, while the same `url` with `anthropic-messages`
 becomes `https://api.openai.com/v1/v1/messages` (wrong).
 
-An empty or unknown `model_type` is treated as `openai-completions` (for compatibility with
+An empty or unknown `protocol_type` is treated as `openai-completions` (for compatibility with
 historical data); set it explicitly when creating a model.
 
 #### Gemini upstream (`gemini-generate-content`) limits

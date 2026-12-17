@@ -33,6 +33,28 @@ AIGate 自带浏览器管理后台，编译进同一个二进制，不需要额�
 价目按生效时刻追加（调价不回溯历史），录入错误的已有快照走「修正并重算历史」。计价/结算币种下拉只是常用选项（CNY、USD、HKD、EUR、
 GBP、JPY、SGD、AUD、CAD、KRW），也可手输任意 ISO 4217 三位代码。
 
+## 模型服务页
+
+「模型服务」页（`/admin/service-models`）管理下游对外模型名。合并回 `ai_model` 单表后，上游模型
+（供应商页）与下游服务模型（本页）是同一张表的两类行，接口以 `kind`（`up` / `down`）与
+`protocol_type` 区分；本页只操作 `kind=down` 的行。
+
+- **行操作**：每行提供「路由设置」「预览」「编辑」「删除」。
+  - 「路由设置」抽屉把路由策略、策略参数与上游候选边合在一处配置；候选边管理作用域、优先级、
+    启停与自动创建标记。
+  - 「编辑」抽屉只维护模型自身的基本信息与能力（名称、展示名、描述、启停、上下文窗口、输出上限、
+    是否支持图片、effort 等级）。
+  - 「删除」需确认，级联清理该下游名的关联边、密钥绑定与 `scope=model` 护栏绑定。
+- **新建服务模型**：一个新的抽屉在一个表单里配齐基本信息、能力、路由策略与参数、候选边。
+- **策略参数可视化编辑**：策略参数不再只靠原始 JSON 文本域，按 `GET /admin/service-models/strategies`
+  下发的字段渲染成表单——`simple-shuffle` 的 `weights` 是「候选 → 权重」行编辑，`default_weight`
+  是数字输入；`latency-based` 的 `max_samples`/`buffer_percent` 是数字输入；`decision` 的
+  `decision_model_id` 是决策协议上游模型下拉。
+- **决策路由候选**：`decision` 策略的候选边可直接选下游模型（`ai_model_targets.upstream_id` 允许
+  指向 `down` 行，数据面递归解析；见 [docs/API.zh-CN.md](API.zh-CN.md) §2/§3.11）。
+- **预览图**：预览抽屉用图展示「候选上游实例 → 路由策略与参数 → 下游模型」，标出命中策略与
+  原因；`decision` 策略的预览会真实调用决策模型。
+
 计价相关的三个配置（币种、峰谷开关、采信上游成本）属于**价目**，在价目抽屉里改；模型编辑抽屉只管
 模型自身的能力与身份。这四个能力字段都是**纯声明**：配置后经数据面 `GET /v1/models` 原样下发给下游 Agent，
 让它们自行判断该模型的上下文多大、能否收图、有哪些 effort 可选；网关自身不据此做任何
@@ -40,10 +62,10 @@ GBP、JPY、SGD、AUD、CAD、KRW），也可手输任意 ISO 4217 三位代码�
 
 **限流输入**（RPM = 每分钟请求数，TPM = 每分钟 token 数）在密钥页与供应商模型页都有，
 `0` = 不限（缺省值）。密钥页除整体 RPM/TPM 外，「按模型限流」编辑器可按下游服务模型名
-（`service_models.name`，下拉取 `/admin/service-models`）逐行设置该模型的 RPM/TPM，对应接口
+（`down` 行的 `ai_model.name`，下拉取 `/admin/service-models`）逐行设置该模型的 RPM/TPM，对应接口
 的 `model_rpm_limit` / `model_tpm_limit` 两个映射；保存时两个映射**分别按指标整体替换**
 （映射中未列出的模型该指标被清空，`{}` 清空该指标），只有非零项会回显。供应商模型页的
-RPM/TPM 对应 `provider_models.rpm_limit` / `tpm_limit`，按模型组事务同步到全部凭据变体，对实际选中的那条上游模型生效。
+RPM/TPM 对应上游模型行（`model_type='up'`）的 `ai_model.rpm_limit` / `tpm_limit`，按模型组事务同步到全部凭据变体，对实际选中的那条上游模型生效。
 三组桶（密钥整体、密钥 × 下游模型、上游模型）互不混用，固定 60 秒窗口；配置实时查库，
 保存后立即生效。详见 [docs/deploy.zh-CN.md](deploy.zh-CN.md) 的「限流」。
 
