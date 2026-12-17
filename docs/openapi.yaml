@@ -486,7 +486,8 @@ paths:
       summary: 列出密钥可用的模型
       description: |
         以 OpenAI list 格式返回密钥绑定的**启用**下游服务模型（`service_models`），`id` 为下游名
-        `name`，不再注入 `auto` 伪模型。
+        `name`，不再注入 `auto` 伪模型。持有通配绑定（`service_model_id: 0`）的密钥列出全部
+        已启用下游服务模型（含以后新增的）。
       security:
         - bearerAuth: []
       responses:
@@ -5602,14 +5603,18 @@ components:
     # ------------------------------------------------------------------
     Binding:
       type: object
-      description: 密钥绑定视图：只表达「该密钥可见哪些下游服务模型」，路由到哪个上游由下游名决定。
+      description: |
+        密钥绑定视图：只表达「该密钥可见哪些下游服务模型」，路由到哪个上游由下游名决定。
+        持有通配绑定时，视图首位补出 `{service_model_id: 0, name: "*", enabled: true}`
+        （其余字段为零值）；详情与列表响应一致。
       properties:
         service_model_id:
           type: integer
           format: uint
+          description: 引用的下游服务模型 ID；`0` 为通配项
         name:
           type: string
-          description: 下游服务模型的 `name`
+          description: 下游服务模型的 `name`；通配项为 `"*"`
         name_key:
           type: string
           description: 归一化匹配键
@@ -5703,6 +5708,7 @@ components:
           format: date-time
         bindings:
           type: array
+          description: 绑定视图（无绑定时为 `[]`）；通配项见 `Binding` 的说明
           items:
             $ref: '#/components/schemas/Binding'
         mcp_servers:
@@ -5769,7 +5775,12 @@ components:
         service_model_id:
           type: integer
           format: uint
-          description: 下游服务模型 ID；须存在且 > 0。绑定集合内不可重复。
+          description: |
+            下游服务模型 ID：正 ID 须存在且集合内不可重复；`0` 是独占通配哨兵，表示所有
+            已启用下游服务模型（含以后新增的），不能与正 ID 混用或重复。混用返回 400
+            `service_model_id 0 must be exclusive`，重复返回 400
+            `duplicate service model binding: service_model_id N`（含 `N=0`）。
+            自助密钥接口不接受 `0`，返回 403 `model not available for this user`。
       required: [service_model_id]
 
     KeyCreateRequest:
@@ -5839,7 +5850,10 @@ components:
           description: 可选有效期（RFC 3339）；缺省/null = 永不过期
         bindings:
           type: array
-          description: 下游服务模型可见性集合；`[]` 表示不可调用任何模型
+          description: |
+            下游服务模型可见性集合；`[]` 表示不可调用任何模型，
+            `[{"service_model_id": 0}]` 表示所有已启用下游服务模型（含以后新增的）。
+            `0` 必须独占；正 ID 须存在且不可重复。
           items:
             $ref: '#/components/schemas/BindingRequest'
       required: [user_id]
@@ -5896,7 +5910,10 @@ components:
           description: RFC3339 = 设置（并清空 expired_at）；null = 清除；非法值 400
         bindings:
           type: array
-          description: 出现时整体替换（`[]` 清空）
+          description: |
+            出现时整体替换；`[]` 清空（不可调用任何模型），
+            `[{"service_model_id": 0}]` 设为所有已启用下游服务模型（含以后新增的）。
+            `0` 必须独占；正 ID 须存在且不可重复。
           items:
             $ref: '#/components/schemas/BindingRequest'
         mcp_servers:
@@ -7203,6 +7220,9 @@ components:
         自助密钥创建。`bindings` 中的每个下游服务模型 (`service_model_id`) 都必须在
         「该用户名下任意已有密钥出现过的下游模型」集合内。`mcp_servers` 同样只能在
         「该用户名下已有密钥已授予的服务器与工具并集」内，超出即 403。
+        通配绑定（`service_model_id: 0`）不扩大模型范围，自助接口也不接受它：
+        返回 403 `model not available for this user`。仅持有通配密钥的用户无可绑定模型，
+        返回 400 `no available models, please contact an administrator`。
       properties:
         name:
           type: string
@@ -7212,6 +7232,7 @@ components:
           description: 请求侧上限；`<= 0` 表示不封顶
         bindings:
           type: array
+          description: '只接受用户范围内的正 ID；`service_model_id: 0` 返回 403 `model not available for this user`'
           items:
             $ref: '#/components/schemas/BindingRequest'
         mcp_servers:
@@ -7221,7 +7242,9 @@ components:
 
     UserKeyUpdateRequest:
       type: object
-      description: 局部更新；`bindings` / `mcp_servers` 出现时整体替换并重新做模型/MCP 范围校验。
+      description: |
+        局部更新；`bindings` / `mcp_servers` 出现时整体替换并重新做模型/MCP 范围校验。
+        `bindings` 不接受通配 `service_model_id: 0`：返回 403 `model not available for this user`。
       properties:
         name:
           type: string
@@ -7231,6 +7254,7 @@ components:
           type: boolean
         bindings:
           type: array
+          description: '出现时整体替换；`service_model_id: 0` 返回 403 `model not available for this user`'
           items:
             $ref: '#/components/schemas/BindingRequest'
         mcp_servers:

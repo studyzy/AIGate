@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **All-models key bindings.** Administrators can bind a key to `service_model_id: 0` through
+  `bindings` on `POST /admin/keys` and `PUT /admin/keys/{id}`: a runtime wildcard over every
+  enabled downstream service model, so models added later become usable without re-binding.
+  `0` must be exclusive (mixing it with positive IDs returns 400
+  `service_model_id 0 must be exclusive`; a duplicate returns
+  `duplicate service model binding: service_model_id 0`), while `[]` still means no models.
+  Key detail and list responses echo the wildcard as a `bindings` item with
+  `service_model_id: 0`, `name: "*"` and `enabled: true`, and `GET /v1/models` lists all enabled
+  downstream names for such keys. The self-service API rejects `0` with 403
+  `model not available for this user`, and a wildcard key does not widen the user's model scope.
+  The WebUI model binding control is now a multi-select with an "All models" option.
 - **Localized guardrail policy template cards.** `GET /admin/guardrails/templates` accepts an
   optional `lang` query parameter: `zh-CN` returns the card display fields (`title`, `description`,
   `complexity`, `tags`, and parameter `label`/`placeholder`) from the embedded

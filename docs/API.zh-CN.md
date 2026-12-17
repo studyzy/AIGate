@@ -371,6 +371,7 @@ curl http://127.0.0.1:8080/v1/messages \
 | `data[].supported_reasoning_levels` / `data[].reasoning.supported_efforts` | string[] | `effort_levels` 去掉 `minimal`（保留 `none` 作为关闭开关）；未配置或过滤后无档位时省略。 |
 
 只返回该密钥绑定的**启用**下游服务模型，每个以其 `name` 出现一次；不再注入合成的 `auto` 项。
+持有通配绑定（`service_model_id: 0`）的密钥列出全部已启用下游服务模型（含以后新增的）。
 
 **从 `max_input_tokens` 是真实输入上限的上游拉取时**，该数字会被当作上下文窗口，
 因此下游 `max_input_tokens` 等于它减去模型的输出上限。`POST /admin/provider-models/discover` 返回的是上游
@@ -1394,8 +1395,8 @@ curl -X POST http://127.0.0.1:8080/admin/credentials \
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
-| `service_model_id` | integer | 引用的下游服务模型 ID。 |
-| `name` | string | 下游服务模型 `name`。 |
+| `service_model_id` | integer | 引用的下游服务模型 ID；`0` 为通配项。 |
+| `name` | string | 下游服务模型 `name`；通配项为 `"*"`。 |
 | `name_key` | string | 归一化匹配键。 |
 | `display_name` | string | 展示名。 |
 | `description` | string | 描述。 |
@@ -1404,6 +1405,9 @@ curl -X POST http://127.0.0.1:8080/admin/credentials \
 | `max_output_tokens` | integer | 能力声明。 |
 | `supports_image` | bool | 能力声明。 |
 | `effort_levels` | string | 能力声明（逗号分隔的升序等级）。 |
+
+持有通配绑定的密钥，其 `bindings` 视图首位补出一个
+`{service_model_id: 0, name: "*", enabled: true}` 项（其余字段为零值）；详情与列表响应一致。
 
 MCP 授权视图对象（`mcp_servers[]`）：
 
@@ -1434,10 +1438,12 @@ MCP 授权视图对象（`mcp_servers[]`）：
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `service_model_id` | integer | **是** | 必须 `> 0` 且引用存在的下游服务模型。 |
+| `service_model_id` | integer | **是** | `> 0` 且引用存在的下游服务模型，或为 `0` 表示所有已启用下游模型（含以后新增的）；`0` 必须独占。 |
 
-`bindings` 是下游服务模型 ID 的**集合**：`[]` 表示不可调用任何模型。重复 ID 或 `0` 被拒绝
-（`duplicate service model binding: service_model_id N` / `service_model_id must be > 0`）。
+`bindings` 是下游服务模型 ID 的**集合**：`[]` 表示不可调用任何模型；`0` 是独占的通配哨兵，
+表示所有已启用下游模型（含以后新增的），运行时按通配解析，不能与其它 ID 混用或重复。
+重复 ID 返回 `duplicate service model binding: service_model_id N`（含 `N=0`），`0` 与正 ID
+混用返回 `service_model_id 0 must be exclusive`。
 没有 `role`、`sort_order` 或绑定级 `api_key`。
 
 注意：每用户 `settings.user_key_limit` 只作用于自助接口（§4.4），**不**约束管理面创建的密钥。
@@ -1463,7 +1469,7 @@ curl -X POST http://127.0.0.1:8080/admin/keys \
 | 状态码 | 条件 |
 |--------|------|
 | 201 | 已创建。 |
-| 400 | JSON 非法；`user_id` 不存在；`service_model_id` 为 `0`；`service_model_id` 不存在；绑定重复；限流值为负（`rpm_limit must not be negative` / `tpm_limit must not be negative` / `model_rpm_limit must not be negative` / `model_tpm_limit must not be negative`）；映射键为空（`model_rpm_limit key must not be empty`）；未知下游名（`unknown service model "…"`）。 |
+| 400 | JSON 非法；`user_id` 不存在；`service_model_id` 不存在；绑定重复（`duplicate service model binding: service_model_id N`）；`0` 与正 ID 混用（`service_model_id 0 must be exclusive`）；限流值为负（`rpm_limit must not be negative` / `tpm_limit must not be negative` / `model_rpm_limit must not be negative` / `model_tpm_limit must not be negative`）；映射键为空（`model_rpm_limit key must not be empty`）；未知下游名（`unknown service model "…"`）。 |
 | 401 / 403 | 鉴权 / 授权失败。 |
 | 500 | 数据库错误。 |
 
@@ -1494,7 +1500,7 @@ curl -X POST http://127.0.0.1:8080/admin/keys \
 | `token_quota_rules` | string | `""` 清除密钥级配额；否则必须是合法规则数组（会做校验与规范化）。 |
 | `enabled` | bool | |
 | `expires_at` | string / null | RFC 3339 值 = 设置新有效期（并清空 `expired_at`）；显式 `null` = 两者都清除；其余非法值为 `400`。 |
-| `bindings` | array | 出现时**整体替换**；`[]` 清空。不传则保持原绑定。 |
+| `bindings` | array | 出现时**整体替换**；`[]` 清空（不可调用任何模型）。`[{service_model_id: 0}]` 设为通配（所有已启用下游模型，含以后新增的），且 `0` 必须独占；重复或混用同样返回 `400`。不传则保持原绑定。 |
 | `mcp_servers` | array | 出现时**整体替换**该密钥的 MCP 服务器授权；`[]` 清空。不传则不改动。各项只需 `server_id` 与 `allowed_tools`，`name` / `prefix` 被忽略。引用不存在的服务器返回 `400 mcp server not found`。 |
 
 `user_id` 与 `group_id` 不可更新。
@@ -2991,6 +2997,7 @@ curl -X POST http://127.0.0.1:8080/admin/guardrails \
 - **模型范围** —— 新建或更新的密钥只能绑定「该用户名下**任意**已有密钥出现过的模型」。
   绑定集合外模型返回 `400 model not available for this user`；若用户完全没有可绑定模型，
   返回 `400 no available models, please contact an administrator`。
+  通配绑定（`service_model_id: 0`）不扩大该范围：仅持有通配密钥的用户仍视为无可绑定模型。
 - **MCP 授权范围** —— 用户面可读 `mcp_servers`（§3.3），新建或更新时也只能选「该用户名下
   已有密钥已授予的服务器与工具并集」（用户级并集，不是全站级）。超出返回
   `403 mcp server not available for this user` 或 `403 mcp tool not available for this user`；
@@ -3010,7 +3017,7 @@ curl -X POST http://127.0.0.1:8080/admin/guardrails \
 |------|------|------|--------|------|
 | `name` | string | 否 | `""` | |
 | `max_tokens` | integer | 否 | `0` | `<= 0` 表示不封顶。 |
-| `bindings` | array | 否 | 无 | `[{service_model_id}]`；每一项都必须在用户范围内（该用户已有任一密钥绑定过的下游服务模型）。 |
+| `bindings` | array | 否 | 无 | `[{service_model_id}]`；每一项都必须在用户范围内（该用户已有任一密钥绑定过的下游服务模型）。不接受通配 `service_model_id: 0`，返回 `403 model not available for this user`。 |
 | `mcp_servers` | array | 否 | 无 | `[{server_id, allowed_tools}]`；必须在已有密钥的授权并集内，`allowed_tools` 为空表示「该服务器全部工具」，但不得绕开已收窄的工具上限。 |
 
 `token_quota_rules`（密钥级配额）在用户面**只读**：接口会返回该字段，但用户面的写入会被忽略（仅管理员可配置密钥级配额）。
@@ -3029,7 +3036,7 @@ curl -X POST http://127.0.0.1:8080/api/user/keys \
 |--------|------|
 | 201 | 已创建。 |
 | 400 | JSON 非法；已达数量上限；模型超出允许范围；无可绑定模型；绑定集合非法。 |
-| 403 | `mcp_servers` 超出用户级授权并集。 |
+| 403 | `mcp_servers` 超出用户级授权并集；`bindings` 含 `service_model_id: 0`（`model not available for this user`）。 |
 | 404 | 目标用户不存在。 |
 
 #### GET /api/user/keys
@@ -3051,7 +3058,7 @@ curl -X POST http://127.0.0.1:8080/api/user/keys \
 | `name` | string | |
 | `max_tokens` | integer | |
 | `enabled` | bool | |
-| `bindings` | array | 出现时整体替换绑定，并重新按模型范围校验。 |
+| `bindings` | array | 出现时整体替换绑定，并重新按模型范围校验；不接受通配 `service_model_id: 0`（`403 model not available for this user`）。 |
 | `mcp_servers` | array | 出现时整体替换 MCP 服务器授权，并重新按用户级并集校验；`[]` 清空。 |
 
 #### DELETE /api/user/keys/{id}
