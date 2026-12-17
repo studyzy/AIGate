@@ -113,7 +113,7 @@ test("creates a model service from the strategy form, adds a target and previews
 
   const result = preview.getByTestId("service-model-preview-result");
   await expect(result).toBeVisible();
-  await expect(result).toContainText("decision");
+  await expect(result).toContainText("Decision model routing");
   await expect(result).toContainText("#" + upstreamID);
 });
 
