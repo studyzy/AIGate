@@ -96,7 +96,7 @@ func TestListModels_DiscoveredModels(t *testing.T) {
 			basePath:  "/v1",
 			body:      `{"data":[{"id":"deepseek-flash","max_input_tokens":524288,"max_output_tokens":393216,"mode":"chat"}]}`,
 			want: []provider.DiscoveredModel{{
-				ID: "deepseek-flash", ContextWindow: 524288, MaxOutputTokens: 393216,
+				ID: "deepseek-flash", ContextWindow: 524288, MaxOutputTokens: 393216, Mode: "chat",
 			}},
 		},
 		{
@@ -133,6 +133,61 @@ func TestListModels_DiscoveredModels(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			base := newListingServer(t, tc.body)
 			got, err := provider.ListModels(context.Background(), tc.modelType, "sk", base+tc.basePath)
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("models = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestListModels_Mode 覆盖上游 mode 的识别与归一：只保留 chat / embedding / decisions，
+// evaluation 归一到 decisions，缺失或未知值忽略。
+func TestListModels_Mode(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want []provider.DiscoveredModel
+	}{
+		{
+			name: "LiteLLM 三种 mode 与无 mode 混排",
+			body: `{"object":"list","data":[` +
+				`{"id":"deepseek-flash","mode":"chat","max_input_tokens":524288,"max_output_tokens":393216},` +
+				`{"id":"Qwen3-Embedding-8B","mode":"embedding"},` +
+				`{"id":"laya-rl-agent","mode":"decisions"},` +
+				`{"id":"auto-router"}]}`,
+			want: []provider.DiscoveredModel{
+				{ID: "deepseek-flash", ContextWindow: 524288, MaxOutputTokens: 393216, Mode: "chat"},
+				{ID: "Qwen3-Embedding-8B", Mode: "embedding"},
+				{ID: "laya-rl-agent", Mode: "decisions"},
+				{ID: "auto-router"},
+			},
+		},
+		{
+			name: "evaluation 归一为 decisions 且大小写空白不敏感",
+			body: `{"data":[{"id":"eval","mode":" Evaluation "},{"id":"upper","mode":"CHAT"}]}`,
+			want: []provider.DiscoveredModel{
+				{ID: "eval", Mode: "decisions"},
+				{ID: "upper", Mode: "chat"},
+			},
+		},
+		{
+			name: "未知值与非字符串值忽略",
+			body: `{"data":[{"id":"weird","mode":"weird"},{"id":"num","mode":1},{"id":"nil","mode":null}]}`,
+			want: []provider.DiscoveredModel{{ID: "weird"}, {ID: "num"}, {ID: "nil"}},
+		},
+		{
+			name: "嵌套 model_info.mode 别名",
+			body: `{"data":[{"id":"nested","model_info":{"mode":"embedding"}}]}`,
+			want: []provider.DiscoveredModel{{ID: "nested", Mode: "embedding"}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			base := newListingServer(t, tc.body)
+			got, err := provider.ListModels(context.Background(), protocol.TypeOpenAICompletions, "sk", base+"/v1")
 			if err != nil {
 				t.Fatalf("err = %v", err)
 			}

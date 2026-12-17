@@ -43,6 +43,9 @@ type DiscoveredModel struct {
 	MaxOutputTokens int      `json:"max_output_tokens,omitempty"`
 	SupportsImage   bool     `json:"supports_image,omitempty"`
 	EffortLevels    []string `json:"effort_levels,omitempty"`
+	// Mode 是上游声明的模型类型：chat / embedding / decisions。
+	// 只输出这三种；evaluation 归一到 decisions，缺失或未知值省略。
+	Mode string `json:"mode,omitempty"`
 }
 
 // listingEnvelope 承接三种上游形状：data[]（通用 /v1/models 系列）、
@@ -69,6 +72,7 @@ var (
 		"effort.supported_levels", "supported_reasoning_levels",
 		"reasoning.supported_efforts", "effort_levels",
 	}
+	modeAliases = []string{"mode", "model_info.mode", "architecture.mode"}
 )
 
 // ListModels 用给定密钥向上游查询可用模型及其能力声明。
@@ -175,6 +179,7 @@ func parseModelListing(body []byte, status int, modelType string) ([]DiscoveredM
 		if levels := normalizedEffortLevels(row); len(levels) > 0 {
 			item.EffortLevels = levels
 		}
+		item.Mode = normalizedMode(row)
 		out = append(out, item)
 	}
 	return out, nil
@@ -317,6 +322,20 @@ func listingArrays(row map[string]json.RawMessage, paths []string) [][]string {
 		}
 	}
 	return out
+}
+
+// normalizedMode 取第一个可识别的 mode 别名并归一到 chat / embedding / decisions；
+// evaluation 等价于 decisions（与 LiteLLM 的 is_decisions_model_mode 同口径），其余值忽略。
+func normalizedMode(row map[string]json.RawMessage) string {
+	mode := strings.ToLower(strings.TrimSpace(firstString(row, modeAliases...)))
+	switch mode {
+	case "chat", "embedding":
+		return mode
+	case "decisions", "evaluation":
+		return "decisions"
+	default:
+		return ""
+	}
 }
 
 // normalizedEffortLevels 逐个别名过滤掉阶梯外的等级，取第一组有效值并按既有升序归一。
