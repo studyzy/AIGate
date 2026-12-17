@@ -122,6 +122,94 @@ func TestChatCompletions_RequestErrors(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
+// 2a. 密钥的下游名绑定放行
+// ---------------------------------------------------------------------------
+
+// 通配绑定密钥可调用所有已启用的下游名，即使没有逐条绑定。
+func TestAllModelsKey_AllowsUnboundEnabledModel(t *testing.T) {
+	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
+	a := mustCreateProviderModel(t, e.store, newProviderModel("svcA", e.upstream.URL))
+	b := mustCreateProviderModel(t, e.store, newProviderModel("svcB", e.upstream.URL))
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(a.ID, 0), primary(b.ID, 0))
+	if err := e.store.ReplaceKeyServiceModels(ctx(), key.ID, []uint{0}); err != nil {
+		t.Fatalf("bind all models: %v", err)
+	}
+
+	for _, name := range []string{"svcB", "svcA"} {
+		resp := e.postChat(t, token, reqWithModel(name), nil)
+		assertStatus(t, resp, http.StatusOK)
+		_ = readBody(t, resp)
+	}
+	if got := e.rec.Calls(); got != 2 {
+		t.Fatalf("upstream calls = %d, want 2", got)
+	}
+}
+
+// 通配绑定不放行停用的下游名，仍按 unknown model 拒绝。
+func TestAllModelsKey_StillRejectsDisabledModel(t *testing.T) {
+	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
+	a := mustCreateProviderModel(t, e.store, newProviderModel("svcA", e.upstream.URL))
+	b := mustCreateProviderModel(t, e.store, newProviderModel("svcB", e.upstream.URL))
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(a.ID, 0), primary(b.ID, 0))
+	if err := e.store.ReplaceKeyServiceModels(ctx(), key.ID, []uint{0}); err != nil {
+		t.Fatalf("bind all models: %v", err)
+	}
+	svcB, err := e.store.GetServiceModelByNameKey(ctx(), "svcB")
+	if err != nil {
+		t.Fatalf("get service model svcB: %v", err)
+	}
+	if _, err := e.store.UpdateServiceModel(ctx(), svcB.ID, map[string]any{"enabled": false}); err != nil {
+		t.Fatalf("disable service model svcB: %v", err)
+	}
+
+	resp := e.postChat(t, token, reqWithModel("svcB"), nil)
+	assertErrorResponse(t, resp, http.StatusBadRequest, "unknown model")
+	if got := e.rec.Calls(); got != 0 {
+		t.Fatalf("upstream calls = %d, want 0 for disabled model", got)
+	}
+}
+
+// 空绑定集合仍表示「不可调用任何模型」，不得静默提权。
+func TestEmptyBindingsKey_StillRejectsAllModels(t *testing.T) {
+	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
+	a := mustCreateProviderModel(t, e.store, newProviderModel("svcA", e.upstream.URL))
+	b := mustCreateProviderModel(t, e.store, newProviderModel("svcB", e.upstream.URL))
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(a.ID, 0), primary(b.ID, 0))
+	if err := e.store.ReplaceKeyServiceModels(ctx(), key.ID, []uint{}); err != nil {
+		t.Fatalf("clear bindings: %v", err)
+	}
+
+	for _, name := range []string{"svcA", "svcB"} {
+		resp := e.postChat(t, token, reqWithModel(name), nil)
+		assertErrorResponse(t, resp, http.StatusBadRequest, "model not allowed for this key")
+	}
+	if got := e.rec.Calls(); got != 0 {
+		t.Fatalf("upstream calls = %d, want 0 for empty bindings", got)
+	}
+}
+
+// 只显式绑定单个下游名的密钥，权限范围不变。
+func TestExplicitBindingsKey_Unchanged(t *testing.T) {
+	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
+	a := mustCreateProviderModel(t, e.store, newProviderModel("svcA", e.upstream.URL))
+	b := mustCreateProviderModel(t, e.store, newProviderModel("svcB", e.upstream.URL))
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(a.ID, 0), primary(b.ID, 0))
+	svcA, err := e.store.GetServiceModelByNameKey(ctx(), "svcA")
+	if err != nil {
+		t.Fatalf("get service model svcA: %v", err)
+	}
+	if err := e.store.ReplaceKeyServiceModels(ctx(), key.ID, []uint{svcA.ID}); err != nil {
+		t.Fatalf("bind svcA only: %v", err)
+	}
+
+	resp := e.postChat(t, token, reqWithModel("svcA"), nil)
+	assertStatus(t, resp, http.StatusOK)
+	_ = readBody(t, resp)
+	resp = e.postChat(t, token, reqWithModel("svcB"), nil)
+	assertErrorResponse(t, resp, http.StatusBadRequest, "model not allowed for this key")
+}
+
+// ---------------------------------------------------------------------------
 // 3. max_tokens 强制
 // ---------------------------------------------------------------------------
 

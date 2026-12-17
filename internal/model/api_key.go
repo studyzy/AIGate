@@ -401,6 +401,7 @@ func (s *Store) ResolveProviderModelByID(ctx context.Context, id uint) (*Resolve
 }
 
 // LookupServiceModel 按「归一化名 → name_key → 权限 → 分档候选」取出下游模型与候选集。
+// 持有 service_model_id = 0 通配绑定的密钥可解析任意已启用的下游名，跳过逐条绑定计数。
 //
 // 模型层只取数：策略选择与 Resolved 装配在 proxy 层完成（model 不 import proxy）。
 func (s *Store) LookupServiceModel(
@@ -422,14 +423,20 @@ func (s *Store) LookupServiceModel(
 	if !svc.Enabled {
 		return nil, nil, ErrUnknownModel
 	}
-	var n int64
-	if err := s.db.WithContext(ctx).Model(&APIKeyServiceModel{}).
-		Where("api_key_id = ? AND service_model_id = ?", key.ID, svc.ID).
-		Count(&n).Error; err != nil {
-		return nil, nil, fmt.Errorf("check service model permission: %w", err)
+	all, err := s.HasAllModelsBinding(ctx, key.ID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("check all models binding: %w", err)
 	}
-	if n == 0 {
-		return nil, nil, ErrModelNotAllowed
+	if !all {
+		var n int64
+		if err := s.db.WithContext(ctx).Model(&APIKeyServiceModel{}).
+			Where("api_key_id = ? AND service_model_id = ?", key.ID, svc.ID).
+			Count(&n).Error; err != nil {
+			return nil, nil, fmt.Errorf("check service model permission: %w", err)
+		}
+		if n == 0 {
+			return nil, nil, ErrModelNotAllowed
+		}
 	}
 	candidates, err := s.MatchTargets(ctx, svc.ID, key)
 	if err != nil {

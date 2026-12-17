@@ -137,6 +137,34 @@ func TestDisabledServiceModelIsUnknown(t *testing.T) {
 	}
 }
 
+// 通配绑定（service_model_id = 0）跳过逐条绑定计数，但仍受下游名启用状态约束。
+func TestLookupServiceModelAllModelsBinding(t *testing.T) {
+	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
+	pm := mustCreateProviderModel(t, e.store, newProviderModel("upstream-a", e.upstream.URL))
+	svcA := mustCreateServiceModel(t, e.store, "svc-a")
+	mustAddTarget(t, e.store, svcA.ID, pm.ID, 0)
+	svcB := mustCreateServiceModel(t, e.store, "svc-b")
+	mustAddTarget(t, e.store, svcB.ID, pm.ID, 0)
+	key, _ := mustCreateKey(t, e.store, e.user.ID, 0)
+	mustBindServiceModels(t, e.store, key.ID, 0)
+
+	got, candidates, err := e.store.LookupServiceModel(ctx(), key, "svc-b")
+	if err != nil {
+		t.Fatalf("LookupServiceModel(svc-b): %v", err)
+	}
+	if got.ID != svcB.ID || len(candidates) != 1 || candidates[0].ProviderModelID != pm.ID {
+		t.Fatalf("LookupServiceModel(svc-b) = %+v / %+v, want svc %d with target %d",
+			got, candidates, svcB.ID, pm.ID)
+	}
+
+	if _, err := e.store.UpdateServiceModel(ctx(), svcB.ID, map[string]any{"enabled": false}); err != nil {
+		t.Fatalf("disable service model: %v", err)
+	}
+	if _, _, err := e.store.LookupServiceModel(ctx(), key, "svc-b"); !errors.Is(err, model.ErrUnknownModel) {
+		t.Fatalf("disabled service model error = %v, want ErrUnknownModel", err)
+	}
+}
+
 // 五条错误文案（Spec §7 旧→新映射）逐条钉住。
 func TestErrorMessages(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
