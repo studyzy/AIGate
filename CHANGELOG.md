@@ -23,10 +23,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a provider model, model group or group variant, importing provider models (after explicit
   `service_models` / `targets`), and a one-time startup backfill all ensure the instance. Ensure
   never overwrites an administrator's name, strategy, strategy args, capabilities or `enabled`.
-  Renaming upstream `provider` / `model_id` migrates `auto_key`; deleting an upstream model,
-  variant or group removes only `auto_created=true` edges (manual edges still return `409`) and
-  retains the auto-created service model. A deleted auto-created instance can be recreated by a
-  later provider-model/group/variant creation or re-import, but the one-time backfill
+  Renaming upstream `provider` / `model_id` preserves the old group's instance while other rows
+  remain (moving only the renamed row to the destination instance), migrates `auto_key` when the
+  renamed row was the last row of the old group (keeping its name and edges and attaching existing
+  destination rows), and falls back to the existing destination instance with a warning when the
+  destination `auto_key` is already taken. Deleting an upstream model, variant or group removes
+  only `auto_created=true` edges (manual edges still return `409`) and retains the auto-created
+  service model. A deleted auto-created instance can be recreated by a later
+  provider-model/group/variant creation or re-import, but the one-time backfill
   (`settings.auto_service_model_backfill_v1`) does not run again.
 - **Built-in routing strategies.** `simple-shuffle`, `latency-based`, `least-busy`, `usage-based`
   and `cost-based` are registered alongside `decision`, all driven by the routing instance's
@@ -42,6 +46,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on targets). `GET /admin/service-models/strategies` now emits `json` field types for the
   strategy form, and preview `cause` gains `simple_shuffle`, `least_busy`, `latency_based`,
   `usage_based` and `cost_based`.
+- **Routing runtime metrics and health cooldown.** Runtime-aware strategies also read per-upstream
+  inflight attempts, recent TTFT/total latency samples and health cooldown. Each attempt takes a
+  10-minute inflight lease; at most the last 50 samples per latency kind are kept for 1 hour
+  (refreshed on write); three failures within a 60-second window (connection/transport errors,
+  retryable 5xx, or a stream interrupted after it started; non-retryable 4xx, 429 and client
+  cancellation are neutral) open a 30-second cooldown, and a success clears the count and
+  cooldown. Cooled-down candidates are filtered centrally before strategy selection; if every
+  candidate is cooling down, all are kept (fail-open). The strategy RPM/TPM pre-filter uses the
+  same TPM reservation as enforcement (input estimate + output reserve, capped by the smallest
+  effective TPM limit among key, key-model and candidates), and upstream RPM/TPM buckets count
+  every attempt even when their limit is `0` (only rejection is disabled). `-redis-url` now shares
+  both the rate-limit counters and this routing runtime state between replicas (routing keys under
+  `aigate:route:`); without it both are per-instance. Redis metric errors fail open with a
+  5-second command cooldown, and metric reads/writes are bounded (200 ms snapshot, 500 ms finish).
 - **`auto_created` on target edges.** Service-model target responses expose read-only
   `auto_created`; target create/update requests accept neither `auto_created` nor a weight.
   `POST /admin/import` `provider_models[]` accepts optional `context_window`,
@@ -60,17 +78,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   group or variant atomically ensures the group's auto-created service model and
   `auto_created=true` edges. Deleting an upstream model, variant or group first removes only
   its `auto_created` edges; remaining manual edges still reject the delete with `409`, and the
-  auto-created service model is retained. Renaming `provider` / `model_id` re-keys the
-  auto-created service model without renaming it or moving edges. Manual same-name service
-  models are never hijacked.
+  auto-created service model is retained. Renaming `provider` / `model_id` migrates `auto_key`
+  only when the renamed row is the last row of the old group; otherwise the old instance stays
+  with the remaining rows and the row attaches to the destination auto-created instance (see
+  `docs/API.md`). Manual same-name service models are never hijacked.
 - **Import processing order.** `POST /admin/import` now runs
   `user_groups → users → credentials → provider_models → service_models → targets → auto service models → keys`;
   explicit `service_models` / `targets` win over auto-created entries. Target edges imported by
   any path carry no weight; weights are only in `routing_strategy_args`.
 - **Service model strategy contract.** `docs/API.md`, `docs/API.zh-CN.md` and
   `docs/openapi.yaml` now document the six strategies, the per-strategy
-  `routing_strategy_args` schemas, the new preview causes and the read-only `auto_created`
-  target field.
+  `routing_strategy_args` schemas, the reservation-based upstream limit filter, the
+  cooldown/inflight context, the new preview causes and the read-only `auto_created` target
+  field.
 
 ### Database migration
 

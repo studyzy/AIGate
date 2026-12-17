@@ -100,7 +100,7 @@ schema 执行。唯一适用于 0.4.0 MySQL schema 的增量脚本是自动服�
 | `-response-background-timeout` | `AIGATE_RESPONSE_BACKGROUND_TIMEOUT` | `30m` | `background:true` 任务的总时长上限；超时或进程重启遗留的行被置为 `failed`；须为正数。 |
 | `-max-request-body-mb` | `AIGATE_MAX_REQUEST_BODY_MB` | `200` | 数据面（`/v1/*`）请求体上限（MiB，1–1024）。默认 200 MiB 已覆盖 Codex 等每轮携带完整历史与截图的 Agent 客户端；管理面与用户面固定 1 MiB。 |
 | `-quota-exceeded-status` | `AIGATE_QUOTA_EXCEEDED_STATUS` | `429` | 仅支持 `429` 或 `403`；配额校验拒绝请求时使用的状态码。 |
-| `-redis-url` | `AIGATE_REDIS_URL` | （空） | 限流共享计数用的 Redis 连接串：`redis://` 或 `rediss://`（如 `redis://user:pass@host:6379/0`）。为空则用进程内限流器，**只对单实例有效**；生产多副本**必须**配置 Redis，否则各副本各算各的。非法 URL 拒绝启动（`invalid redis-url: ...`）；启动时 Ping 失败只告警。见「限流」。 |
+| `-redis-url` | `AIGATE_REDIS_URL` | （空） | 限流与路由运行态（在途、延迟、健康冷却）共用的 Redis 连接串：`redis://` 或 `rediss://`（如 `redis://user:pass@host:6379/0`）。为空则用进程内限流器且路由指标仅在单实例生效，**只对单实例有效**；生产多副本**必须**配置 Redis，否则各副本各算各的、各自按本实例状态路由。非法 URL 拒绝启动（`invalid redis-url: ...`）；启动时 Ping 失败只告警。见「限流」与「路由运行态指标」。 |
 | `-init-admin-token` | `AIGATE_INIT_ADMIN_TOKEN` | （空） | 引导管理员 token；为空表示「自动生成并打印一次」。 |
 | `-allow-private-upstreams` | `AIGATE_ALLOW_PRIVATE_UPSTREAMS` | `true` | 放行私网/回环上游；置 false 收紧为 SSRF 严格模式。 |
 | `-master-key` | `AIGATE_MASTER_KEY` | （空） | AES-256-GCM 主密钥：64 位 hex 或 base64（解码后 32 字节）。为空则禁用加密（明文存储 + 启动告警）。见「密钥加密」。 |
@@ -168,11 +168,13 @@ Lua 脚本刻意**不调用** Redis `TIME`，因此不存在多实例时钟漂�
 
 `0` = 不限（所有字段缺省为 0）。RPM 每请求只记一次、不退桶；TPM 在准入时预留「输入估算 +
 输出预留」（缺省 `1024` token，且不超过最小生效 TPM 上限），请求结束时按真实用量结算
-（多退少补）。占用后提前返回的路径全额退回预留。
+（多退少补）。占用后提前返回的路径全额退回预留。上游供应商模型桶在每次尝试上都会累加，即使
+其配置的上限为 `0`（`0` 只关闭拒绝，不关闭计数），因此 `usage-based` 与策略限额预过滤能读到
+真实用量。
 
 **Redis 与 fail-open。** `-redis-url` 为空时使用进程内限流器，并记告警
 `redis is not configured; rate limits are enforced per instance only`；多副本部署必须配置
-`redis://` / `rediss://` 才能共享计数。非法 URL 拒绝启动（`invalid redis-url: ...`），启动时
+`redis://` / `rediss://` 才能共享计数与路由运行态。非法 URL 拒绝启动（`invalid redis-url: ...`），启动时
 Ping 失败只产生告警。运行期 Redis 命令出错按 fail-open 处理：记 `slog.Warn` 并放行本次请求，
 **不会**自动切换到进程内计数（避免多副本下计数口径漂移）。桶 key 不含配置、上限实时查库，
 因此改上限即时生效；删除或停用密钥/模型无需清理桶，靠 60 秒 TTL 自然过期。
@@ -185,6 +187,23 @@ Ping 失败只产生告警。运行期 Redis 命令出错按 fail-open 处理：
 上游桶满时跳到候选链的下一个候选；全部已满且未发起任何尝试 → `429`（仅熔断跳过仍为 `502`，
 一旦发起过尝试则既有失败语义不变）。`background: true` 的 Responses 在创建 queued 行之前
 先预留主上游（满 → `429`，不建行）。
+
+## 路由运行态指标
+
+运行态感知的路由策略除了限流桶之外，还会读取每个上游的路由状态：在途尝试、最近的 TTFT/总延迟
+样本与健康冷却。每次上游尝试运行期间都会增加在途数（10 分钟租约；Redis key TTL 20 分钟），每个
+模型最多保留最近 50 条 TTFT 与总延迟样本（样本 key 保留 1 小时，每次写入刷新）；延迟只在成功
+尝试上记录。可用性失败——连接/传输错误、可重试 5xx 响应、流式已开始后中断——计入失败；非可重试
+4xx、429 与客户端取消记中性。60 秒窗口内 3 次失败会为该上游打开 30 秒冷却；一次成功会清除失败
+计数与冷却。策略运行前统一剔除处于冷却的候选；若全部候选都在冷却，则保留全部（fail-open）。策略
+的 RPM/TPM 预过滤把每个候选当前窗口的用量加上与强制阶段相同的 TPM 预留量（输入估算 + 输出预留，
+按最小生效 TPM 上限封顶）与候选上限比较，因此预过滤与 `429` 的判定口径一致。
+
+配置 `-redis-url` 后，在途、延迟与健康状态存放在 Redis 的 `aigate:route:` key 前缀下，由所有
+副本共享，并与限流使用同一 client。指标读写有超时上限（快照 200 ms、结束 500 ms）；任何 Redis
+命令错误均 fail-open——指标返回空/零值，绝不让请求失败——并触发 5 秒命令冷却，期间指标命令跳过
+Redis（错误告警限频为每 10 秒一次）。`-redis-url` 为空时，在途、延迟与健康状态只在单实例内
+生效，与进程内限流器一致。
 
 ## 密钥加密
 

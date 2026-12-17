@@ -119,7 +119,7 @@ malformed master key) makes the process exit rather than fall back silently.
 | `-response-background-timeout` | `AIGATE_RESPONSE_BACKGROUND_TIMEOUT` | `30m` | Maximum run time of a `background:true` Responses job; rows that time out or are left behind by a restart are marked `failed`. Must be positive. |
 | `-max-request-body-mb` | `AIGATE_MAX_REQUEST_BODY_MB` | `200` | Data-plane (`/v1/*`) request body limit in MiB (1–1024). The 200 MiB default covers agent clients such as Codex, which resend the full history plus screenshots on every turn. Admin and user planes stay at 1 MiB. |
 | `-quota-exceeded-status` | `AIGATE_QUOTA_EXCEEDED_STATUS` | `429` | `429` or `403` only. Status code used when a quota check rejects a request. |
-| `-redis-url` | `AIGATE_REDIS_URL` | (empty) | Redis URL for shared rate limiting: `redis://` or `rediss://` (e.g. `redis://user:pass@host:6379/0`). Empty = in-process limiter, **per instance only** (correct for a single replica); a production multi-replica deployment **must** set Redis or each replica counts independently. An invalid URL rejects startup (`invalid redis-url: ...`); a failed startup Ping only warns. See "Rate limiting". |
+| `-redis-url` | `AIGATE_REDIS_URL` | (empty) | Redis URL shared by rate limiting **and** routing runtime state (inflight, latency, health cooldown): `redis://` or `rediss://` (e.g. `redis://user:pass@host:6379/0`). Empty = in-process limiter and per-instance routing metrics, **per instance only** (correct for a single replica); a production multi-replica deployment **must** set Redis or each replica counts and routes on its own state. An invalid URL rejects startup (`invalid redis-url: ...`); a failed startup Ping only warns. See "Rate limiting" and "Routing runtime metrics". |
 | `-init-admin-token` | `AIGATE_INIT_ADMIN_TOKEN` | (empty) | Bootstrap admin token. Empty means "generate and print once". |
 | `-allow-private-upstreams` | `AIGATE_ALLOW_PRIVATE_UPSTREAMS` | `true` | Allow private/loopback upstreams; set `false` to enable SSRF strict mode. |
 | `-master-key` | `AIGATE_MASTER_KEY` | (empty) | AES-256-GCM master key: 64 hex characters or base64 decoding to 32 bytes. Empty disables encryption (plaintext storage plus a startup warning). See "Secret encryption". |
@@ -200,11 +200,15 @@ groups are checked with no mixing:
 is never refunded; TPM reserves an input estimate plus an output reserve (default
 `1024` tokens, capped by the smallest effective TPM limit) and is settled against real
 usage when the request ends (multi-return / less-make-up). An early return after
-reservation refunds the reserve in full.
+reservation refunds the reserve in full. The upstream provider-model buckets are
+incremented on every attempt even when their configured limit is `0` (`0` only disables
+rejection, not counting), so `usage-based` and the strategy limit pre-filter can read
+real usage.
 
 **Redis and fail-open.** With `-redis-url` empty the gateway uses an in-process limiter
 and logs `redis is not configured; rate limits are enforced per instance only`; a
-multi-replica deployment must configure `redis://` / `rediss://` to share counters.
+multi-replica deployment must configure `redis://` / `rediss://` to share counters and routing
+runtime state.
 An invalid URL refuses to start (`invalid redis-url: ...`); a failed startup Ping only
 produces a warning. Redis command errors during a request fail open: the gateway logs
 `slog.Warn` and lets that request through, **without** falling back to in-process
@@ -223,6 +227,30 @@ full is skipped for the next candidate in the chain; when all candidates are ful
 no attempt was made the response is `429` (breaker-only skips keep `502`, and once an
 attempt occurred the existing failure semantics remain). `background: true` Responses
 reserves the primary upstream before creating the queued row (full → `429`, no row).
+
+## Routing runtime metrics
+
+Runtime-aware routing strategies read per-upstream routing state in addition to the rate-limit
+buckets: inflight attempts, recent TTFT/total latency samples and health cooldown. Each upstream
+attempt increments inflight while it is running (a 10-minute lease; the Redis key TTL is 20
+minutes) and records at most the last 50 TTFT and total samples per model (sample keys are kept
+for 1 hour and refreshed on each write); latency is recorded only for successful attempts.
+Availability failures — connection/transport errors, retryable 5xx responses and a stream
+interrupted after it started — count as failures; non-retryable 4xx, 429 and client cancellation
+are neutral. Three failures within a 60-second window open a 30-second cooldown for that
+upstream; a success clears the failure count and the cooldown. Before a strategy runs, all
+cooled-down candidates are filtered out centrally; if every candidate is cooling down, all are
+kept (fail-open). The strategy RPM/TPM pre-filter compares each candidate's current-window usage
+plus the same TPM reservation used by enforcement (input estimate + output reserve, capped by the
+smallest effective TPM limit) against its limit, so the pre-filter and the `429` path agree.
+
+With `-redis-url` set, inflight, latency and health state is stored in Redis under the
+`aigate:route:` key prefix and shared by all replicas, using the same client as rate limiting.
+Metric reads and writes are bounded (200 ms snapshot, 500 ms finish); any Redis command error
+fails open — metrics return empty/zero values and never fail a request — and triggers a
+5-second command cooldown during which metric commands skip Redis (the error warning is
+rate-limited to once per 10 seconds). With `-redis-url` empty, inflight, latency and health are
+per-instance only, alongside the in-process rate limiter.
 
 ## Secret encryption
 

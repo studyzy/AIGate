@@ -77,7 +77,7 @@ type Config struct {
 	Callback                     string        // 日志回调实现名（-callback / AIGATE_CALLBACK，默认 "none"）
 	CallbackConfig               string        // 日志回调插件内联配置（-callback-config / AIGATE_CALLBACK_CONFIG，JSON 对象）
 	CallbackConfigFile           string        // 日志回调插件配置文件路径（-callback-config-file / AIGATE_CALLBACK_CONFIG_FILE）
-	RedisURL                     string        // Redis 连接串（-redis-url / AIGATE_REDIS_URL）；空 = 进程内限流
+	RedisURL                     string        // Redis 连接串（-redis-url / AIGATE_REDIS_URL）；空 = 进程内限流与单实例路由指标
 }
 
 // Load 解析配置。args 为命令行参数（不含程序名）。
@@ -247,7 +247,7 @@ func Load(args []string) (*Config, error) {
 	fs.StringVar(&cfg.Callback, "callback", envOr("AIGATE_CALLBACK", "none"), "log callback implementation name")
 	fs.StringVar(&cfg.CallbackConfig, "callback-config", envOr("AIGATE_CALLBACK_CONFIG", ""), "inline log callback plugin config (JSON object)")
 	fs.StringVar(&cfg.CallbackConfigFile, "callback-config-file", envOr("AIGATE_CALLBACK_CONFIG_FILE", ""), "path to log callback plugin config file (JSON object)")
-	fs.StringVar(&cfg.RedisURL, "redis-url", envOr("AIGATE_REDIS_URL", ""), "Redis URL for shared rate limiting (empty = in-process)")
+	fs.StringVar(&cfg.RedisURL, "redis-url", envOr("AIGATE_REDIS_URL", ""), "Redis URL for shared rate limiting and routing runtime state (empty = in-process)")
 	if err := fs.Parse(args); err != nil {
 		// -h/--help：把用法与 flag 列表打印到 stdout，交给调用方以成功退出。
 		if errors.Is(err, flag.ErrHelp) {

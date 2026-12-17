@@ -893,9 +893,10 @@ OpenAI 入口返回 `{"type":"refusal","name":...}`；System One 上游的 422 `
 创建上游模型时会为它的 `(provider, model_id)` 模型组确保一个**自动创建的服务模型**，并把
 组内变体作为 `auto_created=true` 的 `global` 关联边挂到它下面（见 §3.11「自动创建的服务模型」）。
 创建模型组、新增变体时同样会执行该 ensure。通过 `PUT /admin/provider-models/{id}` 修改
-`provider` / `model_id` 会把自动服务模型的归属键同步迁到新模型组；删除模型行或变体行时，
-先只清理它自己的 `auto_created=true` 关联边，剩余手工边仍以 `409` 拒绝删除，自动服务模型
-本身保留。
+`provider` / `model_id` 按 §3.11 的重命名规则维护自动归属（旧身份仍有其他行时旧组保留自动
+实例、只把该行改挂目的地实例；最后一行重命名迁移归属键；目的地 key 冲突时改挂既有目的地
+实例并保留旧实例、记录 warning）。删除模型行或变体行时，先只清理它自己的
+`auto_created=true` 关联边，剩余手工边仍以 `409` 拒绝删除，自动服务模型本身保留。
 
 #### POST /admin/provider-models
 
@@ -965,8 +966,9 @@ curl -X POST http://127.0.0.1:8080/admin/provider-models \
 #### PUT /admin/provider-models/{id}
 
 局部更新：只修改请求体中出现的字段（未出现的不动）。
-修改 `provider` 和/或 `model_id` 会把该模型组的自动服务模型归属键迁到新
-`(provider, model_id)`，不改服务模型名、不迁移关联边；新键已被占用时只记录 warning（见 §3.11）。
+修改 `provider` 和/或 `model_id` 按 §3.11 的自动归属规则处理：旧身份仍有其他行时旧组保留
+自动实例、只把该行改挂目的地实例；最后一行重命名迁移归属键（保留实例名与已有边）；目的地
+key 已被占用时由既有目的地实例接管该行并保留旧实例、记录 warning。
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
@@ -1002,7 +1004,7 @@ curl -X PUT http://127.0.0.1:8080/admin/provider-models/1 \
 | 状态码 | 条件 |
 |--------|------|
 | 200 | 已更新。 |
-| 400 | JSON 非法；`model_id`/`url` 为空；`model_type` 非法；`custom_http_headers` 格式错误；`credential_id` 不存在；`rpm_limit` / `tpm_limit` 为负（`... must not be negative`）；id 非法；跨 chat/decision 族改 `model_type` 而该模型仍被下游服务模型的关联边引用（`model is a target of N service model(s); detach it before changing model_type family`）。 |
+| 400 | JSON 非法；`model_id`/`url` 为空；`model_type` 非法；`custom_http_headers` 格式错误；`credential_id` 不存在；`rpm_limit` / `tpm_limit` 为负（`... must not be negative`）；id 非法；跨 chat/decision 族改 `model_type` 而该模型仍被下游服务模型的**手工**关联边（`auto_created=false`）引用（`model is a target of N service model(s); detach it before changing model_type family`）。自动创建边不阻塞。 |
 | 404 | 模型不存在。 |
 
 #### DELETE /admin/provider-models/{id}
@@ -1142,7 +1144,7 @@ ensure；名称冲突只跳过并告警（见 §3.11）。
 
 ##### PUT /admin/provider-model-groups/{id}
 
-在一个事务内把请求体里的模型级字段应用到组内全部变体，并返回更新后的整组。请求体接受与 `PUT /admin/provider-models/{id}` 相同的字段，但去掉 `provider`、`model_id`、`url`、`credential_id` 与 `enabled`（身份字段和变体级字段不在请求体中，也不会被修改）。当任一变体仍被下游服务模型的关联边引用时，跨 chat/decision 族修改 `model_type` 返回 `400`。
+在一个事务内把请求体里的模型级字段应用到组内全部变体，并返回更新后的整组。请求体接受与 `PUT /admin/provider-models/{id}` 相同的字段，但去掉 `provider`、`model_id`、`url`、`credential_id` 与 `enabled`（身份字段和变体级字段不在请求体中，也不会被修改）。当任一变体仍被下游服务模型的**手工**关联边（`auto_created=false`）引用时，跨 chat/decision 族修改 `model_type` 返回 `400`；自动创建边不阻塞。
 
 响应 `200 OK`：
 
@@ -1153,7 +1155,7 @@ ensure；名称冲突只跳过并告警（见 §3.11）。
 | 状态码 | 条件 |
 |--------|------|
 | 200 | 已更新。 |
-| 400 | JSON 非法；id 非法；字段取值非法；`custom_http_headers`/`compat_options` 格式错误；被下游引用时跨族改 `model_type`。 |
+| 400 | JSON 非法；id 非法；字段取值非法；`custom_http_headers`/`compat_options` 格式错误；某变体仍被手工关联边引用时跨族改 `model_type`。 |
 | 401 / 403 | 鉴权 / 授权失败。 |
 | 404 | 模型/模型组不存在。 |
 | 500 | 数据库错误。 |
@@ -2479,11 +2481,29 @@ curl -X POST http://127.0.0.1:8080/admin/currency-rates \
   配置只能是 `{}`。`cause`：`cost_based`。
 
 除 `decision` 外，这些策略会先过滤掉已达到上游 `rpm_limit` / `tpm_limit` 的候选（与产生
-`429` 的是同一份 1 分钟计数器）。候选集只有一个候选时返回 `single_candidate`；
-`simple-shuffle`、`least-busy`、`latency-based`、`usage-based` 在超限过滤后仅剩一个有效候选
-时也返回 `single_candidate`。策略无法给出可用结论时（包括所有候选都超上游限额、决策模型
-失败等），网关按 `(priority, provider_model_id)` 排序回退到首个候选，`cause` 为
-`first_candidate`。
+`429` 的是同一份 1 分钟计数器）；`cost-based` 仅在候选多于一个时做此过滤。TPM 判定与强制使用
+同一预留量：输入估算 + 输出预留（取请求中
+首个为正的 `max_tokens` / `max_completion_tokens` / `max_output_tokens`，否则 1024），并以密钥
+整体、密钥 × 下游模型限流行与全部候选上游的最小正 TPM 上限封顶（至少 1）。`decision` 与
+`cost-based` 在候选集恰好只有一个候选时、在任何上游限额过滤之前直接短路为 `single_candidate`
+（因此唯一的候选即使已超限也会被返回；`cost-based` 在初始候选多于一个时，即使过滤后只剩一个
+有效候选也仍返回 `cost_based`）。`simple-shuffle`、`least-busy`、`latency-based`、`usage-based`
+这四个过滤策略先做上游限额过滤，仅在过滤后恰好只剩一个有效候选时返回 `single_candidate`；
+唯一候选若已超上游限额会被过滤掉并回退到 `first_candidate`。策略无法给出可用结论时（包括所有
+候选都超上游限额、决策模型失败等），网关按 `(priority, provider_model_id)` 排序回退到首个候选，
+`cause` 为 `first_candidate`。
+
+**运行态指标与冷却。** 运行态感知策略还会读取每个上游的在途尝试数、最近的 TTFT/总延迟样本与健康
+冷却，并与上面同一份当前窗口上游 RPM/TPM 用量合并。上游 RPM/TPM 桶在每次尝试上都计数，即使其
+上限为 `0`（`0` 只关闭拒绝，不关闭计数），因此 `usage-based` 与限额预过滤能看到真实用量。每次
+尝试以 10 分钟租约增加在途数；每个模型最多保留最近 50 条 TTFT 与总延迟样本（保留 1 小时，每次
+写入刷新）；延迟样本只在成功尝试上记录。可用性失败——连接/传输错误、可重试 5xx 响应、流式已
+开始后中断——计入失败；非可重试 4xx、429 与客户端取消记中性。60 秒窗口内累计 3 次失败会为该
+上游打开 30 秒冷却；一次成功会清除失败计数与冷却。策略运行前会统一剔除处于冷却的候选；若全部
+候选都在冷却，则保留全部候选（fail-open）。配置 `-redis-url` 后，在途、延迟与健康状态经 Redis
+在副本间共享（key 前缀 `aigate:route:`），与限流共用同一 client；指标读写有超时上限（快照
+200 ms、结束 500 ms），任何 Redis 命令错误均 fail-open（返回空/零值指标，绝不让请求失败）并触发
+5 秒命令冷却。`-redis-url` 为空时，在途、延迟、健康与限流计数均只在单实例内生效。
 
 **自动创建的服务模型。** 为了让每个已配置的上游模型都能立即以公开名调用，网关为每个
 `(provider, model_id)` 模型组维护一个自动创建的路由实例。归属记录在内部 `auto_key`
@@ -2505,11 +2525,19 @@ curl -X POST http://127.0.0.1:8080/admin/currency-rates \
   `auto service model skipped: name key already taken`。
 - **非破坏性维护。** 自动实例存在后，ensure 只补挂缺失的 `auto_created` 关联边，绝不覆盖管理员
   改过的名称、策略、策略参数、能力或 `enabled`，也不会在手工边已占用同一四元组时重复建边。
-- **生命周期。** 通过单行 `PUT /admin/provider-models/{id}` 重命名上游 `provider` / `model_id` 时，
-  会把自动实例的 `auto_key` 迁到新模型组，不改实例名、不迁移关联边；新键已被占用时只记录
-  warning。删除上游模型、变体行或模型组时，先只清理其 `auto_created=true` 关联边，仍有手工边时
-  返回 `409`，自动服务模型**保留**。删掉自动服务模型会移除其归属；之后新增上游/变体/模型组
-  （或重新导入）可能按默认值重建它，但一次性回填标记置位后不会复活它。
+- **生命周期。** 通过单行 `PUT /admin/provider-models/{id}` 重命名上游 `provider` / `model_id`
+  （模型组更新禁止改这两个字段）时，自动归属按如下规则更新：旧身份仍有其他行时，**不**移动旧
+  实例的 `auto_key`，先删除被重命名行的 `auto_created` 关联边，再 ensure 目的地模型组（新身份
+  的全部行），使该行挂到目的地自动实例（不存在则创建，名称冲突按既有跳过规则处理）；旧组保留
+  其自动实例与剩余行。被重命名行是旧身份最后一行且旧自动实例存在时，把旧实例的 `auto_key` 迁
+  到新身份（保留实例、名称与已有边），再 ensure 目的地组以给既有目的地行补挂自动边。若新
+  `auto_key` 已被其他自动实例占用，则不覆盖：删除该行的 `auto_created` 关联边，由目的地实例
+  接管该行，旧实例保留（成为孤儿）并记录 warning。若旧身份没有自动实例，则只 ensure 目的地组。
+  重命名不会修改手工边、实例名、策略、策略参数与能力声明；除上述情形删除被重命名行的
+  `auto_created` 边外，不把自动边从一个服务模型搬到另一个服务模型。删除上游模型、变体行或模型
+  组时，先只清理其 `auto_created=true` 关联边，仍有手工边时返回 `409`，自动服务模型**保留**。
+  删掉自动服务模型会移除其归属；之后新增上游/变体/模型组（或重新导入）可能按默认值重建它，但
+  一次性回填标记置位后不会复活它。
 - **一次性启动回填。** 启动时检查内部标记 `settings.auto_service_model_backfill_v1`
   （`/admin/settings` 不暴露）。为 false 时，对所有既有 `(provider, model_id)` 模型组执行
   ensure，名称冲突跳过并记录 warning，然后置为 true。失败只记录 warning 并保持 false，

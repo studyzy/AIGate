@@ -908,8 +908,10 @@ Creating an upstream model also ensures an **auto-created service model** for it
 `(provider, model_id)` group, and attaches the group's variants to it as `auto_created=true`
 global target edges (see "Auto-created service models" in §3.11). The same ensure runs when a
 model group or a new variant is created. Renaming `provider` / `model_id` through
-`PUT /admin/provider-models/{id}` also re-keys the auto-created service model's ownership key
-to the new group. Deleting a model or a variant row first removes only its `auto_created=true`
+`PUT /admin/provider-models/{id}` follows the rename rules in §3.11 (the old group keeps its
+auto-created instance while other rows share the old identity; renaming the last row migrates
+the ownership key; a destination key clash falls back to the destination instance with a
+warning). Deleting a model or a variant row first removes only its `auto_created=true`
 target edges; remaining manual edges still reject the delete with `409`, and the auto-created
 service model itself is retained.
 
@@ -983,9 +985,11 @@ Response `200 OK` — a single model object. `404 model not found` when absent.
 #### PUT /admin/provider-models/{id}
 
 Partial update. Only the fields present in the body are changed (absent fields are untouched).
-Renaming `provider` and/or `model_id` re-keys the group's auto-created service model to the new
-`(provider, model_id)` without renaming the service model or moving its edges; if the new key
-is already taken, only a warning is logged (see §3.11).
+Renaming `provider` and/or `model_id` follows the auto-created ownership rules in §3.11: the
+old group's instance is left in place while other rows still share the old identity (only the
+renamed row is moved to the destination instance), the last-row rename migrates the ownership
+key while keeping the instance name and existing edges, and a destination key clash attaches
+the row to the existing destination instance and retains the old instance with a warning.
 
 | Field | Type | Notes |
 |-------|------|-------|
@@ -1021,7 +1025,7 @@ Response `200 OK` — the updated model object.
 | Status | Condition |
 |--------|-----------|
 | 200 | Updated. |
-| 400 | Invalid JSON; empty `model_id`/`url`; invalid `model_type`; malformed `custom_http_headers`; unknown `credential_id`; negative `rpm_limit` / `tpm_limit` (`... must not be negative`); invalid id; changing `model_type` across the chat/decision family while the model is a target of any service model (`model is a target of N service model(s); detach it before changing model_type family`). |
+| 400 | Invalid JSON; empty `model_id`/`url`; invalid `model_type`; malformed `custom_http_headers`; unknown `credential_id`; negative `rpm_limit` / `tpm_limit` (`... must not be negative`); invalid id; changing `model_type` across the chat/decision family while the model still has a manual target edge (`model is a target of N service model(s); detach it before changing model_type family`). Auto-created edges do not block the change. |
 | 404 | Model not found. |
 
 #### DELETE /admin/provider-models/{id}
@@ -1190,7 +1194,7 @@ Applies model-level fields from the request body to every variant in the group i
 transaction and returns the updated group. The request body accepts the same fields as `PUT /admin/provider-models/{id}` minus `provider`, `model_id`, `url`, `credential_id` and
 `enabled` (the identity fields and variant-level fields are omitted and not modified).
 Changing `model_type` across the chat/decision family is rejected with `400` while any variant is a
-target of a service model.
+target of a manual service-model edge (`auto_created=false`); auto-created edges do not block it.
 
 Response `200 OK`:
 
@@ -1201,7 +1205,7 @@ Response `200 OK`:
 | Status | Condition |
 |--------|-----------|
 | 200 | Updated. |
-| 400 | Invalid JSON; invalid id; invalid field values; malformed `custom_http_headers`/`compat_options`; cross-family `model_type` change while targeted. |
+| 400 | Invalid JSON; invalid id; invalid field values; malformed `custom_http_headers`/`compat_options`; cross-family `model_type` change while a variant has a manual target edge. |
 | 401 / 403 | Authentication / authorisation failure. |
 | 404 | Model/group not found. |
 | 500 | Database error. |
@@ -2607,12 +2611,40 @@ and have their config normalised on write.
   `{}` only. Cause: `cost_based`.
 
 Except for `decision`, the strategies filter out candidates that have already reached their
-upstream `rpm_limit` / `tpm_limit` (the same 1-minute counters that produce `429`). A strategy
-returns `single_candidate` when the candidate set has only one candidate; `simple-shuffle`,
-`least-busy`, `latency-based` and `usage-based` also do so when upstream-limit filtering leaves
-a single eligible candidate. If a strategy cannot produce a usable answer (including all
-candidates being over their upstream limits, or a decision-model failure), the gateway falls
-back to the first candidate by `(priority, provider_model_id)` with cause `first_candidate`.
+upstream `rpm_limit` / `tpm_limit` (the same 1-minute counters that produce `429`); `cost-based`
+only does so when it has more than one candidate. The TPM check uses the same reservation amount
+as enforcement:
+estimated input tokens plus output reserve (the first positive `max_tokens` /
+`max_completion_tokens` / `max_output_tokens` in the request, otherwise 1024), capped by the
+smallest positive TPM limit among the key, the key × model limit row and all candidates, and at
+least 1. `decision` and `cost-based` short-circuit to `single_candidate` when the candidate set
+has exactly one candidate before any upstream-limit filtering (so a sole candidate is returned
+even if it is over its limit; `cost-based` with more than one initial candidate still returns
+`cost_based` even if filtering leaves one eligible candidate). The four filtering strategies
+(`simple-shuffle`, `least-busy`, `latency-based`, `usage-based`) apply upstream-limit filtering
+first and return `single_candidate` only when exactly one eligible candidate remains, so a sole
+candidate that is over its upstream limit is filtered out and the request falls through to
+`first_candidate`. If a strategy cannot produce a usable answer (including all candidates being
+over their upstream limits, or a decision-model failure), the gateway falls back to the first
+candidate by `(priority, provider_model_id)` with cause `first_candidate`.
+
+**Runtime metrics and cooldown.** Runtime-aware strategies also read per-upstream inflight
+attempts, recent TTFT/total latency samples and health cooldown, merged with the current-window
+upstream RPM/TPM usage above. Upstream RPM/TPM buckets are counted on every attempt even when
+their limit is `0` (`0` disables rejection only), so `usage-based` and the limit pre-filter see
+real usage. Each attempt increments inflight with a 10-minute lease; up to the last 50 TTFT and
+total samples per model are kept for 1 hour (refreshed on each write); latency samples are
+recorded only for successful attempts. Availability failures — connection/transport errors,
+retryable 5xx responses and a stream interrupted after it started — count as failures;
+non-retryable 4xx, 429 and client cancellation are neutral. Three failures within a 60-second
+window open a 30-second cooldown for that upstream; a success clears the failure count and
+cooldown. Cooled-down candidates are filtered out centrally before the strategy runs; if every
+candidate is cooling down, all candidates are kept (fail-open). With `-redis-url` configured,
+inflight, latency and health state is shared between replicas through Redis (key prefix
+`aigate:route:`), using the same client as rate limiting; metric reads/writes are bounded (200 ms
+snapshot, 500 ms finish), any Redis command error fails open (empty/zero metrics, never a failed
+request) and triggers a 5-second command cooldown. With `-redis-url` empty, inflight, latency,
+health and rate-limit counters are per-instance.
 
 **Auto-created service models.** So that every configured upstream model is immediately
 callable by a public name, the gateway maintains one auto-created routing instance per
@@ -2641,9 +2673,22 @@ created service models have no `auto_key` and are never claimed by this flow.
   strategy args, capabilities or `enabled` value, and never creates a duplicate edge when a
   manual edge already occupies the same four-tuple.
 - **Lifecycle.** Renaming an upstream `provider` / `model_id` (single-row
-  `PUT /admin/provider-models/{id}`) migrates the instance's `auto_key` to the new group
-  without renaming the instance or moving its edges; if the new key is already taken, only a
-  warning is logged. Deleting a provider model, variant row or group first removes only its
+  `PUT /admin/provider-models/{id}`; model-group updates reject changing these fields) updates
+  the auto-created attachment as follows. If other rows still share the old identity, the old
+  instance's `auto_key` is **not** moved: the renamed row's `auto_created` edges are removed and
+  the destination group (all rows with the new identity) is ensured, so the row attaches to the
+  destination auto-created instance (created if absent, with the same name-conflict skip rule);
+  the old group keeps its auto-created instance with its remaining rows. If the renamed row was
+  the last row of the old identity and an old auto-created instance exists, its `auto_key`
+  migrates to the new identity (the instance, its name and its existing edges are kept) and the
+  destination group is then ensured to attach any pre-existing destination rows. If the new
+  `auto_key` is already held by another auto-created instance, it is not overwritten: the row's
+  `auto_created` edges are removed, the destination instance takes over the row, and the old
+  instance is retained (now orphaned) with a warning. If no old auto-created instance exists,
+  only the destination group is ensured. Manual edges, instance names, strategies, strategy
+  args and capability fields are never modified by a rename, and no auto-created edges are moved
+  between service models beyond deleting the renamed row's `auto_created` edges in the cases
+  above. Deleting a provider model, variant row or group first removes only its
   `auto_created=true` edges, still returns `409` while manual edges remain, and **retains** the
   auto-created service model. Deleting an auto-created service model removes its ownership; a
   later provider-model create, group create or variant create (or re-import) may recreate it

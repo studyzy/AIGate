@@ -828,9 +828,11 @@ paths:
       summary: 局部更新上游模型
       description: |
         仅更新请求中出现的字段。`credential_id` 是唯一的凭据引用（`0` 解除引用）。
-        修改 `provider` / `model_id` 会把该模型组的自动服务模型归属键迁到新
-        `(provider, model_id)`（不改服务模型名、不迁移关联边）；新键已被占用只告警。
-        跨 chat/decision 族修改 `model_type` 时，若该模型仍被任意下游服务模型的关联边引用，
+        修改 `provider` / `model_id` 按自动归属规则处理：旧身份仍有其他行时旧组保留自动实例、
+        只把该行改挂目的地实例；最后一行且新 key 空闲时迁移 `auto_key`（保留实例名与已有边）并
+        给既有目的地行补挂自动边；新 key 冲突时由目的地实例接管该行、旧实例保留并告警。
+        跨 chat/decision 族修改 `model_type` 时，若该模型仍被下游服务模型的手工关联边
+        （`auto_created=false`）引用，
         返回 400 `model is a target of N service model(s); detach it before changing model_type family`。
       security:
         - bearerAuth: []
@@ -1274,8 +1276,8 @@ paths:
       description: |
         `{id}` 可为组内任意一行 ID，服务端按 `(provider, model_id)` 定位整组并把模型级字段在同一事务内
         同步到每个变体。请求体不含 `provider`/`model_id`/`url`/`credential_id`/`enabled`
-        （组身份与变体级字段）；当任一变体仍被下游服务模型关联边引用时，跨 chat/decision 族修改
-        `model_type` 返回 400。
+        （组身份与变体级字段）；当任一变体仍被下游服务模型的手工关联边（`auto_created=false`）
+        引用时，跨 chat/decision 族修改 `model_type` 返回 400；自动创建边不阻塞。
       security:
         - bearerAuth: []
       requestBody:
@@ -6841,6 +6843,9 @@ components:
         服务模型（内部归属键 `auto_key` 不对外暴露；默认名 `<provider>/<model_id>`，超 191 rune 时
         截断并追加 `auto_key` 前缀哈希；默认 `routing_strategy=simple-shuffle`、策略参数 `{}`；
         手工同名实例不会被接管）。自动创建的候选边以 `auto_created=true` 出现在 targets 中。
+        重命名上游 `provider`/`model_id` 时：旧身份仍有其他行则不迁移旧实例、只把重命名行改挂目的地
+        自动实例；最后一行且新 key 空闲时迁移 `auto_key` 并给既有目的地行补挂自动边；新 key 冲突时
+        由目的地实例接管该行并保留旧实例（warning）。
       properties:
         id:
           type: integer
@@ -7082,6 +7087,10 @@ components:
             判定原因：`single_candidate` / `short_circuit` / `llm_classifier` / `simple_shuffle` /
             `least_busy` / `latency_based` / `usage_based` / `cost_based` / `first_candidate`
             （策略无法给出可用结论时按 `(priority, provider_model_id)` 回退到首个候选）。
+            `decision` 与 `cost-based` 在候选集仅一个候选时直接返回 `single_candidate`（不做超限过滤）；
+            `cost-based` 在初始候选多于一个时即使超限过滤后只剩一个仍返回 `cost_based`；
+            `simple-shuffle` / `least-busy` / `latency-based` / `usage-based` 仅在超限过滤后恰好剩一个
+            有效候选时返回 `single_candidate`，唯一候选若超限则回退 `first_candidate`。
         detail:
           type: object
           additionalProperties: true
