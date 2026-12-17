@@ -397,6 +397,7 @@ export function ProviderDrawer({ group, onClose }: { group: ProviderGroup | null
               <option value="gemini-generate-content">gemini-generate-content</option>
               <option value="openai-decisions">openai-decisions</option>
               <option value="systemone">systemone</option>
+              <option value="openai-embeddings">openai-embeddings</option>
             </Select>
           </Field>
 

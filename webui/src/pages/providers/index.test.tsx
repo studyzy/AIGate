@@ -562,6 +562,35 @@ describe("ProvidersPage", () => {
     });
   });
 
+  it("offers openai-embeddings in the model type select and sends it on create", async () => {
+    renderPage();
+    await screen.findByTestId("provider-row-openai");
+    fireEvent.click(screen.getByRole("button", { name: "New provider" }));
+    const drawer = await screen.findByRole("dialog", { name: "New provider" });
+    const select = within(drawer).getByLabelText("Model type") as HTMLSelectElement;
+    expect([...select.options].map((o) => o.value)).toContain("openai-embeddings");
+
+    fireEvent.change(within(drawer).getByTestId("provider-input"), { target: { value: "embed-prov" } });
+    fireEvent.change(within(drawer).getByLabelText("Endpoint"), { target: { value: "http://embed/v1" } });
+    fireEvent.change(select, { target: { value: "openai-embeddings" } });
+    fireEvent.click(within(drawer).getByRole("button", { name: "Add model" }));
+    fireEvent.change(within(drawer).getByTestId("manual-model-id"), { target: { value: "text-embedding-3-small" } });
+    fireEvent.click(within(drawer).getByRole("button", { name: "Add" }));
+    await within(drawer).findByTestId("provider-credential-none");
+    fireEvent.click(within(drawer).getByTestId("provider-credential-none"));
+    fireEvent.click(within(drawer).getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      const calls = apiCalls("/admin/provider-model-groups", "POST");
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toMatchObject({
+        provider: "embed-prov",
+        model_id: "text-embedding-3-small",
+        model_type: "openai-embeddings",
+        credential_ids: [0],
+      });
+    });
+  });
+
   it("creates a no-credential provider with credential_ids [0]", async () => {
     renderPage();
     await screen.findByTestId("provider-row-openai");
