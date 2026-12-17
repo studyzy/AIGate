@@ -100,7 +100,7 @@ func TestImportEmbeddingModelDefaultsInputOnly(t *testing.T) {
 	srv, store, token := newAdminServer(t)
 	payload := map[string]any{
 		"dry_run": false,
-		"provider_models": []map[string]any{{
+		"provider_models": []map[string]any{{ // renamed:asserts-absence
 			"provider": "acme", "model_id": "m-embed", "model_name": "Embed",
 			"url": "http://upstream.example/v1", "model_type": "openai-embeddings",
 		}},
