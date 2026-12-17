@@ -82,6 +82,11 @@ func handleCreateUserKey(store *model.Store) http.HandlerFunc {
 			httpx.WriteError(w, status, msg)
 			return
 		}
+		// 自助接口不接受通配绑定，范围校验之前先拒：0 不是该用户可自助选择的模型。
+		if containsAllModelsBinding(req.Bindings) {
+			httpx.WriteError(w, http.StatusForbidden, msgModelNotAvailable)
+			return
+		}
 		if ok, msg, err := validateModelScope(r.Context(), store, target.ID, req.Bindings); err != nil {
 			writeInternalError(w, err)
 			return
@@ -193,6 +198,11 @@ func handleUpdateUserKey(store *model.Store) http.HandlerFunc {
 			return
 		}
 		// 所有范围/参数校验先完成，再执行任何写操作：403/400 返回时不得留下半更新。
+		// 自助接口不接受通配绑定，范围校验之前先拒：0 不是该用户可自助选择的模型。
+		if req.Bindings != nil && containsAllModelsBinding(*req.Bindings) {
+			httpx.WriteError(w, http.StatusForbidden, msgModelNotAvailable)
+			return
+		}
 		if req.Bindings != nil {
 			if ok, msg, err := validateModelScope(r.Context(), store, target.ID, *req.Bindings); err != nil {
 				writeInternalError(w, err)
@@ -388,6 +398,17 @@ func validateModelScope(
 		}
 	}
 	return true, "", nil
+}
+
+// containsAllModelsBinding 判断请求绑定里是否含 service_model_id = 0 的通配哨兵；
+// 该哨兵只允许管理面设置，自助接口必须在任何写入之前以 403 拒绝。
+func containsAllModelsBinding(bindings []userKeyBindingRequest) bool {
+	for _, b := range bindings {
+		if b.ServiceModelID == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // allowedModelIDs 计算用户可绑定的下游模型集合：该用户名下所有已有密钥的绑定并集

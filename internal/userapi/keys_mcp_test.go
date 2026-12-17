@@ -268,3 +268,48 @@ func TestUserKeyUpdateScopeRejectsWithoutPartialWrite(t *testing.T) {
 	}
 	assertUserKeyMCPGrants(t, mustDecode[userKeyMCPResp](t, body).MCPServers, wantAlphaGrant(f))
 }
+
+// TestUserKeyRejectsAllModelsBinding 覆盖自助接口不接受 service_model_id = 0：
+// POST 与 PUT 都返回 403 + model not available for this user，且 PUT 不产生半更新。
+func TestUserKeyRejectsAllModelsBinding(t *testing.T) {
+	f := newKeyMCPScopeFixture(t)
+	allModels := []map[string]any{{"service_model_id": 0}}
+
+	status, body := doRequest(t, f.srv, http.MethodPost, "/api/user/keys", f.userToken,
+		map[string]any{"name": "self-wildcard", "bindings": allModels})
+	assertStatus(t, status, http.StatusForbidden, body)
+	if got := mustDecode[errBodyResp](t, body).Error.Message; got != "model not available for this user" {
+		t.Fatalf("error = %q, want model not available for this user", got)
+	}
+
+	// 被拒后没有新密钥落库。
+	status, body = doRequest(t, f.srv, http.MethodGet, "/api/user/keys", f.userToken, nil)
+	assertStatus(t, status, http.StatusOK, body)
+	if got := mustDecode[userKeyListResp](t, body); len(got.Keys) != 1 {
+		t.Fatalf("key list = %+v, want only the seeded key", got.Keys)
+	}
+
+	detail := "/api/user/keys/" + itoa(f.keyID)
+	status, body = doRequest(t, f.srv, http.MethodGet, detail, f.userToken, nil)
+	assertStatus(t, status, http.StatusOK, body)
+	before := mustDecode[userKeyResp](t, body)
+
+	status, body = doRequest(t, f.srv, http.MethodPut, detail, f.userToken, map[string]any{
+		"name":     "renamed",
+		"bindings": allModels,
+	})
+	assertStatus(t, status, http.StatusForbidden, body)
+	if got := mustDecode[errBodyResp](t, body).Error.Message; got != "model not available for this user" {
+		t.Fatalf("error = %q, want model not available for this user", got)
+	}
+
+	status, body = doRequest(t, f.srv, http.MethodGet, detail, f.userToken, nil)
+	assertStatus(t, status, http.StatusOK, body)
+	after := mustDecode[userKeyResp](t, body)
+	if !reflect.DeepEqual(before.Bindings, after.Bindings) {
+		t.Fatalf("bindings after 403 = %+v, want unchanged %+v", after.Bindings, before.Bindings)
+	}
+	if after.Name != before.Name {
+		t.Fatalf("name after 403 = %q, want unchanged %q", after.Name, before.Name)
+	}
+}
