@@ -88,6 +88,8 @@ const STRATEGIES: RouterStrategy[] = [
     description: "",
     fields: [
       { key: "weights", type: "json", title: "Weights", default: {} },
+      // 未知 json key 仍走文本域：保证通用 json 编辑能力不随 weights 可视化而丢失。
+      { key: "preferences", type: "json", title: "Preferences", default: {} },
       { key: "default_weight", type: "int", title: "Default weight", default: 1, min: 1, max: 10000 },
     ],
   },
@@ -95,6 +97,16 @@ const STRATEGIES: RouterStrategy[] = [
 
 let TARGETS: ServiceModelTarget[] = [];
 let UPSTREAMS: ProviderModel[] = [];
+
+// DECISION_UPSTREAM 是决策协议的上游行：决策模型下拉只列决策协议，普通 #9 选不到。
+const DECISION_UPSTREAM: ProviderModel = {
+  ...UPSTREAM,
+  id: 21,
+  model_id: "decider",
+  model_name: "Decision Judge",
+  credential_id: 0,
+  protocol_type: "openai-decisions",
+};
 
 vi.mock("@/lib/api", () => ({
   api: vi.fn((path: string, init?: { method?: string; body?: string }) => {
@@ -158,6 +170,16 @@ async function openRouting() {
   return screen.findByRole("dialog", { name: /Routing settings/ });
 }
 
+/**
+ * pickDecisionModel 选中决策模型下拉里的某个上游。
+ * 下拉选项来自 /admin/provider-models 的异步查询，必须先等选项出现再 change。
+ */
+async function pickDecisionModel(scope: ReturnType<typeof within>, value: string) {
+  const select = scope.getByTestId("strategy-field-decision_model_id") as HTMLSelectElement;
+  await waitFor(() => expect(select.querySelector('option[value="' + value + '"]')).toBeTruthy());
+  fireEvent.change(select, { target: { value } });
+}
+
 describe("service model page", () => {
   afterAll(() => {
     process.env.NODE_ENV = ORIGINAL_NODE_ENV;
@@ -166,7 +188,7 @@ describe("service model page", () => {
   beforeEach(() => {
     setLang("en");
     SERVICE_MODELS = [SERVICE_MODEL];
-    UPSTREAMS = [UPSTREAM];
+    UPSTREAMS = [UPSTREAM, DECISION_UPSTREAM];
     TARGETS = [
       {
         id: 21,
@@ -235,7 +257,7 @@ describe("service model page", () => {
     expect(save.disabled).toBe(true);
     expect(within(dialog).getByTestId("service-model-required-hint").textContent).toContain("Decision model");
 
-    fireEvent.change(within(dialog).getByTestId("strategy-field-decision_model_id"), { target: { value: "9" } });
+    await pickDecisionModel(within(dialog), String(DECISION_UPSTREAM.id));
     await waitFor(() => expect(save.disabled).toBe(false));
     expect(within(dialog).queryByTestId("service-model-required-hint")).toBeNull();
   });
@@ -251,7 +273,7 @@ describe("service model page", () => {
     expect(context.value).toBe("128K");
     fireEvent.change(within(dialog).getByTestId("service-model-max-output-tokens"), { target: { value: "8K" } });
     fireEvent.change(within(dialog).getByTestId("service-model-name"), { target: { value: "svc" } });
-    fireEvent.change(within(dialog).getByTestId("strategy-field-decision_model_id"), { target: { value: "9" } });
+    await pickDecisionModel(within(dialog), String(DECISION_UPSTREAM.id));
     fireEvent.click(within(dialog).getByTestId("service-model-save"));
 
     await waitFor(() => {
@@ -270,7 +292,7 @@ describe("service model page", () => {
     fireEvent.change(within(dialog).getByTestId("service-model-strategy"), { target: { value: "decision" } });
 
     fireEvent.change(within(dialog).getByTestId("service-model-name"), { target: { value: "svc" } });
-    fireEvent.change(within(dialog).getByTestId("strategy-field-decision_model_id"), { target: { value: "9" } });
+    await pickDecisionModel(within(dialog), String(DECISION_UPSTREAM.id));
     const save = within(dialog).getByTestId("service-model-save") as HTMLButtonElement;
     await waitFor(() => expect(save.disabled).toBe(false));
 
@@ -287,12 +309,13 @@ describe("service model page", () => {
     const strategy = within(dialog).getByTestId("service-model-strategy") as HTMLSelectElement;
     expect(strategy.value).toBe("simple-shuffle");
 
-    const weights = within(dialog).getByTestId("strategy-field-weights") as HTMLTextAreaElement;
-    expect(weights.tagName).toBe("TEXTAREA");
-    expect(weights.value).toBe("{}");
+    // 未知 json key 回落到文本域：没有行编辑器的复合配置仍可手写 JSON。
+    const preferences = within(dialog).getByTestId("strategy-field-preferences") as HTMLTextAreaElement;
+    expect(preferences.tagName).toBe("TEXTAREA");
+    expect(preferences.value).toBe("{}");
 
     fireEvent.change(within(dialog).getByTestId("service-model-name"), { target: { value: "svc-shuffle" } });
-    fireEvent.change(weights, { target: { value: '{"12":3}' } });
+    fireEvent.change(preferences, { target: { value: '{"12":3}' } });
     fireEvent.change(within(dialog).getByTestId("strategy-field-default_weight"), { target: { value: "2" } });
     fireEvent.click(within(dialog).getByTestId("service-model-save"));
 
@@ -302,7 +325,53 @@ describe("service model page", () => {
         | undefined;
       expect(body).toBeTruthy();
       expect(body?.routing_strategy).toBe("simple-shuffle");
-      expect(JSON.parse(body?.routing_strategy_args ?? "{}")).toEqual({ weights: { "12": 3 }, default_weight: 2 });
+      expect(JSON.parse(body?.routing_strategy_args ?? "{}")).toMatchObject({
+        preferences: { "12": 3 },
+        default_weight: 2,
+      });
+    });
+  });
+
+  it("serializes weight rows to a provider_model_id object", async () => {
+    renderPage();
+    const dialog = await openNewDrawer();
+    fireEvent.change(within(dialog).getByTestId("service-model-name"), { target: { value: "svc-weights" } });
+
+    // weights 是行编辑器：下拉选上游、权重写整数，不再手写 JSON。
+    fireEvent.click(within(dialog).getByTestId("weights-add"));
+    const provider = (await within(dialog).findByTestId("weights-provider-0")) as HTMLSelectElement;
+    await waitFor(() => expect(provider.querySelector('option[value="9"]')).toBeTruthy());
+    fireEvent.change(provider, { target: { value: "9" } });
+    fireEvent.change(within(dialog).getByTestId("weights-value-0"), { target: { value: "3" } });
+    fireEvent.click(within(dialog).getByTestId("service-model-save"));
+
+    await waitFor(() => {
+      const body = callBodies("/admin/service-models", "POST")[0] as
+        | { routing_strategy_args: string }
+        | undefined;
+      expect(body).toBeTruthy();
+      expect(JSON.parse(body?.routing_strategy_args ?? "{}")).toMatchObject({ weights: { "9": 3 } });
+      // 权重必须是数字而不是字符串，后端按整数解析。
+      const weights = (JSON.parse(body?.routing_strategy_args ?? "{}") as { weights: Record<string, unknown> })
+        .weights;
+      expect(typeof weights["9"]).toBe("number");
+    });
+  });
+
+  it("drops an empty weight row from the submitted object", async () => {
+    renderPage();
+    const dialog = await openNewDrawer();
+    fireEvent.change(within(dialog).getByTestId("service-model-name"), { target: { value: "svc-weights-empty" } });
+    // 只点新增、不选上游：这一行不能变成 "0": 0 这类脏数据。
+    fireEvent.click(within(dialog).getByTestId("weights-add"));
+    fireEvent.click(within(dialog).getByTestId("service-model-save"));
+
+    await waitFor(() => {
+      const body = callBodies("/admin/service-models", "POST")[0] as
+        | { routing_strategy_args: string }
+        | undefined;
+      expect(body).toBeTruthy();
+      expect(JSON.parse(body?.routing_strategy_args ?? "{}")).toMatchObject({ weights: {} });
     });
   });
 
@@ -323,7 +392,7 @@ describe("service model page", () => {
     expect(save.disabled).toBe(true);
     expect(within(dialog).getByTestId("service-model-required-hint").textContent).toContain("Decision model");
 
-    fireEvent.change(within(dialog).getByTestId("strategy-field-decision_model_id"), { target: { value: "9" } });
+    await pickDecisionModel(within(dialog), String(DECISION_UPSTREAM.id));
     await waitFor(() => expect(save.disabled).toBe(false));
     fireEvent.click(save);
 
@@ -332,11 +401,11 @@ describe("service model page", () => {
       expect(puts).toHaveLength(1);
       const body = puts[0] as { routing_strategy: string; routing_strategy_args: string };
       expect(body.routing_strategy).toBe("decision");
-      expect(JSON.parse(body.routing_strategy_args)).toMatchObject({ decision_model_id: 9 });
+      expect(JSON.parse(body.routing_strategy_args)).toMatchObject({ decision_model_id: DECISION_UPSTREAM.id });
     });
   });
 
-  it("parses saved json strategy fields into the textarea and PUTs them back as objects", async () => {
+  it("parses saved weights into rows and PUTs them back as objects", async () => {
     SERVICE_MODELS = [
       {
         ...SERVICE_MODEL,
@@ -347,11 +416,20 @@ describe("service model page", () => {
     renderPage();
     const dialog = await openRouting();
 
-    const weights = within(dialog).getByTestId("strategy-field-weights") as HTMLTextAreaElement;
-    expect(weights.value).toBe('{"12":3}');
+    // 已保存的 weights 回填成一行：上游 #12、权重 3。
+    const provider = (await within(dialog).findByTestId("weights-provider-0")) as HTMLSelectElement;
+    expect(provider.value).toBe("12");
+    // 上游清单里没有 #12（不存在或已删）时仍保留该行，保存不会悄悄丢权重。
+    expect(provider.querySelector('option[value="12"]')).toBeTruthy();
+    expect((within(dialog).getByTestId("weights-value-0") as HTMLInputElement).value).toBe("3");
     expect((within(dialog).getByTestId("strategy-field-default_weight") as HTMLInputElement).value).toBe("2");
 
-    fireEvent.change(weights, { target: { value: '{"12":5}' } });
+    fireEvent.change(within(dialog).getByTestId("weights-value-0"), { target: { value: "5" } });
+    // 再加一行：第二轮 change 在 rerender 之后重新取输入框。
+    fireEvent.click(within(dialog).getByTestId("weights-add"));
+    await waitFor(() => expect(within(dialog).getByTestId("weights-provider-1")).toBeTruthy());
+    fireEvent.change(within(dialog).getByTestId("weights-provider-1"), { target: { value: "9" } });
+    fireEvent.change(within(dialog).getByTestId("weights-value-1"), { target: { value: "2" } });
     fireEvent.change(within(dialog).getByTestId("strategy-field-default_weight"), { target: { value: "3" } });
     fireEvent.click(within(dialog).getByTestId("service-model-save"));
 
@@ -360,25 +438,89 @@ describe("service model page", () => {
       expect(puts).toHaveLength(1);
       const body = puts[0] as { routing_strategy: string; routing_strategy_args: string };
       expect(body.routing_strategy).toBe("simple-shuffle");
-      expect(JSON.parse(body.routing_strategy_args)).toEqual({ weights: { "12": 5 }, default_weight: 3 });
+      // 未知 json key preferences 仍在 args 里；只校验 weights 与 default_weight。
+      expect(JSON.parse(body.routing_strategy_args)).toMatchObject({
+        weights: { "12": 5, "9": 2 },
+        default_weight: 3,
+      });
     });
   });
 
-  it.each(["{not json", "[1,2]", "42"])(
-    "shows a validation error and does not submit json strategy field %s",
-    async (raw) => {
-      renderPage();
-      const dialog = await openNewDrawer();
-      fireEvent.change(within(dialog).getByTestId("service-model-name"), { target: { value: "svc-bad-json" } });
-      fireEvent.change(within(dialog).getByTestId("strategy-field-weights"), { target: { value: raw } });
-      fireEvent.click(within(dialog).getByTestId("service-model-save"));
+  it("removes a weight row and keeps the rest", async () => {
+    SERVICE_MODELS = [
+      {
+        ...SERVICE_MODEL,
+        routing_strategy: "simple-shuffle",
+        routing_strategy_args: '{"weights":{"12":3,"9":1},"default_weight":2}',
+      },
+    ];
+    renderPage();
+    const dialog = await openRouting();
+    await within(dialog).findByTestId("weights-provider-0");
 
-      await waitFor(() => {
-        expect(within(dialog).getByText("Strategy arguments must be a valid JSON object")).toBeTruthy();
-      });
-      expect(callBodies("/admin/service-models", "POST")).toHaveLength(0);
-    },
-  );
+    // 行按 provider_model_id 升序回显：第 0 行是 #9，删它留 #12（删权重最小的那条）。
+    expect((within(dialog).getByTestId("weights-provider-0") as HTMLSelectElement).value).toBe("9");
+    fireEvent.click(within(dialog).getByTestId("weights-remove-0"));
+    fireEvent.click(within(dialog).getByTestId("service-model-save"));
+
+    await waitFor(() => {
+      const puts = callBodies("/admin/service-models/5", "PUT");
+      expect(puts).toHaveLength(1);
+      const body = puts[0] as { routing_strategy_args: string };
+      expect(JSON.parse(body.routing_strategy_args)).toMatchObject({ weights: { "12": 3 } });
+    });
+  });
+
+  it("lists only decision-protocol rows in the decision model picker", async () => {
+    UPSTREAMS = [
+      UPSTREAM,
+      { ...UPSTREAM, id: 21, model_id: "decider", model_name: "Decision Judge", credential_id: 0, protocol_type: "openai-decisions" },
+      { ...UPSTREAM, id: 22, model_id: "sysone", model_name: "System One", credential_id: 1, protocol_type: "systemone" },
+      { ...UPSTREAM, id: 23, model_id: "resp", model_name: "Responses", credential_id: 1, protocol_type: "openai-responses" },
+    ];
+    renderPage();
+    const dialog = await openNewDrawer();
+    fireEvent.change(within(dialog).getByTestId("service-model-strategy"), { target: { value: "decision" } });
+    fireEvent.change(within(dialog).getByTestId("service-model-name"), { target: { value: "svc-decision" } });
+
+    const select = (await within(dialog).findByTestId("strategy-field-decision_model_id")) as HTMLSelectElement;
+    expect(select.tagName).toBe("SELECT");
+    // 只有两种决策协议（openai-decisions / systemone）的行入选；普通 chat 与 responses 不出现。
+    await waitFor(() => {
+      const values = Array.from(select.options)
+        .map((o) => o.value)
+        .filter((v) => v !== "");
+      expect(values).toEqual(expect.arrayContaining(["21", "22"]));
+      expect(values).toHaveLength(2);
+    });
+    expect(select.querySelector('option[value="9"]')).toBeNull();
+    expect(select.querySelector('option[value="23"]')).toBeNull();
+
+    fireEvent.change(select, { target: { value: "21" } });
+    fireEvent.click(within(dialog).getByTestId("service-model-save"));
+
+    await waitFor(() => {
+      const body = callBodies("/admin/service-models", "POST")[0] as
+        | { routing_strategy: string; routing_strategy_args: string }
+        | undefined;
+      expect(body).toBeTruthy();
+      expect(body?.routing_strategy).toBe("decision");
+      expect(JSON.parse(body?.routing_strategy_args ?? "{}")).toMatchObject({ decision_model_id: 21 });
+    });
+  });
+
+  it("explains an empty decision model list and keeps Save blocked", async () => {
+    UPSTREAMS = [UPSTREAM];
+    renderPage();
+    const dialog = await openNewDrawer();
+    fireEvent.change(within(dialog).getByTestId("service-model-strategy"), { target: { value: "decision" } });
+    fireEvent.change(within(dialog).getByTestId("service-model-name"), { target: { value: "svc-no-decision" } });
+
+    expect(await within(dialog).findByTestId("decision-model-empty")).toBeTruthy();
+    const select = within(dialog).getByTestId("strategy-field-decision_model_id") as HTMLSelectElement;
+    expect(Array.from(select.options).map((o) => o.value)).toEqual([""]);
+    expect((within(dialog).getByTestId("service-model-save") as HTMLButtonElement).disabled).toBe(true);
+  });
 
   it("shows the credential name on upstream candidates and target rows", async () => {
     renderPage();

@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import type {
   Credential,
@@ -54,13 +54,37 @@ function defaultStrategy(strategies: RouterStrategy[]): RouterStrategy | undefin
 }
 
 /**
+ * WEIGHTS_FIELD 是唯一有可视化行编辑器的 json 字段（simple-shuffle 的 weights）。
+ * 其余 json 字段仍用 JSON 文本承接，未知复合配置不丢编辑能力。
+ */
+const WEIGHTS_FIELD = "weights";
+
+/** isWeightsField 判断策略字段是不是权重行编辑器。 */
+function isWeightsField(field: RouterStrategyField): boolean {
+  return field.type === "json" && field.key === WEIGHTS_FIELD;
+}
+
+/** weightObject 把任意 JSON 值收敛成 weights 对象：只保留正整数的条目。 */
+function weightObject(raw: unknown): Record<string, number> {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return {};
+  const out: Record<string, number> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    const n = Number(value);
+    if (!Number.isInteger(n) || n < 1 || n > 10000) continue;
+    out[key] = n;
+  }
+  return out;
+}
+
+/**
  * defaultConfig 用策略下发的字段默认值拼出一个初始配置。
- * json 字段用 JSON 文本承接（文本域是受控输入），保存时再解析回对象。
+ * json 字段默认为 JSON 文本（文本域是受控输入）；weights 用对象承接行编辑器。
  */
 function defaultConfig(strategy?: RouterStrategy): Record<string, unknown> {
   const cfg: Record<string, unknown> = {};
   for (const f of strategy?.fields ?? []) {
-    if (f.type === "json") cfg[f.key] = JSON.stringify(f.default ?? {});
+    if (isWeightsField(f)) cfg[f.key] = weightObject(f.default);
+    else if (f.type === "json") cfg[f.key] = JSON.stringify(f.default ?? {});
     else if (f.default !== undefined) cfg[f.key] = f.default;
     else if (f.type === "bool") cfg[f.key] = false;
     else if (f.type === "int") cfg[f.key] = 0;
@@ -79,11 +103,12 @@ function parseConfig(raw: string): Record<string, unknown> {
   }
 }
 
-/** formConfig 把库里的策略参数整理成表单态：json 字段转成 JSON 文本。 */
+/** formConfig 把库里的策略参数整理成表单态：weights 转对象，其余 json 字段转成 JSON 文本。 */
 function formConfig(raw: string, strategy?: RouterStrategy): Record<string, unknown> {
   const cfg = parseConfig(raw);
   for (const f of strategy?.fields ?? []) {
-    if (f.type === "json") cfg[f.key] = JSON.stringify(cfg[f.key] ?? f.default ?? {});
+    if (isWeightsField(f)) cfg[f.key] = weightObject(cfg[f.key] ?? f.default);
+    else if (f.type === "json") cfg[f.key] = JSON.stringify(cfg[f.key] ?? f.default ?? {});
   }
   return cfg;
 }
@@ -95,7 +120,17 @@ function formConfig(raw: string, strategy?: RouterStrategy): Record<string, unkn
 function strategyArgs(strategy: RouterStrategy | undefined, config: Record<string, unknown>): Record<string, unknown> {
   const out = { ...config };
   for (const f of strategy?.fields ?? []) {
+    if (f.type === "model") {
+      // model 类型是上游 provider model ID：下拉给的是字符串，请求体必须是数字。
+      out[f.key] = Number(config[f.key] ?? 0) || 0;
+      continue;
+    }
     if (f.type !== "json") continue;
+    if (isWeightsField(f)) {
+      // 行编辑器已经把值收成对象：只保留正整数权重的条目，脏数据不提交。
+      out[f.key] = weightObject(config[f.key]);
+      continue;
+    }
     let parsed: unknown;
     try {
       parsed = JSON.parse(String(config[f.key] ?? ""));
@@ -1070,6 +1105,231 @@ function CapabilityFields({
   );
 }
 
+/** 决策协议白名单：与后端 provider.IsDecisionModelType 对齐（openai-decisions / systemone）。 */
+const DECISION_PROTOCOLS = ["openai-decisions", "systemone"];
+
+/** upstreamLabel 是上游模型下拉与卡片共用的展示名：模型名 · 凭据 · (#id)。 */
+function upstreamLabel(model: ProviderModel, credential: string): string {
+  return (model.model_name || model.model_id) + (credential ? " · " + credential : "") + " (#" + model.id + ")";
+}
+
+/**
+ * useUpstreamCatalog 拉取上游模型清单与凭据名，供参数编辑器与预览图共用。
+ * 展示口径与候选边下拉一致：模型名 · 凭据 · (#id)；无凭据时用本地免认证文案。
+ */
+function useUpstreamCatalog() {
+  const { t } = useI18n();
+  const providers = useQuery({
+    queryKey: ["provider-models"],
+    queryFn: () => api<{ models: ProviderModel[] }>("/admin/provider-models"),
+  });
+  const credentials = useQuery({
+    queryKey: ["credentials"],
+    queryFn: () => api<{ credentials: Credential[] }>("/admin/credentials"),
+  });
+  const credentialName = useMemo(() => {
+    const map = new Map<number, string>();
+    (credentials.data?.credentials ?? []).forEach((c) => map.set(c.id, c.name));
+    return map;
+  }, [credentials.data]);
+  /** credentialLabel 给出一行的凭据展示名；未知凭据返回空串（与候选边下拉一致）。 */
+  const credentialLabel = useMemo(() => {
+    const map = new Map<number, string>();
+    (providers.data?.models ?? []).forEach((m) => {
+      map.set(m.id, m.credential_id > 0 ? credentialName.get(m.credential_id) ?? "" : t("provider.noCredential"));
+    });
+    return map;
+  }, [providers.data, credentialName, t]);
+  return { models: providers.data?.models ?? [], credentialLabel, isLoading: providers.isLoading };
+}
+
+/** WeightRowDraft 是权重行草稿：weight 用字符串承接，清空输入框不会立刻塌成 0。 */
+type WeightRowDraft = { id: number; providerID: string; weight: string };
+
+let weightRowSeq = 0;
+
+/**
+ * weightsToRows 把保存的 weights 对象转成行草稿。
+ * 按 provider_model_id 升序（数字键在 JSON.parse 后本就自动升序），回显顺序稳定。
+ */
+function weightsToRows(value: unknown): WeightRowDraft[] {
+  return Object.entries(weightObject(value))
+    .sort(([a], [b]) => Number(a) - Number(b))
+    .map(([providerID, weight]) => ({
+      id: ++weightRowSeq,
+      providerID,
+      weight: String(weight),
+    }));
+}
+
+/**
+ * rowsToWeights 把行草稿收敛成待提交的 weights 对象：空行/非法行一律忽略。
+ *
+ * 键由数字 ID 归一化（"09" 与 "9" 是同一个上游），行序即对象键序，
+ * 这样 <select> 的数值回写不会被 JSON 的"整数键自动升序"打乱。
+ */
+function rowsToWeights(rows: WeightRowDraft[]): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const row of rows) {
+    const id = Number(row.providerID);
+    const weight = Number(row.weight);
+    if (!Number.isSafeInteger(id) || id <= 0) continue;
+    if (!Number.isInteger(weight) || weight < 1 || weight > 10000) continue;
+    out[String(id)] = weight;
+  }
+  return out;
+}
+
+
+/**
+ * WeightsEditor 是 weights 字段的行编辑器：逐行选上游 + 填权重（1..10000），增删行。
+ *
+ * 行草稿在组件内维护（value 是收敛后的对象），行变化时把 rowsToWeights 的结果回写表单；
+ * 空行与非法权重不写入对象，因此清空输入不会把权重塌成 0，也不会留下 "0": 0 的脏数据。
+ */
+function WeightsEditor({
+  value,
+  onChange,
+}: {
+  value: Record<string, number>;
+  onChange: (next: Record<string, number>) => void;
+}) {
+  const { t } = useI18n();
+  const catalog = useUpstreamCatalog();
+  // 行草稿自身便是受控状态；只有 value 不是本组件最近一次提交的那份时（例如切换策略
+  // 重置配置、抽屉重新打开）才按外部值重建行。不能按对象 keys 回显：JSON 对象的整数键
+  // 会自动升序，"12" 在 "9" 前，按回显重建会把行顺序悄悄换掉。
+  const [rows, setRows] = useState<WeightRowDraft[]>(() => weightsToRows(value));
+  // emittedRef 记最近一次提交给表单的对象：父组件回显它时不重建行，也不重跑下方 effect
+  // （行增删会改动 rows，若用 state 做依赖会造成父子互相触发）。
+  const emittedRef = useRef("");
+  const externalKey = JSON.stringify(weightObject(value));
+  useEffect(() => {
+    if (externalKey === emittedRef.current) return;
+    emittedRef.current = externalKey;
+    setRows(weightsToRows(value));
+  }, [externalKey]);
+
+  function update(next: WeightRowDraft[]) {
+    setRows(next);
+    const emitted = rowsToWeights(next);
+    emittedRef.current = JSON.stringify(emitted);
+    onChange(emitted);
+  }
+
+  function setRow(id: number, patch: Partial<WeightRowDraft>) {
+    update(rows.map((row) => (row.id === id ? { ...row, ...patch } : row)));
+  }
+
+  return (
+    <div className="space-y-2">
+      {rows.length === 0 ? (
+        <p className="text-xs text-slate-500">{t("serviceModels.weights.empty")}</p>
+      ) : (
+        <div className="space-y-1">
+          {rows.map((row, index) => {
+            const known = catalog.models.some((m) => String(m.id) === row.providerID);
+            return (
+              <div
+                key={row.id}
+                className="flex items-center gap-2 rounded border border-line px-2 py-1"
+                data-testid={"weights-row-" + index}
+              >
+                <Select
+                  className="min-w-0 flex-1"
+                  value={row.providerID}
+                  data-testid={"weights-provider-" + index}
+                  onChange={(e) => setRow(row.id, { providerID: e.target.value })}
+                >
+                  <option value="">{t("serviceModels.target")}</option>
+                  {/* 已保存但上游清单里没有的 ID（已删/未加载）保留为选项，否则回显会悄悄丢权重。 */}
+                  {known || row.providerID === "" ? null : (
+                    <option value={row.providerID}>#{row.providerID}</option>
+                  )}
+                  {catalog.models.map((m) => (
+                    <option key={m.id} value={String(m.id)}>
+                      {upstreamLabel(m, catalog.credentialLabel.get(m.id) ?? "")}
+                    </option>
+                  ))}
+                </Select>
+                <Input
+                  className="w-24"
+                  type="number"
+                  min={1}
+                  max={10000}
+                  value={row.weight}
+                  aria-label={t("serviceModels.weights.weight")}
+                  data-testid={"weights-value-" + index}
+                  onChange={(e) => setRow(row.id, { weight: e.target.value })}
+                />
+                <Button
+                  variant="ghost"
+                  className="text-red-600"
+                  onClick={() => update(rows.filter((item) => item.id !== row.id))}
+                  data-testid={"weights-remove-" + index}
+                >
+                  {t("serviceModels.weights.remove")}
+                </Button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      <Button onClick={() => update([...rows, { id: ++weightRowSeq, providerID: "", weight: "" }])} data-testid="weights-add">
+        {t("serviceModels.weights.add")}
+      </Button>
+    </div>
+  );
+}
+
+/**
+ * DecisionModelSelect 是 model 类型字段的下拉：只列决策协议的上游行。
+ *
+ * 选项值仍是 provider_model_id 的字符串（与其它字段的表单态一致：空串表示未选，
+ * 必填判空与提交时 Number() 归一的既有口径都由上层处理）。
+ * 没有决策协议的上游时给出空态提示，而不是让用户面对一个永远选不出来的必填项。
+ */
+function DecisionModelSelect({
+  fieldKey,
+  value,
+  onChange,
+}: {
+  fieldKey: string;
+  value: unknown;
+  onChange: (v: unknown) => void;
+}) {
+  const { t } = useI18n();
+  const catalog = useUpstreamCatalog();
+  const decisionModels = catalog.models.filter(
+    (m) => m.kind !== "down" && DECISION_PROTOCOLS.includes(m.protocol_type),
+  );
+  const current = String(value ?? "");
+  const hasCurrent = current !== "" && Number(current) > 0;
+
+  return (
+    <>
+      <Select
+        value={hasCurrent ? current : ""}
+        onChange={(e) => onChange(e.target.value)}
+        data-testid={"strategy-field-" + fieldKey}
+      >
+        <option value="">{t("serviceModels.decisionModel.placeholder")}</option>
+        {decisionModels.map((m) => (
+          <option key={m.id} value={String(m.id)}>
+            #{m.id} · {m.model_name || m.model_id}
+            {catalog.credentialLabel.get(m.id) ? " · " + catalog.credentialLabel.get(m.id) : ""}
+          </option>
+        ))}
+      </Select>
+      {!catalog.isLoading && decisionModels.length === 0 ? (
+        <p className="mt-1 text-xs text-amber-600" data-testid="decision-model-empty">
+          {t("serviceModels.decisionModel.empty")}
+        </p>
+      ) : null}
+    </>
+  );
+}
+
 /** StrategyFieldInput 按字段类型渲染控件（当前支持 string/int/bool/enum/model/json）。 */
 function StrategyFieldInput({
   strategyName,
@@ -1125,7 +1385,18 @@ function StrategyFieldInput({
   }
 
   if (field.type === "json") {
-    // json 字段保存策略的复合配置（如 simple-shuffle 的 weights），用文本域承接原始 JSON。
+    if (isWeightsField(field)) {
+      // weights 是唯一有行编辑器的 json 字段：逐行选上游 + 权重，提交回 {"<id>": n} 对象。
+      return (
+        <Field label={title} hint={description}>
+          <WeightsEditor
+            value={weightObject(value)}
+            onChange={(next) => onChange(next)}
+          />
+        </Field>
+      );
+    }
+    // 其余 json 字段保存策略的复合配置，用文本域承接原始 JSON（未知字段不丢编辑能力）。
     return (
       <Field label={title} hint={description}>
         <textarea
@@ -1139,17 +1410,11 @@ function StrategyFieldInput({
   }
 
   if (field.type === "model") {
-    // model 类型指上游 provider model ID（决策模型是站点级直连，不经下游名）。
+    // model 类型指上游 provider model ID（决策模型是站点级直连，不经下游名），
+    // 下拉里只列决策协议的 ai_model 行，避免手抄 ID 选错协议。
     return (
       <Field label={title} hint={description}>
-        <Input
-          type="number"
-          min={1}
-          value={Number(value ?? 0)}
-          onChange={(e) => onChange(Number(e.target.value))}
-          placeholder={t("serviceModels.modelIdPlaceholder")}
-          data-testid={"strategy-field-" + field.key}
-        />
+        <DecisionModelSelect fieldKey={field.key} value={value} onChange={onChange} />
       </Field>
     );
   }
