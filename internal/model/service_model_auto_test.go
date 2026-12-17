@@ -115,6 +115,54 @@ func TestEnsureSkipsExistingManualSameNameServiceModel(t *testing.T) {
 	}
 }
 
+// TestEnsureAutoServiceModelUsesStoreNameKeyGuard 钉住 name_key 唯一性只由 Store 层
+// checkNameKeyUnique 兜底（无库级唯一索引）后的不变量：自动 ensure 在「已有 down 行占用
+// 同一 name_key」时必须以 Skipped 返回且不再插入第二条同名 down 行。
+//
+// 回归的是修复前的洞：自动路径做裸 Count 而不调用 Store 守卫，一旦 name_key 唯一索引
+// 被移除（合并后 up 行 name_key 全为空串，不能建普通唯一索引），并发 ensure 或手工
+// CreateServiceModel 与 ensure 竞争时双方都能通过检查并写出同名 down 行。
+// 这里用一个不经 auto_key 归属的同名手工实例（auto_key 为空）占住 name_key，
+// 再触发 ensure：修复后返回 Skipped，修复前会插入第二条同名 down 行。
+func TestEnsureAutoServiceModelUsesStoreNameKeyGuard(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+	// 手工实例占住自动实例会生成的 name_key（provider/model_id 归一化后）。
+	manual := &model.AIModel{Name: "p/m", Enabled: true}
+	if err := store.CreateServiceModel(ctx, manual); err != nil {
+		t.Fatalf("create manual service model: %v", err)
+	}
+	rows := []model.AIModel{{
+		Provider: "p", ModelID: "m", ModelName: "M", URL: "https://up/v1", CredentialID: 1,
+		ProtocolType: model.ModelTypeOpenAI, QuotaDay: -1, Enabled: true,
+	}}
+	if err := store.CreateProviderModelGroup(ctx, rows, nil); err != nil {
+		t.Fatalf("create group: %v", err)
+	}
+	// ensure 必须跳过（Skipped）且不能写出同名 down 行，也不能给手工实例挂边。
+	res, err := store.EnsureAutoServiceModelForGroup(ctx, "p", "m")
+	if err != nil {
+		t.Fatalf("EnsureAutoServiceModelForGroup: %v", err)
+	}
+	if res.ServiceModel != nil {
+		t.Errorf("ensure returned service model %+v, want none (skipped)", res.ServiceModel)
+	}
+	if !res.Skipped {
+		t.Errorf("ensure result = %+v, want Skipped", res)
+	}
+	list, err := store.ListServiceModels(ctx)
+	if err != nil {
+		t.Fatalf("list service models: %v", err)
+	}
+	if len(list) != 1 || list[0].ID != manual.ID {
+		t.Fatalf("service models = %+v, want only the manual one %d", list, manual.ID)
+	}
+	targets, _ := store.ListAIModelTargets(ctx, manual.ID)
+	if len(targets) != 0 {
+		t.Fatalf("manual service must not receive auto targets: %+v", targets)
+	}
+}
+
 func TestAutoServiceModelNameTruncatesLongNames(t *testing.T) {
 	store := newTestStore(t)
 	ctx := testCtx()

@@ -50,32 +50,53 @@ type AIModelTarget struct {
 // TableName 显式指定表名（与 sql/init.sql 一致）。
 func (AIModelTarget) TableName() string { return "ai_model_targets" }
 
-// CreateAIModelTarget 创建关联边；router_id 必须是 down 行，作用域经 NormalizeRouterScope 规范化，
-// 四元组重复时原样返回唯一键冲突（调用方经 IsDuplicated 映射 409）。
+// CreateAIModelTarget 创建关联边；router_id 必须是 down 行，upstream_id 必须指向存在的
+// ai_model 行，作用域经 NormalizeRouterScope 规范化，四元组重复时原样返回唯一键冲突
+// （调用方经 IsDuplicated 映射 409）。
+//
+// 存在性校验与插入在**同一事务**内：router 与 upstream 指向的行可能在并发删除，
+// 分开查会让插入绕过校验（同 CreateServiceModel 的写法）。
 func (s *Store) CreateAIModelTarget(ctx context.Context, t *AIModelTarget) error {
 	scope, scopeID, err := NormalizeRouterScope(t.Scope, t.ScopeID)
 	if err != nil {
 		return err
 	}
-	if err := s.ensureDownRouterExists(ctx, t.RouterID); err != nil {
-		return err
-	}
 	t.Scope, t.ScopeID = scope, scopeID
-	if err := s.db.WithContext(ctx).Create(t).Error; err != nil {
-		return fmt.Errorf("create ai model target: %w", err)
-	}
-	return nil
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := ensureDownRouterExistsTx(tx, t.RouterID); err != nil {
+			return err
+		}
+		if err := ensureUpstreamExistsTx(tx, t.UpstreamID); err != nil {
+			return err
+		}
+		if err := tx.Create(t).Error; err != nil {
+			return fmt.Errorf("create ai model target: %w", err)
+		}
+		return nil
+	})
 }
 
-// ensureDownRouterExists 校验 router_id 指向一条 down 行（up 行或不存在都拒绝为参数错误）。
-func (s *Store) ensureDownRouterExists(ctx context.Context, routerID uint) error {
+// ensureDownRouterExistsTx 校验 router_id 指向一条 down 行（up 行或不存在都拒绝为参数错误）。
+func ensureDownRouterExistsTx(tx *gorm.DB, routerID uint) error {
 	var n int64
-	if err := s.db.WithContext(ctx).Model(&AIModel{}).
+	if err := tx.Model(&AIModel{}).
 		Where("id = ? AND model_type = ?", routerID, AIModelKindDown).Count(&n).Error; err != nil {
 		return fmt.Errorf("check ai model router: %w", err)
 	}
 	if n == 0 {
 		return invalidInput("router must be a downstream model")
+	}
+	return nil
+}
+
+// ensureUpstreamExistsTx 校验 upstream_id 指向存在的 ai_model 行（up 或 down 均可）。
+func ensureUpstreamExistsTx(tx *gorm.DB, upstreamID uint) error {
+	var n int64
+	if err := tx.Model(&AIModel{}).Where("id = ?", upstreamID).Count(&n).Error; err != nil {
+		return fmt.Errorf("check ai model upstream: %w", err)
+	}
+	if n == 0 {
+		return invalidInput("upstream model %d not found", upstreamID)
 	}
 	return nil
 }

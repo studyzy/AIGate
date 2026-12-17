@@ -297,6 +297,40 @@ func TestAIModelTargetRequiresDownRouter(t *testing.T) {
 	}
 }
 
+// TestAIModelTargetRejectsUnknownRouterAndUpstream 校验 router 与 upstream 都必须指向
+// 存在的 ai_model 行：不存在或种类不对都在同一事务内被拒绝为参数错误，不落库。
+func TestAIModelTargetRejectsUnknownRouterAndUpstream(t *testing.T) {
+	f := newMatchTargetsFixture(t)
+	up := mustCreateRouteUpstream(t, f.store, "existing-up", nil)
+
+	// router 不存在。
+	unknownRouter := &model.AIModelTarget{RouterID: 999999, UpstreamID: up.ID, Scope: model.RouterScopeGlobal, Enabled: true}
+	if err := f.store.CreateAIModelTarget(testCtx(), unknownRouter); err == nil {
+		t.Fatal("CreateAIModelTarget with unknown router succeeded, want error")
+	} else if !model.IsValidationError(err) {
+		t.Fatalf("unknown router err = %v, want validation error", err)
+	}
+	if unknownRouter.ID != 0 {
+		t.Errorf("unknown-router target ID = %d, want 0", unknownRouter.ID)
+	}
+
+	// upstream 不存在。
+	unknownUpstream := &model.AIModelTarget{RouterID: f.svc.ID, UpstreamID: 999999, Scope: model.RouterScopeGlobal, Enabled: true}
+	if err := f.store.CreateAIModelTarget(testCtx(), unknownUpstream); err == nil {
+		t.Fatal("CreateAIModelTarget with unknown upstream succeeded, want error")
+	} else if !model.IsValidationError(err) {
+		t.Fatalf("unknown upstream err = %v, want validation error", err)
+	}
+	if unknownUpstream.ID != 0 {
+		t.Errorf("unknown-upstream target ID = %d, want 0", unknownUpstream.ID)
+	}
+	if got, err := f.store.ListAIModelTargets(testCtx(), f.svc.ID); err != nil {
+		t.Fatalf("ListAIModelTargets: %v", err)
+	} else if len(got) != 0 {
+		t.Errorf("targets for down router = %+v, want none persisted", got)
+	}
+}
+
 // TestMatchTargetsJoinsAIModel 候选边指向 up 行与 down 行时都能取到候选：
 // up 行的 ModelType 是协议值、IsDownstream=false；down 行 ModelType 为空串、
 // IsDownstream=true 且 DownstreamID 为该行 ID（递归解析据此区分）。

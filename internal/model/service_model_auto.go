@@ -96,15 +96,15 @@ func ensureAutoServiceModelsTx(tx *gorm.DB, rows []AIModel) (AutoEnsureResult, e
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		name := autoServiceModelName(provider, modelID, key)
 		nameKey := NormalizeServiceModelName(name)
-		var taken int64
-		if err := tx.Model(&AIModel{}).
-			Where("name_key = ? AND model_type = ?", nameKey, AIModelKindDown).
-			Count(&taken).Error; err != nil {
-			return out, fmt.Errorf("check auto service model name: %w", err)
-		}
-		if taken > 0 {
-			out.Skipped = true
-			return out, nil
+		// name_key 的唯一性只由 Store 层兜底（无库级唯一索引，见 AIModel.NameKey 注释）：
+		// 自动实例的写入路径同样必须经过 checkNameKeyUniqueTx，否则并发 ensure 或
+		// 手工 CreateServiceModel 与 ensure 竞争时双方都能通过检查并写进同名 down 行。
+		if err := checkNameKeyUniqueTx(tx, 0, nameKey); err != nil {
+			if errors.Is(err, ErrNameKeyTaken) {
+				out.Skipped = true
+				return out, nil
+			}
+			return out, err
 		}
 		display := strings.TrimSpace(first.ModelName)
 		if display == "" {
@@ -228,15 +228,12 @@ func (s *Store) PreviewAutoEnsure(ctx context.Context, provider, modelID string)
 		return out, err
 	}
 	nameKey := NormalizeServiceModelName(autoServiceModelName(provider, modelID, key))
-	var taken int64
-	if err := s.db.WithContext(ctx).Model(&AIModel{}).
-		Where("name_key = ? AND model_type = ?", nameKey, AIModelKindDown).
-		Count(&taken).Error; err != nil {
+	if err := s.checkNameKeyUnique(ctx, 0, nameKey); err != nil {
+		if errors.Is(err, ErrNameKeyTaken) {
+			out.Skipped = true
+			return out, nil
+		}
 		return out, err
-	}
-	if taken > 0 {
-		out.Skipped = true
-		return out, nil
 	}
 	out.Created = true
 	for _, row := range rows {

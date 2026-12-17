@@ -20,6 +20,8 @@ import (
 	"math"
 	"strconv"
 	"strings"
+
+	"gorm.io/gorm"
 )
 
 // ErrNameKeyTaken 表示归一化后的下游名已被占用。
@@ -112,10 +114,17 @@ func (s *Store) CreateServiceModel(ctx context.Context, m *AIModel) error {
 // checkNameKeyUnique 校验 name_key 未被其他下游模型占用（自身除外）。
 //
 // 只比较 down 行：合并后 up 行的 name_key 恒为空串，不加 model_type 过滤会把所有 up 行
-// 算成「同名占用」，任何创建都会撞名。库级唯一索引已移除（见 AIModel.NameKey 注释）。
+// 算成「同名占用」，任何创建都会撞名。库级唯一索引已移除（见 AIModel.NameKey 注释），
+// 这条检查是 name_key 唯一性的唯一守卫，所有写 down 行的路径都必须经过它。
 func (s *Store) checkNameKeyUnique(ctx context.Context, selfID uint, nameKey string) error {
+	return checkNameKeyUniqueTx(s.db.WithContext(ctx), selfID, nameKey)
+}
+
+// checkNameKeyUniqueTx 与 checkNameKeyUnique 同口径，但跑在调用方的事务里：
+// 自动路由实例的写入路径需要与同一事务内的其他写操作共享锁与快照。
+func checkNameKeyUniqueTx(tx *gorm.DB, selfID uint, nameKey string) error {
 	var n int64
-	q := s.db.WithContext(ctx).Model(&AIModel{}).
+	q := tx.Model(&AIModel{}).
 		Where("name_key = ? AND model_type = ?", nameKey, AIModelKindDown)
 	if selfID != 0 {
 		q = q.Where("id <> ?", selfID)

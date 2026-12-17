@@ -164,6 +164,40 @@ func TestDeleteProviderModelKeepsDownstreamGuardrailBindings(t *testing.T) {
 	}
 }
 
+// TestGuardrailModelBindingRequiresDownRow 钉住单表语义：scope=model 的 target_id 必须
+// 指向 ai_model 的 down 行；指向 up 行（合法存在但不是下游模型）必须被拒绝为参数错误。
+//
+// 合并前粒度校验不存在（两张表各自成立即可），合并后 ensureServiceModelExists 必须按
+// model_type='down' 过滤，否则把上游行绑成模型级护栏会静默生效。
+func TestGuardrailModelBindingRequiresDownRow(t *testing.T) {
+	store := newInternalTestStore(t)
+	ctx := context.Background()
+	guardrailID := internalTestGuardrail(t, store, "model-scope-requires-down")
+	upID := internalTestModel(t, store, "up-row-target")
+	downID := internalTestServiceModel(t, store, "down-row-target")
+
+	if err := store.ReplaceGuardrailBindings(ctx, guardrailID, []GuardrailBinding{
+		{Scope: GuardrailScopeModel, TargetID: upID, Enabled: true},
+	}); err == nil {
+		t.Fatal("scope=model binding targeting an up row succeeded, want error")
+	} else if !IsValidationError(err) {
+		t.Fatalf("up-row binding err = %v, want validation error", err)
+	}
+	if n := countGuardrailBindings(t, store, "scope = ? AND target_id = ?", GuardrailScopeModel, upID); n != 0 {
+		t.Errorf("up-row binding persisted: %d rows, want 0", n)
+	}
+
+	// down 行正常通过。
+	if err := store.ReplaceGuardrailBindings(ctx, guardrailID, []GuardrailBinding{
+		{Scope: GuardrailScopeModel, TargetID: downID, Enabled: true},
+	}); err != nil {
+		t.Fatalf("scope=model binding targeting a down row: %v", err)
+	}
+	if n := countGuardrailBindings(t, store, "scope = ? AND target_id = ?", GuardrailScopeModel, downID); n != 1 {
+		t.Errorf("down-row binding count = %d, want 1", n)
+	}
+}
+
 // TestDeleteAPIKeyCleansGuardrailBindings 覆盖删除密钥时清掉 scope=key 的绑定。
 func TestDeleteAPIKeyCleansGuardrailBindings(t *testing.T) {
 	store := newInternalTestStore(t)
