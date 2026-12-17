@@ -503,12 +503,13 @@ func TestUserKeyBindingsUseServiceModelIDs(t *testing.T) {
 		t.Errorf("binding view should carry the downstream name_key: %+v", created.Bindings[0])
 	}
 
-	// 未声明的绑定字段不被识别：服务端看不到任何 service_model_id，绑定集合为空 → 400。
+	// 未声明的绑定字段不被识别：服务端看不到显式 service_model_id，绑定项为零值，
+	// 由自助接口的通配前置检查以 403 拒绝，不会静默绑到别的模型上。
 	status, body = doRequest(t, srv, http.MethodPost, "/api/user/keys", userToken, map[string]any{
 		"name":     "unknown-field-binding",
 		"bindings": []map[string]any{{"model_id": m1}},
 	})
-	assertStatus(t, status, http.StatusBadRequest, body)
+	assertStatus(t, status, http.StatusForbidden, body)
 }
 
 // TestUserModelScopeFromServiceModels 钉住「用户可绑定的模型集合 = 该用户名下所有
@@ -540,4 +541,76 @@ func TestUserModelScopeFromServiceModels(t *testing.T) {
 
 	status, body = createSelfKey(t, srv, userToken, m3)
 	assertStatus(t, status, http.StatusBadRequest, body)
+}
+
+// TestUserKeyWildcardDoesNotExpandScope 钉住用户级范围裁决 B：管理员建的通配密钥
+// 只在响应中只读回显 0 项，不扩散自助可绑定的模型并集；空绑定集合也不得静默提权。
+func TestUserKeyWildcardDoesNotExpandScope(t *testing.T) {
+	srv, store := newTestServer(t)
+	_, adminToken := seedUser(t, store, "root", model.RoleAdmin, 0, true)
+	uid, userToken := seedUser(t, store, "u1", model.RoleUser, 0, true)
+	m1 := seedServiceModelViaAPI(t, srv, adminToken, "uk-wild-m1")
+	m2 := seedServiceModelViaAPI(t, srv, adminToken, "uk-wild-m2")
+	wildcard := seedAdminKeyForUser(t, srv, adminToken, uid, 0) // 通配哨兵
+	seedAdminKeyForUser(t, srv, adminToken, uid, m1)            // 显式绑定并集 = {m1}
+
+	status, body := doRequest(t, srv, http.MethodGet, "/api/user/keys", userToken, nil)
+	assertStatus(t, status, http.StatusOK, body)
+	list := mustDecode[userKeyListResp](t, body)
+	if len(list.Keys) != 2 {
+		t.Fatalf("key list = %+v, want the wildcard key and the m1 key", list.Keys)
+	}
+	var sawAllModels bool
+	for _, k := range list.Keys {
+		if k.ID != wildcard.ID {
+			continue
+		}
+		for _, b := range k.Bindings {
+			if b.ServiceModelID == 0 {
+				sawAllModels = true
+			}
+		}
+	}
+	if !sawAllModels {
+		t.Fatalf("wildcard key bindings = %+v, want the read-only service_model_id 0 item", list.Keys)
+	}
+
+	status, body = createSelfKey(t, srv, userToken, m2)
+	assertStatus(t, status, http.StatusBadRequest, body)
+	if msg := mustDecode[errBodyResp](t, body).Error.Message; msg != "model not available for this user" {
+		t.Fatalf("error = %q, want model not available for this user", msg)
+	}
+
+	// 空绑定集合仍表示不可调用任何模型，不会被当成通配项提权。
+	status, body = createSelfKey(t, srv, userToken)
+	assertStatus(t, status, http.StatusCreated, body)
+	if got := mustDecode[userKeyResp](t, body); len(got.Bindings) != 0 {
+		t.Fatalf("empty bindings = %+v, want no bindings", got.Bindings)
+	}
+}
+
+// TestUserKeyNoAvailableModelsUnchanged 覆盖「用户只有一把通配密钥」时自助建密钥
+// 仍明确返回无可用模型，而不是因通配哨兵被误当作获批范围而放行。
+func TestUserKeyNoAvailableModelsUnchanged(t *testing.T) {
+	srv, store := newTestServer(t)
+	_, adminToken := seedUser(t, store, "root", model.RoleAdmin, 0, true)
+	uid, userToken := seedUser(t, store, "u1", model.RoleUser, 0, true)
+	m1 := seedServiceModelViaAPI(t, srv, adminToken, "uk-only-wild-m1")
+	seedAdminKeyForUser(t, srv, adminToken, uid, 0)
+
+	for _, tc := range []struct {
+		name string
+		ids  []uint
+	}{
+		{"explicit binding", []uint{m1}},
+		{"empty bindings", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status, body := createSelfKey(t, srv, userToken, tc.ids...)
+			assertStatus(t, status, http.StatusBadRequest, body)
+			if msg := mustDecode[errBodyResp](t, body).Error.Message; msg != "no available models, please contact an administrator" {
+				t.Fatalf("error = %q, want no available models, please contact an administrator", msg)
+			}
+		})
+	}
 }

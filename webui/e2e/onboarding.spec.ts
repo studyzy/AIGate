@@ -71,8 +71,7 @@ test("guides an empty install to a working key", async ({ page, request }) => {
   await page.getByRole("button", { name: "New key" }).click();
   await page.getByLabel("Name").fill("e2e-key");
   await page.getByLabel("User").selectOption({ label: "e2e-user" });
-  await page.getByRole("button", { name: "Add binding" }).click();
-  await page.getByTestId("binding-model-0").selectOption({ label: "e2e-chat" });
+  await page.getByLabel("e2e-chat").check();
   await page.getByRole("button", { name: "Save" }).click();
   await expect(page.getByTestId("token-value")).toBeVisible();
   await expect(page.getByTestId("token-value")).toHaveText(/^sk-/);

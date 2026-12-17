@@ -127,7 +127,7 @@ var (
 
 // CreateAPIKeyWithServiceModels 创建密钥并在同一事务内写入其下游模型可见性绑定。
 //
-// 单事务的理由：绑定校验失败（未知/重复/零值 ID）必须连同密钥行一起回滚，
+// 单事务的理由：绑定校验失败（未知/重复 ID、非法的通配组合）必须连同密钥行一起回滚，
 // 否则会留下「没有任何可见模型」的孤儿密钥——它既不能解析任何请求，
 // 又占用用户的密钥名额。
 func (s *Store) CreateAPIKeyWithServiceModels(
@@ -154,8 +154,11 @@ func (s *Store) createAPIKey(
 			return fmt.Errorf("create api key: %w", err)
 		}
 		for _, id := range serviceModelIDs {
-			if err := ensureServiceModelExists(tx, id); err != nil {
-				return err
+			// service_model_id = 0 是通配哨兵，不对应任何下游模型行，跳过存在性校验。
+			if id != 0 {
+				if err := ensureServiceModelExists(tx, id); err != nil {
+					return err
+				}
 			}
 			row := &APIKeyServiceModel{APIKeyID: key.ID, ServiceModelID: id}
 			if err := tx.Create(row).Error; err != nil {
@@ -281,18 +284,24 @@ func (s *Store) RotateAPIKey(ctx context.Context, id uint) (plain, displayPrefix
 	return plain, display, nil
 }
 
-// validateKeyServiceModelIDs 校验下游模型绑定集合：ID 必须 > 0 且不重复。
+// validateKeyServiceModelIDs 校验下游模型绑定集合：正 ID 不重复，
+// service_model_id = 0（所有模型）只能单独出现。
 // 创建与整体替换共用同一口径，避免两条写路径的规则漂移。
 func validateKeyServiceModelIDs(serviceModelIDs []uint) error {
 	seen := make(map[uint]struct{}, len(serviceModelIDs))
+	hasAllModels := false
 	for _, id := range serviceModelIDs {
 		if id == 0 {
-			return invalidInput("service_model_id must be > 0")
+			hasAllModels = true
 		}
 		if _, dup := seen[id]; dup {
 			return invalidInput("duplicate service model binding: service_model_id %d", id)
 		}
 		seen[id] = struct{}{}
+	}
+	// 重复 0 已被去重循环拦下；此处只处理 0 与正 ID 混用的情况。
+	if hasAllModels && len(serviceModelIDs) > 1 {
+		return invalidInput("service_model_id 0 must be exclusive")
 	}
 	return nil
 }
@@ -307,8 +316,10 @@ func (s *Store) ReplaceKeyServiceModels(ctx context.Context, keyID uint, service
 			return fmt.Errorf("clear key service models: %w", err)
 		}
 		for _, id := range serviceModelIDs {
-			if err := ensureServiceModelExists(tx, id); err != nil {
-				return err
+			if id != 0 {
+				if err := ensureServiceModelExists(tx, id); err != nil {
+					return err
+				}
 			}
 			if err := tx.Create(&APIKeyServiceModel{APIKeyID: keyID, ServiceModelID: id}).Error; err != nil {
 				return fmt.Errorf("create key service model: %w", err)
@@ -316,6 +327,36 @@ func (s *Store) ReplaceKeyServiceModels(ctx context.Context, keyID uint, service
 		}
 		return nil
 	})
+}
+
+// HasAllModelsBinding 判断密钥是否持有 service_model_id = 0 的通配绑定。
+func (s *Store) HasAllModelsBinding(ctx context.Context, keyID uint) (bool, error) {
+	var n int64
+	if err := s.db.WithContext(ctx).Model(&APIKeyServiceModel{}).
+		Where("api_key_id = ? AND service_model_id = ?", keyID, 0).
+		Count(&n).Error; err != nil {
+		return false, fmt.Errorf("check all-models binding for key %d: %w", keyID, err)
+	}
+	return n > 0, nil
+}
+
+// ListAllModelsBindingKeyIDs 一次查回哪些密钥持有 service_model_id = 0 的通配绑定，
+// 供列表接口避免 N+1；返回的 map 只含持有哨兵的 keyID，值为 true。
+func (s *Store) ListAllModelsBindingKeyIDs(ctx context.Context, keyIDs []uint) (map[uint]bool, error) {
+	out := make(map[uint]bool, len(keyIDs))
+	if len(keyIDs) == 0 {
+		return out, nil
+	}
+	var ids []uint
+	if err := s.db.WithContext(ctx).Model(&APIKeyServiceModel{}).
+		Where("api_key_id IN ? AND service_model_id = ?", keyIDs, 0).
+		Pluck("api_key_id", &ids).Error; err != nil {
+		return nil, fmt.Errorf("list all-models binding key ids: %w", err)
+	}
+	for _, id := range ids {
+		out[id] = true
+	}
+	return out, nil
 }
 
 // ListKeyServiceModelBindings 返回密钥绑定的下游模型展示视图（按下游模型 ID 升序）。
@@ -360,6 +401,7 @@ func (s *Store) ResolveProviderModelByID(ctx context.Context, id uint) (*Resolve
 }
 
 // LookupServiceModel 按「归一化名 → name_key → 权限 → 分档候选」取出下游模型与候选集。
+// 持有 service_model_id = 0 通配绑定的密钥可解析任意已启用的下游名，跳过逐条绑定计数。
 //
 // 模型层只取数：策略选择与 Resolved 装配在 proxy 层完成（model 不 import proxy）。
 func (s *Store) LookupServiceModel(
@@ -381,14 +423,20 @@ func (s *Store) LookupServiceModel(
 	if !svc.Enabled {
 		return nil, nil, ErrUnknownModel
 	}
-	var n int64
-	if err := s.db.WithContext(ctx).Model(&APIKeyServiceModel{}).
-		Where("api_key_id = ? AND service_model_id = ?", key.ID, svc.ID).
-		Count(&n).Error; err != nil {
-		return nil, nil, fmt.Errorf("check service model permission: %w", err)
+	all, err := s.HasAllModelsBinding(ctx, key.ID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("check all models binding: %w", err)
 	}
-	if n == 0 {
-		return nil, nil, ErrModelNotAllowed
+	if !all {
+		var n int64
+		if err := s.db.WithContext(ctx).Model(&APIKeyServiceModel{}).
+			Where("api_key_id = ? AND service_model_id = ?", key.ID, svc.ID).
+			Count(&n).Error; err != nil {
+			return nil, nil, fmt.Errorf("check service model permission: %w", err)
+		}
+		if n == 0 {
+			return nil, nil, ErrModelNotAllowed
+		}
 	}
 	candidates, err := s.MatchTargets(ctx, svc.ID, key)
 	if err != nil {
@@ -486,12 +534,14 @@ func (s *Store) ListKeyServiceModelBindingsByKeyIDs(
 	return out, nil
 }
 
-// ListServiceModelIDsByOwner 返回某用户名下所有密钥绑定过的下游模型 ID（去重）。
+// ListServiceModelIDsByOwner 返回某用户名下所有密钥显式绑定过的下游模型 ID（去重）。
+// 通配哨兵 0 不参与用户级范围并集。
 func (s *Store) ListServiceModelIDsByOwner(ctx context.Context, ownerID uint) ([]uint, error) {
 	var ids []uint
 	err := s.db.WithContext(ctx).Model(&APIKeyServiceModel{}).
 		Joins("JOIN api_keys ON api_keys.id = api_key_service_models.api_key_id").
 		Where("api_keys.user_id = ?", ownerID).
+		Where("api_key_service_models.service_model_id > ?", 0).
 		Distinct().
 		Pluck("api_key_service_models.service_model_id", &ids).Error
 	if err != nil {

@@ -3,7 +3,6 @@ import { useState } from "react";
 
 import type {
   ApiKey,
-  BindingRequest,
   KeyInput,
   KeyMCPServerGrant,
   KeyServiceModelBinding,
@@ -57,7 +56,11 @@ export function KeysPage() {
     { key: "prefix", header: t("key.prefix"), render: (k) => <span className="font-mono text-xs">{k.proxy_token_prefix}…</span> },
     { key: "user", header: t("key.user"), render: (k) => userName.get(k.user_id) ?? "#" + k.user_id },
     { key: "group", header: t("key.group"), render: (k) => groupName.get(k.group_id) ?? "—" },
-    { key: "models", header: t("key.bindings"), render: (k) => k.bindings.map((b) => b.name).join(", ") || "—" },
+    {
+      key: "models",
+      header: t("key.bindings"),
+      render: (k) => k.bindings.map((b) => (b.service_model_id === 0 ? t("key.allModels") : b.name)).join(", ") || "—",
+    },
     {
       key: "status",
       header: t("common.enabled"),
@@ -214,7 +217,7 @@ function KeyDrawer({
     const payload = {
       ...form,
       expires_at: form.expires_at ? new Date(form.expires_at).toISOString() : null,
-      bindings: form.bindings.filter((b) => b.service_model_id > 0),
+      bindings: form.bindings,
       rpm_limit: toLimit(form.rpm_limit),
       tpm_limit: toLimit(form.tpm_limit),
       ...limitsFromRows(modelRows),
@@ -240,13 +243,24 @@ function KeyDrawer({
   });
 
   const set = <K extends keyof KeyInput>(key: K, value: KeyInput[K]) => setForm((f) => ({ ...f, [key]: value }));
-  const setBinding = (index: number, patch: Partial<BindingRequest>) =>
-    setForm((f) => ({
-      ...f,
-      bindings: f.bindings.map((b, i) => (i === index ? { ...b, ...patch } : b)),
-    }));
+  // service_model_id=0 是通配项，与正 ID 互斥：勾选它清空其余，勾选其余时移除它。
+  const toggleBinding = (id: number) =>
+    setForm((f) => {
+      if (id === 0) {
+        const all = f.bindings.some((b) => b.service_model_id === 0);
+        return { ...f, bindings: all ? [] : [{ service_model_id: 0 }] };
+      }
+      const bindings = f.bindings.filter((b) => b.service_model_id > 0);
+      return {
+        ...f,
+        bindings: bindings.some((b) => b.service_model_id === id)
+          ? bindings.filter((b) => b.service_model_id !== id)
+          : [...bindings, { service_model_id: id }],
+      };
+    });
   const setModelRow = (index: number, patch: Partial<ModelLimitRow>) =>
     setModelRows((rows) => rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
+  const allModels = form.bindings.some((b) => b.service_model_id === 0);
 
   return (
     <Drawer
@@ -326,40 +340,33 @@ function KeyDrawer({
         </div>
         <div className="space-y-2">
           <div className="text-sm font-medium text-slate-700">{t("key.bindings")}</div>
-          {form.bindings.map((binding, index) => (
-            <div key={index} className="grid grid-cols-[1.6fr_auto] gap-2">
-              <Select
-                value={binding.service_model_id}
-                data-testid={"binding-model-" + index}
-                onChange={(e) => setBinding(index, { service_model_id: Number(e.target.value) })}
-              >
-                <option value={0}>{t("common.select")}</option>
-                {(serviceModels.data?.service_models ?? []).map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name}
-                  </option>
-                ))}
-              </Select>
-              <Button
-                variant="ghost"
-                className="text-red-600"
-                onClick={() => setForm((f) => ({ ...f, bindings: f.bindings.filter((_, i) => i !== index) }))}
-              >
-                ×
-              </Button>
-            </div>
-          ))}
-          <Button
-            variant="secondary"
-            onClick={() =>
-              setForm((f) => ({
-                ...f,
-                bindings: [...f.bindings, { service_model_id: 0 }],
-              }))
-            }
-          >
-            {t("key.addBinding")}
-          </Button>
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              aria-label={t("key.allModels")}
+              data-testid="binding-all-models"
+              checked={allModels}
+              onChange={() => toggleBinding(0)}
+            />
+            <span>{t("key.allModels")}</span>
+            <span className="text-xs text-slate-500">{t("key.allModelsHint")}</span>
+          </label>
+          <div className="space-y-1">
+            {(serviceModels.data?.service_models ?? []).map((m) => (
+              <label key={m.id} className="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  aria-label={m.name}
+                  data-testid={"binding-model-" + m.id}
+                  checked={form.bindings.some((b) => b.service_model_id === m.id)}
+                  disabled={allModels}
+                  onChange={() => toggleBinding(m.id)}
+                />
+                <span>{m.name}</span>
+                {m.enabled === false ? <span className="text-xs text-slate-500">{t("common.disabled")}</span> : null}
+              </label>
+            ))}
+          </div>
         </div>
         <div className="space-y-2">
           <div className="text-sm font-medium text-slate-700">{t("key.modelRateLimits")}</div>

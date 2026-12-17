@@ -377,7 +377,8 @@ List the models available to the presented key, in OpenAI list format.
 | `data[].supported_reasoning_levels` / `data[].reasoning.supported_efforts` | string[] | `effort_levels` without `minimal` (`none` stays as the off switch); omitted when unconfigured or when filtering leaves no level. |
 
 Only the key's bound **enabled** downstream service models are returned; each appears once under
-its `name`. There is no synthetic `auto` item.
+its `name`. There is no synthetic `auto` item. A key holding the wildcard binding
+(`service_model_id: 0`) lists every enabled downstream service model, including ones added later.
 
 **Fetching from an upstream whose `max_input_tokens` is a true input ceiling**: that
 number is treated as the context window, so the downstream `max_input_tokens` is that
@@ -1469,8 +1470,8 @@ key may call); routing to upstream rows is a property of the service model, not 
 
 | Field | Type | Notes |
 |-------|------|-------|
-| `service_model_id` | integer | Referenced downstream service model ID. |
-| `name` | string | Downstream service model `name`. |
+| `service_model_id` | integer | Referenced downstream service model ID; `0` is the wildcard item. |
+| `name` | string | Downstream service model `name`; `"*"` for the wildcard item. |
 | `name_key` | string | Normalised match key. |
 | `display_name` | string | Display name. |
 | `description` | string | Description. |
@@ -1479,6 +1480,10 @@ key may call); routing to upstream rows is a property of the service model, not 
 | `max_output_tokens` | integer | Declared capability. |
 | `supports_image` | bool | Declared capability. |
 | `effort_levels` | string | Declared capability (comma-separated ladder). |
+
+For a key with the wildcard binding, the `bindings` view starts with
+`{service_model_id: 0, name: "*", enabled: true}` (all other fields zero); detail and list
+responses agree.
 
 MCP grant view objects (`mcp_servers[]`):
 
@@ -1509,11 +1514,14 @@ Each binding object:
 
 | Field | Type | Required | Notes |
 |-------|------|----------|-------|
-| `service_model_id` | integer | **yes** | Must be `> 0` and reference an existing downstream service model. |
+| `service_model_id` | integer | **yes** | Either `> 0` and referencing an existing downstream service model, or `0` for all enabled downstream models (including future ones); `0` must be exclusive. |
 
-Bindings are a **set** of downstream service model IDs: `[]` means "can call nothing". Duplicate
-IDs or `0` are rejected (`duplicate service model binding: service_model_id N` /
-`service_model_id must be > 0`). There is no `role`, `sort_order` or per-binding `api_key`.
+Bindings are a **set** of downstream service model IDs: `[]` means "can call nothing". `0` is an
+exclusive wildcard sentinel for all enabled downstream models (including future ones), resolved
+at request time; it cannot be mixed with other IDs or repeated. A duplicate ID returns
+`duplicate service model binding: service_model_id N` (including `N=0`); mixing `0` with a
+positive ID returns `service_model_id 0 must be exclusive`. There is no `role`, `sort_order` or
+per-binding `api_key`.
 
 Note: the per-user `settings.user_key_limit` applies to the self-service API (§4.4), **not** to admin-created keys.
 
@@ -1538,7 +1546,7 @@ Response `201 Created` — a key object whose `token` field holds the one-time p
 | Status | Condition |
 |--------|-----------|
 | 201 | Created. |
-| 400 | Invalid JSON; unknown `user_id`; `service_model_id` of `0`; unknown `service_model_id`; duplicate binding; negative rate limits (`rpm_limit must not be negative` / `tpm_limit must not be negative` / `model_rpm_limit must not be negative` / `model_tpm_limit must not be negative`); empty map keys (`model_rpm_limit key must not be empty`); unknown downstream name (`unknown service model "…"`). |
+| 400 | Invalid JSON; unknown `user_id`; unknown `service_model_id`; duplicate binding (`duplicate service model binding: service_model_id N`); `0` mixed with positive IDs (`service_model_id 0 must be exclusive`); negative rate limits (`rpm_limit must not be negative` / `tpm_limit must not be negative` / `model_rpm_limit must not be negative` / `model_tpm_limit must not be negative`); empty map keys (`model_rpm_limit key must not be empty`); unknown downstream name (`unknown service model "…"`). |
 | 401 / 403 | Authentication / authorisation failure. |
 | 500 | Database error. |
 
@@ -1569,7 +1577,7 @@ Partial update.
 | `token_quota_rules` | string | `""` clears the key-level quota; otherwise a valid rule array (validated and normalised). |
 | `enabled` | bool | |
 | `expires_at` | string / null | An RFC 3339 value sets a new expiry (and clears `expired_at`); an explicit `null` clears both; anything else is `400`. |
-| `bindings` | array | When present, **replaces** all bindings; `[]` clears them. Omit the field to leave bindings untouched. |
+| `bindings` | array | When present, **replaces** all bindings; `[]` clears them (can call nothing). `[{service_model_id: 0}]` sets the wildcard (all enabled downstream models, including future ones), and `0` must be exclusive; duplicates or mixes are rejected with `400` as above. Omit the field to leave bindings untouched. |
 | `mcp_servers` | array | When present, **replaces** all MCP server grants; `[]` clears them. Omit to leave them untouched. Each item needs only `server_id` and `allowed_tools`; `name` / `prefix` are ignored. An unknown server yields `400 mcp server not found`. |
 
 `user_id` and `group_id` are not updatable.
@@ -3172,6 +3180,7 @@ Per-rule view of the target user's effective quota rules (resolved through the g
 
 - **Count limit** — `settings.user_key_limit` (default `5`; `0` = unlimited). Exceeding it returns `400 key limit reached (limit N)`.
 - **Model scope** — a new or updated key may only bind downstream service models that already appear in **any** of the user's existing keys. Binding a service model outside that set returns `400 model not available for this user`; if the user has no bindable models at all, it returns `400 no available models, please contact an administrator`.
+  A wildcard binding (`service_model_id: 0`) does not widen that scope: a user whose only key is a wildcard key still has no bindable models.
 - **MCP grant scope** — `mcp_servers` (§3.3) is readable on the user plane; on create or update it may only select servers and tools already granted to the user's existing keys (a per-user union, not a site-wide one). Exceeding it returns `403 mcp server not available for this user` or `403 mcp tool not available for this user`. The whole request is validated before any write.
 
 Isolation: a key that is missing **or** owned by someone else returns `404 key not found`, so ids cannot be probed.
@@ -3186,7 +3195,7 @@ The key object is the same shape as the admin key object (§3.3). `token` is ret
 |-------|------|----------|---------|-------|
 | `name` | string | no | `""` | |
 | `max_tokens` | integer | no | `0` | `<= 0` means no cap. |
-| `bindings` | array | no | none | `[{service_model_id}]`; every entry must be within the user's scope (a downstream service model already bound by one of the user's existing keys). |
+| `bindings` | array | no | none | `[{service_model_id}]`; every entry must be within the user's scope (a downstream service model already bound by one of the user's existing keys). The wildcard `service_model_id: 0` is not accepted here: `403 model not available for this user`. |
 | `mcp_servers` | array | no | none | `[{server_id, allowed_tools}]`; must stay within the union of the user's existing grants. Empty `allowed_tools` means "all tools of this server" but cannot widen a narrowed tool ceiling. |
 
 `token_quota_rules` is **read-only** on the user plane: the field is returned by the key APIs but attempts to set it are ignored (only administrators can configure key-level quotas).
@@ -3205,7 +3214,7 @@ Response `201 Created` — the key object with a one-time `token`.
 |--------|-----------|
 | 201 | Created. |
 | 400 | Invalid JSON; key limit reached; a model outside the allowed scope; no available models; an invalid binding set. |
-| 403 | `mcp_servers` outside the user-level grant union. |
+| 403 | `mcp_servers` outside the user-level grant union; `bindings` containing `service_model_id: 0` (`model not available for this user`). |
 | 404 | The target user does not exist. |
 
 #### GET /api/user/keys
@@ -3227,7 +3236,7 @@ Partial update.
 | `name` | string | |
 | `max_tokens` | integer | |
 | `enabled` | bool | |
-| `bindings` | array | When present, replaces all bindings; re-validated against the model scope. |
+| `bindings` | array | When present, replaces all bindings; re-validated against the model scope. The wildcard `service_model_id: 0` is not accepted (`403 model not available for this user`). |
 | `mcp_servers` | array | When present, replaces all MCP server grants; re-validated against the user-level union; `[]` clears them. |
 
 #### DELETE /api/user/keys/{id}

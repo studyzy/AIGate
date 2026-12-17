@@ -122,6 +122,94 @@ func TestChatCompletions_RequestErrors(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
+// 2a. 密钥的下游名绑定放行
+// ---------------------------------------------------------------------------
+
+// 通配绑定密钥可调用所有已启用的下游名，即使没有逐条绑定。
+func TestAllModelsKey_AllowsUnboundEnabledModel(t *testing.T) {
+	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
+	a := mustCreateProviderModel(t, e.store, newProviderModel("svcA", e.upstream.URL))
+	b := mustCreateProviderModel(t, e.store, newProviderModel("svcB", e.upstream.URL))
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(a.ID, 0), primary(b.ID, 0))
+	if err := e.store.ReplaceKeyServiceModels(ctx(), key.ID, []uint{0}); err != nil {
+		t.Fatalf("bind all models: %v", err)
+	}
+
+	for _, name := range []string{"svcB", "svcA"} {
+		resp := e.postChat(t, token, reqWithModel(name), nil)
+		assertStatus(t, resp, http.StatusOK)
+		_ = readBody(t, resp)
+	}
+	if got := e.rec.Calls(); got != 2 {
+		t.Fatalf("upstream calls = %d, want 2", got)
+	}
+}
+
+// 通配绑定不放行停用的下游名，仍按 unknown model 拒绝。
+func TestAllModelsKey_StillRejectsDisabledModel(t *testing.T) {
+	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
+	a := mustCreateProviderModel(t, e.store, newProviderModel("svcA", e.upstream.URL))
+	b := mustCreateProviderModel(t, e.store, newProviderModel("svcB", e.upstream.URL))
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(a.ID, 0), primary(b.ID, 0))
+	if err := e.store.ReplaceKeyServiceModels(ctx(), key.ID, []uint{0}); err != nil {
+		t.Fatalf("bind all models: %v", err)
+	}
+	svcB, err := e.store.GetServiceModelByNameKey(ctx(), "svcB")
+	if err != nil {
+		t.Fatalf("get service model svcB: %v", err)
+	}
+	if _, err := e.store.UpdateServiceModel(ctx(), svcB.ID, map[string]any{"enabled": false}); err != nil {
+		t.Fatalf("disable service model svcB: %v", err)
+	}
+
+	resp := e.postChat(t, token, reqWithModel("svcB"), nil)
+	assertErrorResponse(t, resp, http.StatusBadRequest, "unknown model")
+	if got := e.rec.Calls(); got != 0 {
+		t.Fatalf("upstream calls = %d, want 0 for disabled model", got)
+	}
+}
+
+// 空绑定集合仍表示「不可调用任何模型」，不得静默提权。
+func TestEmptyBindingsKey_StillRejectsAllModels(t *testing.T) {
+	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
+	a := mustCreateProviderModel(t, e.store, newProviderModel("svcA", e.upstream.URL))
+	b := mustCreateProviderModel(t, e.store, newProviderModel("svcB", e.upstream.URL))
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(a.ID, 0), primary(b.ID, 0))
+	if err := e.store.ReplaceKeyServiceModels(ctx(), key.ID, []uint{}); err != nil {
+		t.Fatalf("clear bindings: %v", err)
+	}
+
+	for _, name := range []string{"svcA", "svcB"} {
+		resp := e.postChat(t, token, reqWithModel(name), nil)
+		assertErrorResponse(t, resp, http.StatusBadRequest, "model not allowed for this key")
+	}
+	if got := e.rec.Calls(); got != 0 {
+		t.Fatalf("upstream calls = %d, want 0 for empty bindings", got)
+	}
+}
+
+// 只显式绑定单个下游名的密钥，权限范围不变。
+func TestExplicitBindingsKey_Unchanged(t *testing.T) {
+	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
+	a := mustCreateProviderModel(t, e.store, newProviderModel("svcA", e.upstream.URL))
+	b := mustCreateProviderModel(t, e.store, newProviderModel("svcB", e.upstream.URL))
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(a.ID, 0), primary(b.ID, 0))
+	svcA, err := e.store.GetServiceModelByNameKey(ctx(), "svcA")
+	if err != nil {
+		t.Fatalf("get service model svcA: %v", err)
+	}
+	if err := e.store.ReplaceKeyServiceModels(ctx(), key.ID, []uint{svcA.ID}); err != nil {
+		t.Fatalf("bind svcA only: %v", err)
+	}
+
+	resp := e.postChat(t, token, reqWithModel("svcA"), nil)
+	assertStatus(t, resp, http.StatusOK)
+	_ = readBody(t, resp)
+	resp = e.postChat(t, token, reqWithModel("svcB"), nil)
+	assertErrorResponse(t, resp, http.StatusBadRequest, "model not allowed for this key")
+}
+
+// ---------------------------------------------------------------------------
 // 3. max_tokens 强制
 // ---------------------------------------------------------------------------
 
@@ -814,6 +902,112 @@ func TestListModels_Aliases_NonPositiveInputBudget(t *testing.T) {
 	got := aliasModel(t, "alias-inverted", "", 1000, 2000, false, "")
 	if _, present := got["max_input_tokens"]; present {
 		t.Fatalf("max_input_tokens should be omitted, got %v", got["max_input_tokens"])
+	}
+}
+
+// 通配密钥的 /v1/models 列出所有已启用的下游名，停用的名字不出现，且每项仍带能力别名字段。
+func TestModels_AllModelsKeyListsEveryEnabledName(t *testing.T) {
+	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
+	mustCreateServiceModel(t, e.store, "svcA")
+	mustCreateServiceModel(t, e.store, "svcB")
+	svcC := mustCreateServiceModel(t, e.store, "svcC")
+	// ServiceModel.Enabled 带 default:true，禁用必须走 map 更新（同 TestListModels）。
+	if _, err := e.store.UpdateServiceModel(ctx(), svcC.ID, map[string]any{"enabled": false}); err != nil {
+		t.Fatalf("disable service model svcC: %v", err)
+	}
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+	mustBindServiceModels(t, e.store, key.ID, 0)
+
+	entries := listModelEntries(t, e, token)
+	if len(entries) != 2 {
+		t.Fatalf("data len = %d, want 2 enabled names: %+v", len(entries), entries)
+	}
+	ids := map[string]bool{}
+	for _, got := range entries {
+		id, ok := got["id"].(string)
+		if !ok {
+			t.Fatalf("id = %v, want string", got["id"])
+		}
+		ids[id] = true
+		for _, field := range []string{"name", "display_name", "input", "input_modalities", "output_modalities", "mode"} {
+			if _, present := got[field]; !present {
+				t.Fatalf("entry %s missing alias field %q: %+v", id, field, got)
+			}
+		}
+	}
+	if !ids["svcA"] || !ids["svcB"] || ids["svcC"] {
+		t.Fatalf("ids = %v, want exactly svcA/svcB (disabled svcC excluded)", ids)
+	}
+}
+
+// 通配绑定生效后新增的下游名也应出现在 /v1/models（含未来新增的）。
+func TestModels_AllModelsKeyIncludesLaterCreatedName(t *testing.T) {
+	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
+	mustCreateServiceModel(t, e.store, "svcA")
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+	mustBindServiceModels(t, e.store, key.ID, 0)
+
+	before := listModelEntries(t, e, token)
+	if len(before) != 1 || before[0]["id"] != "svcA" {
+		t.Fatalf("data = %+v, want only svcA", before)
+	}
+	mustCreateServiceModel(t, e.store, "svcB")
+
+	entries := listModelEntries(t, e, token)
+	if len(entries) != 2 {
+		t.Fatalf("data len = %d, want svcA and later-created svcB: %+v", len(entries), entries)
+	}
+	ids := map[string]bool{}
+	for _, got := range entries {
+		id, ok := got["id"].(string)
+		if !ok {
+			t.Fatalf("id = %v, want string", got["id"])
+		}
+		ids[id] = true
+	}
+	if !ids["svcA"] || !ids["svcB"] {
+		t.Fatalf("ids = %v, want svcA/svcB", ids)
+	}
+}
+
+// 只显式绑定 svcA 的密钥不因通配分支扩大可见范围。
+func TestModels_ExplicitBindingsKeyUnchanged(t *testing.T) {
+	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
+	svcA := mustCreateServiceModel(t, e.store, "svcA")
+	mustCreateServiceModel(t, e.store, "svcB")
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+	mustBindServiceModels(t, e.store, key.ID, svcA.ID)
+
+	entries := listModelEntries(t, e, token)
+	if len(entries) != 1 || entries[0]["id"] != "svcA" {
+		t.Fatalf("data = %+v, want only svcA", entries)
+	}
+}
+
+// 空绑定集合仍表示「不可调用任何模型」，不得静默提权；data 必须是空数组而非 null。
+func TestModels_EmptyBindingsKeyReturnsEmpty(t *testing.T) {
+	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
+	mustCreateServiceModel(t, e.store, "svcA")
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+	if err := e.store.ReplaceKeyServiceModels(ctx(), key.ID, []uint{}); err != nil {
+		t.Fatalf("clear bindings: %v", err)
+	}
+
+	resp := e.getModels(t, token)
+	assertStatus(t, resp, http.StatusOK)
+	raw := readBody(t, resp)
+	var payload struct {
+		Object string           `json:"object"`
+		Data   []map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		t.Fatalf("decode models payload: %v", err)
+	}
+	if payload.Object != "list" {
+		t.Fatalf("object = %q, want %q", payload.Object, "list")
+	}
+	if payload.Data == nil || len(payload.Data) != 0 {
+		t.Fatalf("data = %s, want []", raw)
 	}
 }
 

@@ -134,12 +134,13 @@ func TestCreateKey_Validation(t *testing.T) {
 			},
 		},
 		{
-			name: "zero service model id",
+			name: "all-models binding mixed with positive id",
 			body: map[string]any{
 				"name":    "k",
 				"user_id": ownerID,
 				"bindings": []map[string]any{
 					{"service_model_id": 0},
+					{"service_model_id": svcA.ID},
 				},
 			},
 		},
@@ -238,6 +239,38 @@ func TestUpdateKey_PartialAndBindings(t *testing.T) {
 		)
 		assertStatus(t, status, http.StatusNotFound, body)
 	})
+}
+
+// 空绑定集合仍表示「不可调用任何模型」，不得静默提权。
+func TestKeyBindingsEmptyStillNoModels(t *testing.T) {
+	srv, store, adminToken := newAdminServer(t)
+	ownerID := seedOwner(t, store)
+	upstreamID := createModel(t, srv, adminToken, "gpt-empty", model.ModelTypeOpenAI)
+	svc := createServiceModel(t, srv, adminToken, "Downstream-Empty", upstreamID)
+	created := createKey(t, srv, adminToken, ownerID, []map[string]any{{"service_model_id": svc.ID}})
+
+	status, body := doRequest(t, srv, http.MethodPut, "/admin/keys/"+itoa(created.ID), adminToken,
+		map[string]any{"bindings": []map[string]any{}})
+	assertStatus(t, status, http.StatusOK, body)
+	if got := mustDecode[keyResp](t, body).Bindings; got == nil || len(got) != 0 {
+		t.Fatalf("bindings = %+v, want []", got)
+	}
+
+	ctx := context.Background()
+	has, err := store.HasAllModelsBinding(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("HasAllModelsBinding: %v", err)
+	}
+	if has {
+		t.Fatal("empty bindings must not become an all-models wildcard")
+	}
+	bound, err := store.ListKeyServiceModels(ctx, created.ID, false)
+	if err != nil {
+		t.Fatalf("ListKeyServiceModels: %v", err)
+	}
+	if len(bound) != 0 {
+		t.Fatalf("bound service models = %+v, want none", bound)
+	}
 }
 
 // TestRotateKey_InvalidatesOldToken 覆盖 rotate 返回新明文、前缀更新、旧 token 立即失效。
