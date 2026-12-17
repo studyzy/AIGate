@@ -287,18 +287,18 @@ func TestCreateModel_StoresNoAPIKey(t *testing.T) {
 	modelID := createModel(t, srv, adminToken, "gpt-enc-row", model.ModelTypeOpenAI)
 
 	db := openRawDB(t, dsn)
-	var row model.ProviderModel
+	var row model.AIModel
 	if err := db.First(&row, modelID).Error; err != nil {
 		t.Fatalf("read raw model row: %v", err)
 	}
 	// 列级断言：即使有人把密钥写进别的字段，这条也不会通过。
 	var cols int
 	if err := db.Raw(
-		"SELECT COUNT(*) FROM pragma_table_info('provider_models') WHERE name IN ('api_key','user_key_required')", // renamed:asserts-absence
+		"SELECT COUNT(*) FROM pragma_table_info('ai_model') WHERE name IN ('api_key','user_key_required')", // renamed:asserts-absence
 	).Scan(&cols).Error; err != nil {
-		t.Fatalf("inspect provider_models columns: %v", err)
+		t.Fatalf("inspect ai_model columns: %v", err)
 	}
 	if cols != 0 {
-		t.Fatalf("provider_models still carries %d removed secret column(s)", cols)
+		t.Fatalf("ai_model still carries %d removed secret column(s)", cols)
 	}
 }

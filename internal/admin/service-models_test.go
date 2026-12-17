@@ -96,6 +96,7 @@ func withPreviewer(t *testing.T) {
 // serviceModelResp 是下游模型的对外表示。
 type serviceModelResp struct {
 	ID                  uint     `json:"id"`
+	Kind                string   `json:"kind"`
 	Name                string   `json:"name"`
 	NameKey             string   `json:"name_key"`
 	DisplayName         string   `json:"display_name"`
@@ -466,15 +467,15 @@ func TestServiceModelTargetsAutoCreatedExposed(t *testing.T) {
 	}
 
 	// 自动创建流程落库的边：列表/更新响应都必须回显 true。
-	auto := &model.ServiceModelTarget{
-		ServiceModelID:  svc.ID,
-		ProviderModelID: up,
-		Scope:           "key",
-		ScopeID:         42,
-		AutoCreated:     true,
-		Enabled:         true,
+	auto := &model.AIModelTarget{
+		RouterID:    svc.ID,
+		UpstreamID:  up,
+		Scope:       "key",
+		ScopeID:     42,
+		AutoCreated: true,
+		Enabled:     true,
 	}
-	if err := store.CreateServiceModelTarget(context.Background(), auto); err != nil {
+	if err := store.CreateAIModelTarget(context.Background(), auto); err != nil {
 		t.Fatalf("seed auto-created target: %v", err)
 	}
 	status, raw = doRequest(t, srv, http.MethodGet, base, token, nil)
@@ -727,7 +728,7 @@ func TestDeleteServiceModelCascades(t *testing.T) {
 	}
 
 	// 关联边清空。
-	rows, err := store.ListServiceModelTargets(context.Background(), svc.ID)
+	rows, err := store.ListAIModelTargets(context.Background(), svc.ID)
 	if err != nil {
 		t.Fatalf("list targets: %v", err)
 	}
@@ -832,7 +833,7 @@ func TestTargetsCleanedOnEntityDelete(t *testing.T) {
 			token, payload)
 		assertStatus(t, status, http.StatusCreated, body)
 	}
-	if rows, err := store.ListServiceModelTargets(context.Background(), svc.ID); err != nil || len(rows) != 2 {
+	if rows, err := store.ListAIModelTargets(context.Background(), svc.ID); err != nil || len(rows) != 2 {
 		t.Fatalf("seed targets = %d, err %v", len(rows), err)
 	}
 
@@ -840,7 +841,7 @@ func TestTargetsCleanedOnEntityDelete(t *testing.T) {
 	if status != http.StatusNoContent {
 		t.Fatalf("delete = %d (body=%s)", status, body)
 	}
-	if rows, err := store.ListServiceModelTargets(context.Background(), svc.ID); err != nil || len(rows) != 0 {
+	if rows, err := store.ListAIModelTargets(context.Background(), svc.ID); err != nil || len(rows) != 0 {
 		t.Fatalf("targets after delete = %d, err %v, want 0", len(rows), err)
 	}
 }
@@ -873,5 +874,56 @@ func TestCredentialsDiscoverKeepsTransientAPIKey(t *testing.T) {
 	got := mustDecode[discoverResp](t, body)
 	if !got.OK || len(got.Models) != 1 || got.Models[0] != "gpt-transient" {
 		t.Fatalf("discover = %+v, want the upstream model list", got)
+	}
+}
+
+// TestServiceModelResponseHasKindDown 断言 /admin/service-models 的模型响应带 kind:"down"，
+// 且协议值为空串（protocol_type 只对 up 行有意义）。
+func TestServiceModelResponseHasKindDown(t *testing.T) {
+	withStrategies(t)
+	srv, _, adminToken := newAdminServer(t)
+	svc := createServiceModel(t, srv, adminToken, "kind-down")
+
+	status, body := doRequest(t, srv, http.MethodGet, "/admin/service-models/"+itoa(svc.ID), adminToken, nil)
+	assertStatus(t, status, http.StatusOK, body)
+	got := mustDecode[serviceModelResp](t, body)
+	if got.Kind != "down" {
+		t.Errorf("kind = %q, want down", got.Kind)
+	}
+
+	status, body = doRequest(t, srv, http.MethodGet, "/admin/service-models", adminToken, nil)
+	assertStatus(t, status, http.StatusOK, body)
+	list := mustDecode[serviceModelListResp](t, body)
+	if len(list.ServiceModels) != 1 || list.ServiceModels[0].Kind != "down" {
+		t.Errorf("list service_models = %+v, want one item with kind down", list.ServiceModels)
+	}
+}
+
+// TestKindMismatchIsNotFound 断言跨视图访问种类不符的行按 404 处理，而不是 500：
+// up 行不在 /admin/service-models 视图里，down 行不在 /admin/provider-models 视图里。
+func TestKindMismatchIsNotFound(t *testing.T) {
+	withStrategies(t)
+	srv, _, token := newAdminServer(t)
+	upID := createModel(t, srv, token, "kind-mismatch-up", model.ModelTypeOpenAI)
+	svc := createServiceModel(t, srv, token, "kind-mismatch-down")
+
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/admin/service-models/" + itoa(upID)},
+		{http.MethodPut, "/admin/service-models/" + itoa(upID)},
+		{http.MethodDelete, "/admin/service-models/" + itoa(upID)},
+		{http.MethodGet, "/admin/service-models/" + itoa(upID) + "/targets"},
+		{http.MethodPost, "/admin/service-models/" + itoa(upID) + "/targets"},
+		{http.MethodGet, "/admin/provider-models/" + itoa(svc.ID)},
+		{http.MethodPut, "/admin/provider-models/" + itoa(svc.ID)},
+		{http.MethodDelete, "/admin/provider-models/" + itoa(svc.ID)},
+		{http.MethodPost, "/admin/provider-models/" + itoa(svc.ID) + "/connectivity"},
+	} {
+		status, body := doRequest(t, srv, tc.method, tc.path, token, map[string]any{})
+		if status != http.StatusNotFound {
+			t.Errorf("%s %s = %d, want 404 (body=%s)", tc.method, tc.path, status, body)
+		}
 	}
 }

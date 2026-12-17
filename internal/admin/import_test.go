@@ -163,7 +163,7 @@ func findGroupByName(groups []model.Group, name string) *model.Group {
 	return nil
 }
 
-func findProviderModel(models []model.ProviderModel, modelID string) *model.ProviderModel {
+func findProviderModel(models []model.AIModel, modelID string) *model.AIModel {
 	for i := range models {
 		if models[i].ModelID == modelID {
 			return &models[i]
@@ -172,7 +172,7 @@ func findProviderModel(models []model.ProviderModel, modelID string) *model.Prov
 	return nil
 }
 
-func findServiceModel(models []model.ServiceModel, name string) *model.ServiceModel {
+func findServiceModel(models []model.AIModel, name string) *model.AIModel {
 	for i := range models {
 		if models[i].Name == name {
 			return &models[i]
@@ -256,7 +256,7 @@ func TestImportFiveSegments(t *testing.T) {
 	if m1 == nil {
 		t.Fatalf("provider model m1 not persisted")
 	}
-	if m1.Provider != "mock" || m1.URL != "http://upstream.example/v1" || m1.ModelType != model.ModelTypeOpenAI {
+	if m1.Provider != "mock" || m1.URL != "http://upstream.example/v1" || m1.ProtocolType != model.ModelTypeOpenAI {
 		t.Fatalf("m1 = %+v", m1)
 	}
 	if m1.CredentialID != credentials[0].ID {
@@ -280,11 +280,11 @@ func TestImportFiveSegments(t *testing.T) {
 	}
 
 	// 4) 关联边：指向刚创建的上游模型。
-	targets, err := store.ListServiceModelTargets(ctx, chatA.ID)
+	targets, err := store.ListAIModelTargets(ctx, chatA.ID)
 	if err != nil {
-		t.Fatalf("ListServiceModelTargets: %v", err)
+		t.Fatalf("ListAIModelTargets: %v", err)
 	}
-	if len(targets) != 1 || targets[0].ProviderModelID != m1.ID ||
+	if len(targets) != 1 || targets[0].UpstreamID != m1.ID ||
 		targets[0].Scope != model.RouterScopeGlobal || targets[0].ScopeID != 0 || !targets[0].Enabled {
 		t.Fatalf("targets = %+v, want one global edge to m1(%d)", targets, m1.ID)
 	}
@@ -372,11 +372,11 @@ func TestImportProviderModelCapabilitiesAndAutoServiceModel(t *testing.T) {
 		svc.EffortLevels != "low,high" {
 		t.Fatalf("auto service model = %+v", svc)
 	}
-	targets, err := store.ListServiceModelTargets(ctx, svc.ID)
+	targets, err := store.ListAIModelTargets(ctx, svc.ID)
 	if err != nil || len(targets) != 1 {
 		t.Fatalf("targets = %+v, err = %v", targets, err)
 	}
-	if targets[0].ProviderModelID != pm.ID || !targets[0].AutoCreated ||
+	if targets[0].UpstreamID != pm.ID || !targets[0].AutoCreated ||
 		targets[0].Scope != model.RouterScopeGlobal || targets[0].ScopeID != 0 {
 		t.Fatalf("auto target = %+v", targets[0])
 	}
@@ -431,7 +431,7 @@ func TestImportExplicitSameNameServiceModelIsNotHijacked(t *testing.T) {
 		got.AutoKey != nil {
 		t.Fatalf("explicit same-name service model changed = %+v", got)
 	}
-	targets, err := store.ListServiceModelTargets(ctx, got.ID)
+	targets, err := store.ListAIModelTargets(ctx, got.ID)
 	if err != nil || len(targets) != 0 {
 		t.Fatalf("explicit service model targets = %+v, err = %v, want none", targets, err)
 	}
@@ -551,9 +551,9 @@ func TestImportIdempotency(t *testing.T) {
 	keys, _ := store.ListAPIKeys(ctx)
 	targets := 0
 	for i := range services {
-		rows, err := store.ListServiceModelTargets(ctx, services[i].ID)
+		rows, err := store.ListAIModelTargets(ctx, services[i].ID)
 		if err != nil {
-			t.Fatalf("ListServiceModelTargets: %v", err)
+			t.Fatalf("ListAIModelTargets: %v", err)
 		}
 		targets += len(rows)
 	}
@@ -845,9 +845,9 @@ func TestImportTargetErrorsRecordAndContinue(t *testing.T) {
 	if chatA == nil {
 		t.Fatalf("service models = %+v, want explicit chat-a", services)
 	}
-	targets, err := store.ListServiceModelTargets(ctx, chatA.ID)
+	targets, err := store.ListAIModelTargets(ctx, chatA.ID)
 	if err != nil {
-		t.Fatalf("ListServiceModelTargets: %v", err)
+		t.Fatalf("ListAIModelTargets: %v", err)
 	}
 	if len(targets) != 1 || targets[0].Scope != model.RouterScopeGroup || targets[0].ScopeID != 7 {
 		t.Fatalf("targets = %+v, want the single group-scoped edge", targets)
@@ -1028,8 +1028,8 @@ func TestImport_AcceptsOpenAIResponsesModelType(t *testing.T) {
 	if err != nil || len(models) != 1 {
 		t.Fatalf("responses model not persisted: models=%+v err=%v", models, err)
 	}
-	if models[0].ModelType != model.ModelTypeResponses {
-		t.Fatalf("model_type = %q, want %q", models[0].ModelType, model.ModelTypeResponses)
+	if models[0].ProtocolType != model.ModelTypeResponses {
+		t.Fatalf("protocol_type = %q, want %q", models[0].ProtocolType, model.ModelTypeResponses)
 	}
 }
 

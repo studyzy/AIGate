@@ -149,7 +149,7 @@ func handleCreateModelGroup(store *model.Store, src *billing.StoreSource) http.H
 			httpx.WriteError(w, http.StatusBadRequest, msg)
 			return
 		}
-		rows := make([]model.ProviderModel, 0, len(credIDs))
+		rows := make([]model.AIModel, 0, len(credIDs))
 		for _, cid := range credIDs {
 			row := *base
 			row.ID = 0
@@ -217,7 +217,7 @@ func handleUpdateModelGroup(store *model.Store, src *billing.StoreSource) http.H
 				return
 			}
 			for _, row := range rows {
-				if IsDecisionModelType(row.ModelType) == newIsDecision {
+				if IsDecisionModelType(row.ProtocolType) == newIsDecision {
 					continue
 				}
 				// 只有手工候选边（auto_created=false）阻塞跨族变更；自动边由自动维护流程管理。
@@ -228,7 +228,7 @@ func handleUpdateModelGroup(store *model.Store, src *billing.StoreSource) http.H
 				}
 				if targets > 0 {
 					httpx.WriteError(w, http.StatusBadRequest,
-						fmt.Sprintf("model is a target of %d service model(s); detach it before changing model_type family", targets))
+						fmt.Sprintf("upstream model is a target of %d service model(s); detach it before changing model_type family", targets))
 					return
 				}
 			}
@@ -287,7 +287,7 @@ func handleDeleteModelGroup(store *model.Store, src *billing.StoreSource) http.H
 			var refErr *model.ProviderModelGroupTargetRefsError
 			if errors.As(err, &refErr) {
 				httpx.WriteError(w, http.StatusConflict,
-					fmt.Sprintf("provider model is referenced by %d service model target(s); detach them before deleting", refErr.Count))
+					fmt.Sprintf("upstream model is referenced by %d service model target(s); detach them before deleting", refErr.Count))
 				return
 			}
 			writeLookupError(w, err, "model")
@@ -559,7 +559,7 @@ func handleCreateModelGroupVariant(store *model.Store, src *billing.StoreSource)
 			return
 		}
 		invalidateModel(src, created.ID)
-		out, err := toModelResponsesWithPrice(r, store, []model.ProviderModel{*created})
+		out, err := toModelResponsesWithPrice(r, store, []model.AIModel{*created})
 		if err != nil {
 			writeInternalError(w, err)
 			return

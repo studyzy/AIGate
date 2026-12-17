@@ -138,17 +138,18 @@ func checkNameKeyUniqueTx(tx *gorm.DB, selfID uint, nameKey string) error {
 	return nil
 }
 
-// errNotDownstreamModel 表示命中的 ai_model 行不是下游模型（up 行）。
-var errNotDownstreamModel = errors.New("not a downstream model")
+// ErrNotDownstreamModel 表示命中的 ai_model 行不是下游模型（up 行）。
+// 管理面据此把「种类不符」映射成 404（资源不在该视图里），而不是 500。
+var ErrNotDownstreamModel = errors.New("not a downstream model")
 
-// GetServiceModel 按 ID 读取下游模型；命中的行不是 down 行时返回 errNotDownstreamModel。
+// GetServiceModel 按 ID 读取下游模型；命中的行不是 down 行时返回 ErrNotDownstreamModel。
 func (s *Store) GetServiceModel(ctx context.Context, id uint) (*AIModel, error) {
 	var m AIModel
 	if err := s.db.WithContext(ctx).First(&m, id).Error; err != nil {
 		return nil, err
 	}
 	if !m.IsDown() {
-		return nil, errNotDownstreamModel
+		return nil, ErrNotDownstreamModel
 	}
 	return &m, nil
 }

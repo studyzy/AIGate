@@ -73,7 +73,7 @@ func findProviderModelGroupTx(tx *gorm.DB, id uint) (AIModel, []AIModel, error) 
 		return rep, nil, err
 	}
 	if !rep.IsUp() {
-		return rep, nil, errNotUpstreamModel
+		return rep, nil, ErrNotUpstreamModel
 	}
 	var rows []AIModel
 	if err := tx.Where("provider = ? AND model_id = ? AND model_type = ?", rep.Provider, rep.ModelID, AIModelKindUp).
@@ -387,7 +387,7 @@ func (s *Store) AddProviderModelVariant(ctx context.Context, representativeID, c
 				return err
 			}
 			if !rep.IsUp() {
-				return errNotUpstreamModel
+				return ErrNotUpstreamModel
 			}
 			// 对组内全部行做无副作用 UPDATE 获取组级写锁（MySQL 锁全部匹配行 / SQLite 库写锁），
 			// 串行化同组变体创建，避免不同行 ID 并发请求绕过重复凭据检查。

@@ -173,16 +173,16 @@ type importRun struct {
 	summary importSummary
 	details []importDetail
 
-	groupIDs          map[string]uint               // 分组名 → ID
-	userIDs           map[string]uint               // 用户名 → ID
-	credentialIDs     map[string]uint               // 凭据名 → ID
-	providerModelIDs  map[string]uint               // provider/model_id → ID（上游模型幂等键）
-	providerModelKeys map[uint]string               // ID → provider/model_id（关联边幂等键的反查表）
-	serviceModelIDs   map[string]uint               // name_key → ID（下游名幂等键与引用解析表）
-	targetKeys        map[string]struct{}           // 关联边四元组
-	keyHashes         map[string]struct{}           // 密钥 token 哈希
-	autoServiceModels map[string]model.ServiceModel // auto_key → 既有自动路由实例（dry-run 预览）
-	newProviderGroups []importNewProviderGroup      // 本次新建的上游模型组（延迟 ensure）
+	groupIDs          map[string]uint          // 分组名 → ID
+	userIDs           map[string]uint          // 用户名 → ID
+	credentialIDs     map[string]uint          // 凭据名 → ID
+	providerModelIDs  map[string]uint          // provider/model_id → ID（上游模型幂等键）
+	providerModelKeys map[uint]string          // ID → provider/model_id（关联边幂等键的反查表）
+	serviceModelIDs   map[string]uint          // name_key → ID（下游名幂等键与引用解析表）
+	targetKeys        map[string]struct{}      // 关联边四元组
+	keyHashes         map[string]struct{}      // 密钥 token 哈希
+	autoServiceModels map[string]model.AIModel // auto_key → 既有自动路由实例（dry-run 预览）
+	newProviderGroups []importNewProviderGroup // 本次新建的上游模型组（延迟 ensure）
 }
 
 // importNewProviderGroup 记录本次导入新建的上游模型组：显式 service_models / targets
@@ -248,7 +248,7 @@ func newImportRun(ctx context.Context, store *model.Store, dryRun bool) (*import
 		serviceModelIDs:   map[string]uint{},
 		targetKeys:        map[string]struct{}{},
 		keyHashes:         map[string]struct{}{},
-		autoServiceModels: map[string]model.ServiceModel{},
+		autoServiceModels: map[string]model.AIModel{},
 	}
 
 	groups, err := store.ListGroups(ctx)
@@ -294,15 +294,15 @@ func newImportRun(ctx context.Context, store *model.Store, dryRun bool) (*import
 		if serviceModels[i].AutoKey != nil {
 			run.autoServiceModels[*serviceModels[i].AutoKey] = serviceModels[i]
 		}
-		edges, err := store.ListServiceModelTargets(ctx, serviceModels[i].ID)
+		edges, err := store.ListAIModelTargets(ctx, serviceModels[i].ID)
 		if err != nil {
 			return nil, err
 		}
 		for j := range edges {
-			providerKey, ok := run.providerModelKeys[edges[j].ProviderModelID]
+			providerKey, ok := run.providerModelKeys[edges[j].UpstreamID]
 			if !ok {
 				// 上游行已不存在（历史脏边）：用 ID 兜底，至少保持本次导入内部自洽。
-				providerKey = fmt.Sprintf("id:%d", edges[j].ProviderModelID)
+				providerKey = fmt.Sprintf("id:%d", edges[j].UpstreamID)
 			}
 			run.targetKeys[importTargetKey(
 				serviceModels[i].NameKey, providerKey, edges[j].Scope, edges[j].ScopeID,
@@ -501,13 +501,14 @@ func (r *importRun) importProviderModels(items []importProviderModel) {
 				"credential not found: "+strings.TrimSpace(item.Credential))
 			continue
 		}
-		m := &model.ProviderModel{
+		m := &model.AIModel{
+			ModelType:     model.AIModelKindUp,
 			Provider:      provider,
 			ModelID:       modelID,
 			ModelName:     item.ModelName,
 			URL:           item.URL,
 			CredentialID:  credentialID,
-			ModelType:     item.ModelType,
+			ProtocolType:  item.ModelType,
 			CompatOptions: compat,
 			QuotaDay:      -1,
 			Enabled:       true,
@@ -649,7 +650,7 @@ func (r *importRun) previewAutoServiceModel(g importNewProviderGroup) {
 }
 
 // recordAutoServiceModel 记录自动路由实例的 created 明细并登记引用解析表。
-func (r *importRun) recordAutoServiceModel(svc *model.ServiceModel, created bool) {
+func (r *importRun) recordAutoServiceModel(svc *model.AIModel, created bool) {
 	nameKey := svc.NameKey
 	if nameKey == "" {
 		nameKey = model.NormalizeServiceModelName(svc.Name)
@@ -683,7 +684,8 @@ func (r *importRun) importServiceModels(items []importServiceModel) {
 			r.record(importKindServiceModel, name, importActionSkipped, "service model already exists")
 			continue
 		}
-		m := &model.ServiceModel{
+		m := &model.AIModel{
+			ModelType:           model.AIModelKindDown,
 			Name:                name,
 			DisplayName:         strings.TrimSpace(item.DisplayName),
 			Description:         strings.TrimSpace(item.Description),
@@ -765,18 +767,18 @@ func (r *importRun) importTargets(items []importTarget) {
 			r.record(importKindTarget, ref, importActionCreated, "")
 			continue
 		}
-		edge := &model.ServiceModelTarget{
-			ServiceModelID:  serviceModelID,
-			ProviderModelID: providerModelID,
-			Scope:           scope,
-			ScopeID:         scopeID,
-			Priority:        item.Priority,
-			Enabled:         true,
+		edge := &model.AIModelTarget{
+			RouterID:   serviceModelID,
+			UpstreamID: providerModelID,
+			Scope:      scope,
+			ScopeID:    scopeID,
+			Priority:   item.Priority,
+			Enabled:    true,
 		}
 		if item.Enabled != nil {
 			edge.Enabled = *item.Enabled
 		}
-		if err := r.store.CreateServiceModelTarget(r.ctx, edge); err != nil {
+		if err := r.store.CreateAIModelTarget(r.ctx, edge); err != nil {
 			// 回滚预登记：落库失败的行不应让后续同四元组被误判为已存在。
 			delete(r.targetKeys, key)
 			r.record(importKindTarget, ref, importActionError, err.Error())

@@ -66,7 +66,7 @@ func TestCreateModel_DecisionTypeDefaultsInputOnly(t *testing.T) {
 		t.Fatalf("create: status=%d body=%s", status, body)
 	}
 	var created struct {
-		ModelType   string `json:"model_type"`
+		ModelType   string `json:"protocol_type"`
 		BillingMode string `json:"billing_mode"`
 	}
 	if err := json.Unmarshal(body, &created); err != nil {
@@ -229,8 +229,8 @@ func TestConnectivity_DecisionModel(t *testing.T) {
 	srv, store, token := newAdminServer(t)
 	ctx := context.Background()
 
-	m := &model.ProviderModel{Provider: "typesafe", ModelID: "jev-latest", ModelName: "Jev",
-		URL: upstream.URL + "/v1", ModelType: model.ModelTypeSystemOne,
+	m := &model.AIModel{Provider: "typesafe", ModelID: "jev-latest", ModelName: "Jev",
+		URL: upstream.URL + "/v1", ProtocolType: model.ModelTypeSystemOne,
 		BillingMode: model.BillingModeInputOnly, QuotaDay: -1, Enabled: true}
 	if err := store.CreateProviderModel(ctx, m); err != nil {
 		t.Fatalf("create model: %v", err)

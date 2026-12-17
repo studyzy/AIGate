@@ -363,7 +363,7 @@ func (s *Store) ListKeyServiceModelBindings(
 // ResolveUpstreamByID 按上游模型 ID 实时装配转发目标，不检查密钥绑定。
 //
 // 只接受 model_type='up' 的行：down 行（或不存在）由 GetProviderModel 返回
-// errNotUpstreamModel（"not an upstream model"）。
+// ErrNotUpstreamModel（"not an upstream model"）。
 // 凭据只经 credential_id 取首条 header 密钥；凭据不可用时返回包装
 // ErrCredentialUnavailable 的错误，供解析链顺延下一个候选。
 func (s *Store) ResolveUpstreamByID(ctx context.Context, id uint) (*Resolved, error) {

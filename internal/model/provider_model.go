@@ -64,17 +64,18 @@ func (s *Store) CreateProviderModel(ctx context.Context, m *AIModel) error {
 	return nil
 }
 
-// errNotUpstreamModel 表示命中的 ai_model 行不是上游模型（down 行）。
-var errNotUpstreamModel = errors.New("not an upstream model")
+// ErrNotUpstreamModel 表示命中的 ai_model 行不是上游模型（down 行）。
+// 管理面据此把「种类不符」映射成 404（资源不在该视图里），而不是 500。
+var ErrNotUpstreamModel = errors.New("not an upstream model")
 
-// GetProviderModel 按 ID 查询上游模型；命中的行不是 up 行时返回 errNotUpstreamModel。
+// GetProviderModel 按 ID 查询上游模型；命中的行不是 up 行时返回 ErrNotUpstreamModel。
 func (s *Store) GetProviderModel(ctx context.Context, id uint) (*AIModel, error) {
 	var m AIModel
 	if err := s.db.WithContext(ctx).First(&m, id).Error; err != nil {
 		return nil, err
 	}
 	if !m.IsUp() {
-		return nil, errNotUpstreamModel
+		return nil, ErrNotUpstreamModel
 	}
 	return &m, nil
 }
@@ -150,7 +151,7 @@ func (s *Store) UpdateProviderModel(ctx context.Context, id uint, fields map[str
 					return err
 				}
 				if !before.IsUp() {
-					return errNotUpstreamModel
+					return ErrNotUpstreamModel
 				}
 				// 锁定旧身份与（可预测的）新身份所在模型组，与组创建/变体写路径串行化；
 				// 两组按 (provider, model_id) 排序加锁，避免交叉重命名互相等待。
@@ -193,7 +194,7 @@ func (s *Store) UpdateProviderModel(ctx context.Context, id uint, fields map[str
 				return err
 			}
 			if !out.IsUp() {
-				return errNotUpstreamModel
+				return ErrNotUpstreamModel
 			}
 			if renamesIdentity {
 				if before.Provider != out.Provider || before.ModelID != out.ModelID {
@@ -327,7 +328,7 @@ func (s *Store) DeleteProviderModel(ctx context.Context, id uint) error {
 			return fmt.Errorf("delete provider model: %w", res.Error)
 		}
 		if res.RowsAffected == 0 {
-			return errNotUpstreamModel
+			return ErrNotUpstreamModel
 		}
 		return nil
 	})

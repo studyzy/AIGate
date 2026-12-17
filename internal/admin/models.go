@@ -28,13 +28,15 @@ import (
 
 // modelResponse 是模型的对外表示：绝不包含 api_key。
 type modelResponse struct {
-	ID                uint              `json:"id"`
+	ID uint `json:"id"`
+	// Kind 是资源种类（up / down），所有模型响应共用 kindOf；协议值输出在 protocol_type。
+	Kind              string            `json:"kind"`
 	Provider          string            `json:"provider"`
 	ModelID           string            `json:"model_id"`
 	ModelName         string            `json:"model_name"`
 	URL               string            `json:"url"`
 	CredentialID      uint              `json:"credential_id"`
-	ModelType         string            `json:"model_type"`
+	ProtocolType      string            `json:"protocol_type"`
 	BillingMode       string            `json:"billing_mode"`
 	CustomHTTPHeaders map[string]string `json:"custom_http_headers"`
 	QuotaDay          int               `json:"quota_day"`
@@ -118,7 +120,7 @@ type modelUpdateRequest struct {
 
 // buildModelFromCreateRequest 校验并构造创建用的模型基础字段（不含 credential_id）。
 // 返回 (模型基础行, 零值补丁, 错误消息)；错误消息非空时为 400。
-func buildModelFromCreateRequest(req *modelCreateRequest) (*model.ProviderModel, map[string]any, string) {
+func buildModelFromCreateRequest(req *modelCreateRequest) (*model.AIModel, map[string]any, string) {
 	if msg := validateModelCreate(req); msg != "" {
 		return nil, nil, msg
 	}
@@ -138,9 +140,9 @@ func buildModelFromCreateRequest(req *modelCreateRequest) (*model.ProviderModel,
 	if msg != "" {
 		return nil, nil, msg
 	}
-	m := &model.ProviderModel{
+	m := &model.AIModel{
 		Provider: req.Provider, ModelID: req.ModelID, ModelName: req.ModelName,
-		URL: req.URL, ModelType: req.ModelType, BillingMode: billingMode,
+		URL: req.URL, ProtocolType: req.ModelType, BillingMode: billingMode,
 		CustomHTTPHeaders: headers, CompatOptions: compat,
 		QuotaDay: -1, Enabled: true, Currency: currency,
 		RPMLimit:          0,
@@ -280,7 +282,7 @@ func handleUpdateModel(store *model.Store, src *billing.StoreSource) http.Handle
 		// 判据用 CountManualProviderModelTargets（手工关联边）而不是密钥绑定数：密钥只绑定下游名，
 		// 从不直接引用上游，`/admin/keys` 的写路径根本不产生可计数的上游绑定行——
 		// 按密钥绑定数判断会让这道防御在生产上永远为 0（看起来有校验，实际不生效）。
-		if req.ModelType != nil && IsDecisionModelType(*req.ModelType) != IsDecisionModelType(before.ModelType) {
+		if req.ModelType != nil && IsDecisionModelType(*req.ModelType) != IsDecisionModelType(before.ProtocolType) {
 			targets, err := store.CountManualProviderModelTargets(r.Context(), id)
 			if err != nil {
 				writeInternalError(w, err)
@@ -288,7 +290,7 @@ func handleUpdateModel(store *model.Store, src *billing.StoreSource) http.Handle
 			}
 			if targets > 0 {
 				httpx.WriteError(w, http.StatusBadRequest,
-					fmt.Sprintf("model is a target of %d service model(s); detach it before changing model_type family",
+					fmt.Sprintf("upstream model is a target of %d service model(s); detach it before changing model_type family",
 						targets))
 				return
 			}
@@ -363,7 +365,7 @@ func handleDeleteModel(store *model.Store, src *billing.StoreSource) http.Handle
 			var refErr *model.ProviderModelTargetRefsError
 			if errors.As(err, &refErr) {
 				httpx.WriteError(w, http.StatusConflict,
-					fmt.Sprintf("provider model is referenced by %d service model target(s); detach them before deleting", refErr.Count))
+					fmt.Sprintf("upstream model is referenced by %d service model target(s); detach them before deleting", refErr.Count))
 				return
 			}
 			writeInternalError(w, err)
@@ -375,16 +377,25 @@ func handleDeleteModel(store *model.Store, src *billing.StoreSource) http.Handle
 	}
 }
 
+// kindOf 返回 ai_model 行的 kind 字符串：up 或 down（模型响应与 target 响应共用）。
+func kindOf(m model.AIModel) string {
+	if m.IsDown() {
+		return string(model.AIModelKindDown)
+	}
+	return string(model.AIModelKindUp)
+}
+
 // toModelResponse 将模型实体转为对外表示（丢弃 api_key）。
-func toModelResponse(m *model.ProviderModel) modelResponse {
+func toModelResponse(m *model.AIModel) modelResponse {
 	return modelResponse{
 		ID:                m.ID,
+		Kind:              kindOf(*m),
 		Provider:          m.Provider,
 		ModelID:           m.ModelID,
 		ModelName:         m.ModelName,
 		URL:               m.URL,
 		CredentialID:      m.CredentialID,
-		ModelType:         m.ModelType,
+		ProtocolType:      m.ProtocolType,
 		BillingMode:       billingModeOrDefault(m.BillingMode),
 		CustomHTTPHeaders: m.GetCustomHTTPHeaders(),
 		QuotaDay:          m.QuotaDay,
@@ -405,7 +416,7 @@ func toModelResponse(m *model.ProviderModel) modelResponse {
 }
 
 // toModelResponseWithPrice 在模型对外表示上附带当前生效价目（无价目为 null）。
-func toModelResponseWithPrice(r *http.Request, store *model.Store, m *model.ProviderModel) (modelResponse, error) {
+func toModelResponseWithPrice(r *http.Request, store *model.Store, m *model.AIModel) (modelResponse, error) {
 	resp := toModelResponse(m)
 	price, err := currentPrice(r, store, m.ID)
 	if err != nil {
@@ -416,7 +427,7 @@ func toModelResponseWithPrice(r *http.Request, store *model.Store, m *model.Prov
 }
 
 // toModelResponsesWithPrice 批量补当前价目后转成对外表示（列表与组接口共用）。
-func toModelResponsesWithPrice(r *http.Request, store *model.Store, rows []model.ProviderModel) ([]modelResponse, error) {
+func toModelResponsesWithPrice(r *http.Request, store *model.Store, rows []model.AIModel) ([]modelResponse, error) {
 	ids := make([]uint, 0, len(rows))
 	for i := range rows {
 		ids = append(ids, rows[i].ID)
@@ -517,7 +528,8 @@ func modelUpdateFields(req *modelUpdateRequest) (map[string]any, string) {
 		if !validModelType(*req.ModelType) {
 			return nil, "model_type must be one of: " + modelTypeList()
 		}
-		fields["model_type"] = *req.ModelType
+		// 请求体 model_type 是协议值，落库列改名为 protocol_type（与 ai_model 列名一致）。
+		fields["protocol_type"] = *req.ModelType
 	}
 	if req.BillingMode != nil {
 		if !model.ValidBillingMode(*req.BillingMode) {
@@ -668,9 +680,14 @@ func resolveCompatOptions(raw *json.RawMessage) (string, bool, error) {
 	return encoded, true, nil
 }
 
-// writeLookupError 统一处理「查找/更新目标」错误：不存在 → 404，其余 → 500。
+// writeLookupError 统一处理「查找/更新目标」错误：不存在或种类不符 → 404，其余 → 500。
+// 种类不符按 404 处理：down 行不在 /admin/provider-models 视图里，与不存在等价。
 func writeLookupError(w http.ResponseWriter, err error, name string) {
 	if model.IsNotFound(err) {
+		httpx.WriteError(w, http.StatusNotFound, name+" not found")
+		return
+	}
+	if errors.Is(err, model.ErrNotUpstreamModel) {
 		httpx.WriteError(w, http.StatusNotFound, name+" not found")
 		return
 	}
