@@ -403,7 +403,7 @@ export function ServiceModelPage() {
         />
       ) : null}
 
-      <PreviewDrawer model={previewing} onClose={() => setPreviewing(null)} />
+      <PreviewDrawer model={previewing} strategies={strategies} onClose={() => setPreviewing(null)} />
 
       <ConfirmDialog
         open={deleting !== null}
@@ -1897,9 +1897,30 @@ function RoutingDrawer({
   );
 }
 
-/** PreviewDrawer 用一段消息预览这个下游名会把请求路由到哪个上游。 */
-function PreviewDrawer({ model, onClose }: { model: ServiceModel | null; onClose: () => void }) {
+/**
+ * PreviewDrawer 用一段消息预览这个下游名会把请求路由到哪个上游。
+ *
+ * 运行后渲染三层 DOM 图（纯 DOM/CSS，不引图表库）：上游候选 → 路由策略 → 下游模型。
+ * 上游候选全部平等展示（负载均衡语义，不标「选中」）；结果信息条给出实际命中的边。
+ */
+function PreviewDrawer({
+  model,
+  strategies,
+  onClose,
+}: {
+  model: ServiceModel | null;
+  strategies: RouterStrategy[];
+  onClose: () => void;
+}) {
   const { t } = useI18n();
+  const catalog = useUpstreamCatalog();
+  // 候选边只在抽屉打开时拉取：页面上的隐藏实例不该在列表页就发这个请求。
+  const targets = useQuery({
+    queryKey: ["service-model-targets", model?.id ?? 0],
+    queryFn: () =>
+      api<{ targets: ServiceModelTarget[] }>("/admin/service-models/" + (model?.id ?? 0) + "/targets"),
+    enabled: model !== null,
+  });
   const [keyID, setKeyID] = useState(0);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
@@ -1976,15 +1997,143 @@ function PreviewDrawer({ model, onClose }: { model: ServiceModel | null; onClose
           <div className="rounded-lg border border-line bg-surface-muted p-3 text-sm" data-testid="service-model-preview-result">
             <div className="text-slate-500">{t("serviceModels.previewResult")}</div>
             <div className="mt-1 font-medium text-slate-800">{result.model_name || result.model_id}</div>
+            {/* 结果信息条：策略名 + 命中原因 + 命中的上游行 ID（e2e 断言依赖这些文本）。 */}
             <div className="mt-2 flex flex-wrap gap-2 text-xs">
               <span className="rounded bg-slate-200 px-2 py-0.5">{strategyTitle(t, result.strategy)}</span>
               <span className="rounded bg-slate-200 px-2 py-0.5">{result.cause}</span>
               <span className="rounded bg-slate-200 px-2 py-0.5">#{result.provider_model_id}</span>
               {result.model_id ? <Badge>{result.model_id}</Badge> : null}
             </div>
+
+            {model ? (
+              <PreviewDiagram
+                model={model}
+                result={result}
+                strategies={strategies}
+                targets={targets.data?.targets ?? []}
+                catalog={catalog}
+              />
+            ) : null}
           </div>
         ) : null}
       </div>
     </Drawer>
+  );
+}
+
+/**
+ * PreviewDiagram 是预览结果的三层路由图：上游候选 → 路由策略 → 下游模型。
+ *
+ * 上游层只读 GET /targets 的候选边并按上游去重：若边指向的是 down 行（下游模型），
+ * 展示它的展示名；其余按上游模型展示「模型名 · 凭据 · #id」。所有卡片一视同仁，
+ * 不标「选中」——策略决定的是分布而非单点，画成选中会误导用户。
+ */
+function PreviewDiagram({
+  model,
+  result,
+  strategies,
+  targets,
+  catalog,
+}: {
+  model: ServiceModel;
+  result: ServiceModelPreview;
+  strategies: RouterStrategy[];
+  targets: ServiceModelTarget[];
+  catalog: ReturnType<typeof useUpstreamCatalog>;
+}) {
+  const { t } = useI18n();
+  const strategy = strategies.find((s) => s.name === result.strategy);
+  const args = parseConfig(model.routing_strategy_args);
+
+  // 候选上游按 provider_model_id 去重，保留第一条边的顺序（与路由优先级一致）。
+  // 边里的 upstream_id 可能是 up（上游模型）或 down（下游模型）行：down 行只展示其展示名。
+  const seen = new Set<number>();
+  const candidates = targets
+    .filter((edge) => {
+      if (seen.has(edge.provider_model_id)) return false;
+      seen.add(edge.provider_model_id);
+      return true;
+    })
+    .map((edge) => {
+      const upstream = catalog.models.find((m) => m.id === edge.provider_model_id);
+      return {
+        id: edge.provider_model_id,
+        name: upstream ? upstream.model_name || upstream.model_id : "#" + edge.provider_model_id,
+        credential: upstream ? catalog.credentialLabel.get(edge.provider_model_id) ?? "" : "",
+      };
+    });
+
+  // 策略参数逐项展示：字段标题走 strategyFieldTitle（按策略名/字段 key 本地化），
+  // 未在策略 schema 里的未知字段原样展示 key 与值。
+  const fieldEntries = Object.entries(args).map(([key, value]) => {
+    const field = strategy?.fields.find((f) => f.key === key);
+    return {
+      key,
+      label: field ? strategyFieldTitle(t, result.strategy, field) : key,
+      value: typeof value === "object" && value !== null ? JSON.stringify(value) : String(value),
+    };
+  });
+
+  return (
+    <div className="mt-3 space-y-2" data-testid="service-model-preview-diagram">
+      {/* 上游候选层：候选边里出现的每个上游一张卡，全部平等。 */}
+      <div>
+        <div className="mb-1 text-xs font-medium uppercase tracking-wide text-slate-500">
+          {t("serviceModels.preview.upstream")}
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {candidates.map((upstream) => (
+            <div
+              key={upstream.id}
+              className="rounded-lg border border-line bg-surface px-3 py-2 text-sm"
+              data-testid={"preview-upstream-" + upstream.id}
+            >
+              <div className="font-medium text-slate-800">{upstream.name}</div>
+              <div className="text-xs text-slate-500">
+                {upstream.credential ? upstream.credential + " · " : ""}#{upstream.id}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* 中间层：路由策略名 + 参数。 */}
+      <div data-testid="preview-strategy" className="rounded-lg border border-line bg-surface px-3 py-2 text-sm">
+        <div className="text-xs font-medium uppercase tracking-wide text-slate-500">
+          {t("serviceModels.preview.strategy")}
+        </div>
+        <div className="mt-1 font-medium text-slate-800">
+          {strategyTitle(t, result.strategy, strategy?.title)}
+        </div>
+        {fieldEntries.length === 0 ? (
+          <div className="text-xs text-slate-500">{t("serviceModels.preview.noParams")}</div>
+        ) : (
+          <div className="mt-1 space-y-0.5 text-xs text-slate-600">
+            {fieldEntries.map((entry) => (
+              <div key={entry.key} className="flex items-baseline gap-2">
+                <span className="text-slate-500">{entry.label}</span>
+                <span className="font-mono text-slate-700">{entry.value}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* 下层：下游模型 + 对外能力摘要。 */}
+      <div data-testid="preview-downstream" className="rounded-lg border border-line bg-surface px-3 py-2 text-sm">
+        <div className="text-xs font-medium uppercase tracking-wide text-slate-500">
+          {t("serviceModels.preview.downstream")}
+        </div>
+        <div className="font-medium text-slate-800">{model.display_name || model.name}</div>
+        <div className="font-mono text-xs text-slate-500">{model.name}</div>
+        <div className="mt-1 text-xs text-slate-600">
+          {t("provider.capabilitiesSummary", {
+            context: model.context_window > 0 ? model.context_window : "—",
+            output: model.max_output_tokens > 0 ? model.max_output_tokens : "—",
+            efforts: model.effort_levels.join(",") || "—",
+          })}
+        </div>
+      </div>
+    </div>
   );
 }
