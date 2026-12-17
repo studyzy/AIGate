@@ -18,7 +18,6 @@ package proxy_test
 // 非决策协议（chat）或 down 行必须返回明确的协议错误，而不是把上游错误文案漏出来。
 
 import (
-	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -82,7 +81,13 @@ func TestDecideUnknownModel(t *testing.T) {
 
 	_, err := e.handler.Decide(t.Context(), 0, 999999, "state",
 		[]proxy.DecisionOption{{Value: "x", Description: "choice x"}}, time.Second)
-	if !model.IsNotFound(err) && !errors.Is(err, model.ErrNotUpstreamModel) {
+	if err == nil {
+		t.Fatal("Decide(missing) 应返回错误")
+	}
+	if !model.IsNotFound(err) {
 		t.Fatalf("Decide(missing) error = %v, want a not-found error", err)
+	}
+	if strings.Contains(err.Error(), wantDecideProtocolMsg) {
+		t.Fatalf("Decide(missing) error = %v, must not be the protocol-mismatch message", err)
 	}
 }

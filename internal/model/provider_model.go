@@ -260,7 +260,7 @@ func (s *Store) DeleteServiceModel(ctx context.Context, id uint) error {
 		// 只删除以该下游行为 router 的边；指向该行的 upstream 边（「下游当上游」）
 		// 属于其他路由的配置，随行删除后成为悬空边，由数据面 JOIN 的 enabled 过滤挡掉。
 		if err := tx.Where("router_id = ?", id).Delete(&AIModelTarget{}).Error; err != nil {
-			return fmt.Errorf("delete routing targets: %w", err)
+			return fmt.Errorf("delete service model targets: %w", err)
 		}
 		if err := tx.Where("model_id = ?", id).Delete(&APIKeyServiceModel{}).Error; err != nil {
 			return fmt.Errorf("delete key service model bindings: %w", err)
@@ -304,7 +304,7 @@ func (s *Store) DeleteProviderModel(ctx context.Context, id uint) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("upstream_id = ? AND auto_created = ?", id, true).
 			Delete(&AIModelTarget{}).Error; err != nil {
-			return fmt.Errorf("delete auto routing targets: %w", err)
+			return fmt.Errorf("delete auto service model targets: %w", err)
 		}
 		var refs int64
 		if err := tx.Model(&AIModelTarget{}).Where("upstream_id = ?", id).Count(&refs).Error; err != nil {

@@ -152,7 +152,7 @@ func ensureAutoServiceModelsTx(tx *gorm.DB, rows []AIModel) (AutoEnsureResult, e
 		}
 		res := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&target)
 		if res.Error != nil {
-			return out, fmt.Errorf("create auto routing target: %w", res.Error)
+			return out, fmt.Errorf("create auto service model target: %w", res.Error)
 		}
 		if res.RowsAffected > 0 {
 			out.CreatedTargets = append(out.CreatedTargets, row.ID)
@@ -295,7 +295,7 @@ func (s *Store) BackfillAutoServiceModels(ctx context.Context) (int, error) {
 type ProviderModelTargetRefsError struct{ Count int64 }
 
 func (e *ProviderModelTargetRefsError) Error() string {
-	return fmt.Sprintf("upstream model is referenced by %d routing target(s)", e.Count)
+	return fmt.Sprintf("provider model is referenced by %d service model target(s)", e.Count)
 }
 
 // CreateProviderModelWithAutoServiceModel 单事务内创建上游行、补零值并 ensure 自动路由实例。
@@ -347,7 +347,7 @@ func (s *Store) CreateProviderModelWithAutoServiceModel(
 func deleteAutoTargetsForProviderModelTx(tx *gorm.DB, providerModelID uint) error {
 	if err := tx.Where("upstream_id = ? AND auto_created = ?", providerModelID, true).
 		Delete(&AIModelTarget{}).Error; err != nil {
-		return fmt.Errorf("delete auto routing targets: %w", err)
+		return fmt.Errorf("delete auto service model targets: %w", err)
 	}
 	return nil
 }

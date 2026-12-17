@@ -63,7 +63,7 @@ var ErrProviderModelPriceConflict = errors.New("a price for this model already e
 type ProviderModelGroupTargetRefsError struct{ Count int64 }
 
 func (e *ProviderModelGroupTargetRefsError) Error() string {
-	return fmt.Sprintf("provider model group referenced by %d routing target(s)", e.Count)
+	return fmt.Sprintf("provider model group referenced by %d service model target(s)", e.Count)
 }
 
 // findProviderModelGroupTx 以代表行 ID 定位 (provider, model_id) 同组全部行（id 升序）。
