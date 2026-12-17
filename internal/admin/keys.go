@@ -148,7 +148,7 @@ func handleCreateKey(store *model.Store) http.HandlerFunc {
 			Enabled:          true,
 			ExpiresAt:        expiresAt,
 		}
-		// 绑定、限流行与密钥行在同一事务：绑定非法（未知/重复/零值）不得留下孤儿密钥。
+		// 绑定、限流行与密钥行在同一事务：绑定非法（未知/重复/0 与正 ID 混用）不得留下孤儿密钥。
 		if err := store.CreateAPIKeyWithServiceModelsAndRateLimits(
 			r.Context(), key, dto.ToServiceModelIDs(req.Bindings), rateLimitRows,
 		); err != nil {

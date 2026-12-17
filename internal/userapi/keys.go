@@ -58,7 +58,7 @@ type userKeyUpdateRequest struct {
 	MCPServers *[]dto.KeyMCPServerGrant `json:"mcp_servers"`
 }
 
-// handleCreateUserKey 实现 `POST /api/user/keys`：数量上限 → 模型/MCP 授权范围 → 落库的校验顺序。
+// handleCreateUserKey 实现 `POST /api/user/keys`：数量上限 → 通配绑定 403 → 模型/MCP 授权范围 → 落库的校验顺序。
 func handleCreateUserKey(store *model.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		self, ok := currentUser(w, r)

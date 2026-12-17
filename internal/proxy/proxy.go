@@ -816,7 +816,7 @@ func modelAliases(id string, m model.ServiceModel) map[string]any {
 	return aliases
 }
 
-// handleModels 列出该密钥绑定的下游模型（不再注入 auto 伪模型）。
+// handleModels 列出该密钥绑定的下游模型，通配密钥列出全部已启用名称（不再注入 auto 伪模型）。
 func (h *Handler) handleModels(w http.ResponseWriter, r *http.Request) {
 	key := h.authKey(w, r)
 	if key == nil {

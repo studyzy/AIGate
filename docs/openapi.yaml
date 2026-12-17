@@ -3769,7 +3769,8 @@ paths:
       summary: 创建自助密钥
       description: |
         校验顺序：数量上限（`settings.user_key_limit`，默认 5；`0` = 不限，超限 400
-        `key limit reached (limit N)`）→ 模型范围（只能绑定该用户名下任意已有密钥出现过的模型，
+        `key limit reached (limit N)`）→ 通配绑定（`service_model_id: 0` 只允许管理面设置，
+        自助接口以 403 `model not available for this user` 拒绝）→ 模型范围（只能绑定该用户名下任意已有密钥出现过的模型，
         否则 400）→ MCP 授权范围（只能选该用户名下已有密钥已授予的服务器与工具并集，
         否则 403 `mcp server not available for this user` / `mcp tool not available for this user`）
         → 落库。返回 201 与一次性明文 `sk-` token。
@@ -3794,6 +3795,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
@@ -3848,6 +3851,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
     delete:

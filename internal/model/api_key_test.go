@@ -276,7 +276,7 @@ func TestCreateAPIKey_AllModelsBindingExclusive(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			key, _ := newAPIKey(t, owner.ID)
+			key, plain := newAPIKey(t, owner.ID)
 			err := store.CreateAPIKeyWithServiceModels(ctx, key, tt.bindings)
 			if err == nil {
 				t.Fatalf("CreateAPIKeyWithServiceModels(%s) succeeded, want error", tt.name)
@@ -287,7 +287,7 @@ func TestCreateAPIKey_AllModelsBindingExclusive(t *testing.T) {
 			if !model.IsValidationError(err) {
 				t.Fatalf("err = %v, want a validation error (HTTP 400)", err)
 			}
-			if _, err := store.GetAPIKeyByID(ctx, key.ID); !model.IsNotFound(err) {
+			if _, err := store.GetAPIKeyByTokenHash(ctx, model.HashToken(plain)); !model.IsNotFound(err) {
 				t.Fatalf("rejected key should not be persisted: err = %v", err)
 			}
 		})

@@ -712,6 +712,12 @@ func TestKeyBindingsAllModelsExclusiveRejected(t *testing.T) {
 	assertStatus(t, status, http.StatusBadRequest, body)
 	assertExclusiveError(t, body)
 
+	status, body = doRequest(t, srv, http.MethodGet, "/admin/keys", token, nil)
+	assertStatus(t, status, http.StatusOK, body)
+	if list := mustDecode[keyListResp](t, body); len(list.Keys) != 0 {
+		t.Fatalf("rejected create left %d key(s) behind: %+v", len(list.Keys), list.Keys)
+	}
+
 	created := createKey(t, srv, token, ownerID, []map[string]any{{"service_model_id": svc.ID}})
 	status, body = doRequest(t, srv, http.MethodGet, "/admin/keys/"+itoa(created.ID), token, nil)
 	assertStatus(t, status, http.StatusOK, body)
