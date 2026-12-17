@@ -618,11 +618,11 @@ func TestKeyBindingsUseServiceModelIDs(t *testing.T) {
 		t.Fatalf("bindings after replace = %+v, want Bind-B", got)
 	}
 
-	// 校验：未知下游模型、重复、零值都是 400，且不产生半更新。
+	// 校验：未知下游模型、重复、0 与正 ID 混用都是 400，且不产生半更新。
 	bad := [][]map[string]any{
 		{{"service_model_id": 999999}},
 		{{"service_model_id": svcA.ID}, {"service_model_id": svcA.ID}},
-		{{"service_model_id": 0}},
+		{{"service_model_id": 0}, {"service_model_id": svcA.ID}},
 	}
 	for i, bindings := range bad {
 		status, body := doRequest(t, srv, http.MethodPut, "/admin/keys/"+itoa(created.ID), token,

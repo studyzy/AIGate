@@ -14,6 +14,7 @@
 package model_test
 
 import (
+	"strings"
 	"testing"
 
 	"aigate/internal/model"
@@ -71,8 +72,7 @@ func TestCreateAPIKey_WithBindings(t *testing.T) {
 	}
 }
 
-// 绑定校验：零值 ID、重复 ID、引用不存在的下游模型均被拒绝，
-// 且拒绝发生在事务内 —— 密钥不落库。
+// 绑定校验：重复 ID、引用不存在的下游模型均被拒绝，且拒绝时密钥不落库。
 func TestCreateAPIKey_RejectsInvalidBindings(t *testing.T) {
 	store := newTestStore(t)
 	ctx := testCtx()
@@ -84,7 +84,6 @@ func TestCreateAPIKey_RejectsInvalidBindings(t *testing.T) {
 		name     string
 		bindings []uint
 	}{
-		{name: "zero-id", bindings: []uint{0}},
 		{name: "duplicate-id", bindings: []uint{svc.ID, svc.ID}},
 		{name: "missing-service-model", bindings: []uint{999999}},
 	}
@@ -256,5 +255,112 @@ func TestListKeyServiceModelBindings_OnlyEnabled(t *testing.T) {
 	}
 	if len(onlyEnabled) != 1 || onlyEnabled[0].ServiceModelID != enabled.ID {
 		t.Fatalf("onlyEnabled=true = %+v, want only service model %d", onlyEnabled, enabled.ID)
+	}
+}
+
+// 通配哨兵独占：0 不能与正 ID 混用，也不能重复；校验失败时密钥行不落库。
+func TestCreateAPIKey_AllModelsBindingExclusive(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+
+	owner := mustCreateUser(t, store, "owner")
+	svc := mustCreateServiceModel(t, store, "Exclusive-Downstream")
+
+	tests := []struct {
+		name     string
+		bindings []uint
+		wantErr  string
+	}{
+		{name: "zero-with-positive", bindings: []uint{0, svc.ID}, wantErr: "service_model_id 0 must be exclusive"},
+		{name: "duplicate-zero", bindings: []uint{0, 0}, wantErr: "duplicate service model binding: service_model_id 0"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			key, _ := newAPIKey(t, owner.ID)
+			err := store.CreateAPIKeyWithServiceModels(ctx, key, tt.bindings)
+			if err == nil {
+				t.Fatalf("CreateAPIKeyWithServiceModels(%s) succeeded, want error", tt.name)
+			}
+			if !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("err = %q, want containing %q", err.Error(), tt.wantErr)
+			}
+			if !model.IsValidationError(err) {
+				t.Fatalf("err = %v, want a validation error (HTTP 400)", err)
+			}
+			if _, err := store.GetAPIKeyByID(ctx, key.ID); !model.IsNotFound(err) {
+				t.Fatalf("rejected key should not be persisted: err = %v", err)
+			}
+		})
+	}
+}
+
+// []uint{0} 表示「所有模型」：落库一条哨兵行，JOIN 出的展示视图不含哨兵项。
+func TestCreateAPIKey_WithAllModelsBinding(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+
+	owner := mustCreateUser(t, store, "owner")
+	key, _ := mustCreateAPIKey(t, store, owner.ID, 0)
+
+	has, err := store.HasAllModelsBinding(ctx, key.ID)
+	if err != nil {
+		t.Fatalf("HasAllModelsBinding: %v", err)
+	}
+	if !has {
+		t.Fatal("HasAllModelsBinding = false, want true")
+	}
+
+	infos, err := store.ListKeyServiceModelBindings(ctx, key.ID, false)
+	if err != nil {
+		t.Fatalf("ListKeyServiceModelBindings: %v", err)
+	}
+	if len(infos) != 0 {
+		t.Fatalf("bindings = %+v, want none (sentinel has no JOIN row)", infos)
+	}
+}
+
+// ListAllModelsBindingKeyIDs 一次查回持有哨兵的密钥；空入参返回空 map。
+func TestListAllModelsBindingKeyIDs(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+
+	owner := mustCreateUser(t, store, "owner")
+	svc := mustCreateServiceModel(t, store, "Bound-Downstream")
+	wildcard, _ := mustCreateAPIKey(t, store, owner.ID, 0)
+	bound, _ := mustCreateAPIKey(t, store, owner.ID, svc.ID)
+
+	got, err := store.ListAllModelsBindingKeyIDs(ctx, []uint{wildcard.ID, bound.ID})
+	if err != nil {
+		t.Fatalf("ListAllModelsBindingKeyIDs: %v", err)
+	}
+	if len(got) != 1 || !got[wildcard.ID] {
+		t.Fatalf("ListAllModelsBindingKeyIDs = %+v, want only key %d", got, wildcard.ID)
+	}
+
+	empty, err := store.ListAllModelsBindingKeyIDs(ctx, nil)
+	if err != nil {
+		t.Fatalf("ListAllModelsBindingKeyIDs(nil): %v", err)
+	}
+	if len(empty) != 0 {
+		t.Fatalf("ListAllModelsBindingKeyIDs(nil) = %+v, want empty map", empty)
+	}
+}
+
+// ListServiceModelIDsByOwner 的用户级范围并集不含通配哨兵 0。
+func TestListServiceModelIDsByOwner_ExcludesAllModels(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+
+	owner := mustCreateUser(t, store, "owner")
+	svc := mustCreateServiceModel(t, store, "Owner-Downstream")
+	mustCreateAPIKey(t, store, owner.ID, 0)
+	mustCreateAPIKey(t, store, owner.ID, svc.ID)
+
+	ids, err := store.ListServiceModelIDsByOwner(ctx, owner.ID)
+	if err != nil {
+		t.Fatalf("ListServiceModelIDsByOwner: %v", err)
+	}
+	if len(ids) != 1 || ids[0] != svc.ID {
+		t.Fatalf("ListServiceModelIDsByOwner = %+v, want only %d", ids, svc.ID)
 	}
 }

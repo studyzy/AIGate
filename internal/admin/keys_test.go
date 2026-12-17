@@ -134,12 +134,13 @@ func TestCreateKey_Validation(t *testing.T) {
 			},
 		},
 		{
-			name: "zero service model id",
+			name: "all-models binding mixed with positive id",
 			body: map[string]any{
 				"name":    "k",
 				"user_id": ownerID,
 				"bindings": []map[string]any{
 					{"service_model_id": 0},
+					{"service_model_id": svcA.ID},
 				},
 			},
 		},
