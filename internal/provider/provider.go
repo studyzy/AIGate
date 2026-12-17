@@ -169,6 +169,16 @@ type Provider interface {
 	// failure it returns a *ConnectivityError wrapping one of the Err*
 	// sentinels; callers can use errors.Is to classify the failure.
 	CheckConnectivityWithChat(ctx context.Context, apiKey, apiBase, model string) (latency time.Duration, out ProbeOutcome, err error)
+
+	// Embedding sends a non-streaming embeddings request and returns the raw
+	// OpenAI-compatible JSON response body plus parsed usage. Only OpenAI-compatible
+	// embedding providers implement this; the others return ErrEmbeddingNotSupported.
+	Embedding(
+		ctx context.Context,
+		apiKey, apiBase, model string,
+		reqBody []byte,
+		customHeaders map[string]string,
+	) (result *CompletionResult, statusCode int, err error)
 }
 
 // richErrorf 用英文文案替换上游实现里的 i18n 文案，并通过 %w 把 base 保留在

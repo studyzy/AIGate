@@ -857,3 +857,13 @@ func intField(m map[string]interface{}, key string) (int, bool) {
 	}
 	return int(v), true
 }
+
+// Embedding 不支持该协议的嵌入请求（/v1/embeddings 只接受 openai-embeddings 模型）。
+func (p *OpenAIResponsesProvider) Embedding(
+	ctx context.Context,
+	apiKey, apiBase, model string,
+	reqBody []byte,
+	customHeaders map[string]string,
+) (*CompletionResult, int, error) {
+	return nil, 0, ErrEmbeddingNotSupported
+}
