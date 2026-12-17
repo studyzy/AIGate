@@ -302,6 +302,7 @@ func (h *Handler) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 	}
 	sink := newGuardrailSink(w, h.guardrails, pre.meta)
 	sink.ctx = r.Context()
+	sink.SetDetokenizer(h.guardrails.DetokenizerFor(r.Context(), pre.meta, pre.producedTokens))
 	h.forwardChatWithFallback(sink, r, key, resolved, reqBody, modifiedBody, isStreaming, start, KindChat)
 	_ = sink.Commit(newChatResponseSurface)
 }
@@ -855,7 +856,7 @@ func (h *Handler) checkQuota(
 // 随后并入 modelAliases 的别名超集（name/display_name/context_length/max_input_tokens/
 // input/input_modalities/output_modalities/mode/effort/supported_reasoning_levels/reasoning），
 // 供各家下游 Agent 读取；这些别名是同一份真值的投影，与上面四个字段不冲突。
-func modelEntry(id string, created int64, m model.AIModel) map[string]any {
+func modelEntry(id string, created int64, m model.AIModel, mode string) map[string]any {
 	entry := map[string]any{
 		"id":       id,
 		"object":   "model",
@@ -878,7 +879,7 @@ func modelEntry(id string, created int64, m model.AIModel) map[string]any {
 	} else {
 		entry["effort_levels"] = nil
 	}
-	for key, value := range modelAliases(id, m) {
+	for key, value := range modelAliases(id, m, mode) {
 		entry[key] = value
 	}
 	return entry
@@ -890,13 +891,16 @@ func modelEntry(id string, created int64, m model.AIModel) map[string]any {
 // 每行都发；能力派生字段在真值未配置时省略，不补 null / 空数组 / 空对象。
 // max_input_tokens 是派生的输入上限（context_window - max_output_tokens），不是上游透传值，
 // 结果非正时省略；context_window 语义为输入与输出 token 合计，context_length 与它同值。
-func modelAliases(id string, m model.AIModel) map[string]any {
+func modelAliases(id string, m model.AIModel, mode string) map[string]any {
 	name := m.DisplayName
 	if name == "" {
 		name = m.Name
 	}
 	if name == "" {
 		name = id
+	}
+	if mode == "" {
+		mode = "chat"
 	}
 	input := []string{"text"}
 	if m.SupportsImage {
@@ -908,7 +912,7 @@ func modelAliases(id string, m model.AIModel) map[string]any {
 		"input":             input,
 		"input_modalities":  input,
 		"output_modalities": []string{"text"},
-		"mode":              "chat",
+		"mode":              mode,
 	}
 	if m.ContextWindow > 0 {
 		aliases["context_length"] = m.ContextWindow
@@ -979,15 +983,46 @@ func (h *Handler) handleModels(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// 下游行不保存上游协议，mode 由候选上游（up 行）的协议族推导；一次批量查询避免 N+1。
+	ids := make([]uint, 0, len(infos))
+	for _, m := range infos {
+		if m.Name != "" {
+			ids = append(ids, m.ID)
+		}
+	}
+	protocols, err := h.store.ServiceModelProtocols(r.Context(), ids)
+	if err != nil {
+		slog.Error("list service model protocols failed", "error", err, "key_id", key.ID)
+		httpx.WriteError(w, http.StatusInternalServerError, msgInternalError)
+		return
+	}
 	data := make([]map[string]any, 0, len(infos))
 	created := time.Now().Unix()
 	for _, m := range infos {
 		if m.Name == "" {
 			continue
 		}
-		data = append(data, modelEntry(m.Name, created, m))
+		data = append(data, modelEntry(m.Name, created, m, modeForProtocols(protocols[m.ID])))
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
+}
+
+// modeForProtocols 把下游模型候选上游协议列表映射为 /v1/models 的 mode：
+// 任一候选属嵌入族 → "embedding"；否则任一属决策族 → "decisions"；否则 "chat"（含无候选）。
+func modeForProtocols(protocols []string) string {
+	hasDecision := false
+	for _, p := range protocols {
+		switch provider.ProtocolFamily(p) {
+		case provider.FamilyEmbedding:
+			return "embedding"
+		case provider.FamilyDecision:
+			hasDecision = true
+		}
+	}
+	if hasDecision {
+		return "decisions"
+	}
+	return "chat"
 }
 
 // writeQuotaExceeded 写出配额超限响应：按配置的状态码（默认 429）+ Retry-After 头；
