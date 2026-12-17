@@ -249,9 +249,9 @@ func buildFallbackChain(primary *model.Resolved, fallbacks []*model.Resolved, in
 		if fb == nil || fb.ProviderModelID == primary.ProviderModelID {
 			continue
 		}
-		if provider.IsDecisionModelType(fb.ModelType) {
+		if provider.ProtocolFamily(fb.ModelType) != provider.ProtocolFamily(primary.ModelType) {
 			chain.skipped = append(chain.skipped, fallbackCandidate{
-				resolved: fb, reason: "decision protocol model",
+				resolved: fb, reason: "protocol family mismatch",
 			})
 			continue
 		}

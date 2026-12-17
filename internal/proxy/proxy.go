@@ -47,6 +47,8 @@ const (
 	KindChat IngressKind = iota
 	// KindDecision 覆盖 /v1/decisions 与 /v1/systemone：只保留决策协议模型。
 	KindDecision
+	// KindEmbedding 覆盖 /v1/embeddings：只保留嵌入协议模型。
+	KindEmbedding
 )
 
 // maxRoutingDepth 是 down 候选递归解析的深度上限：超过它返回 ErrRoutingDepth（400）。

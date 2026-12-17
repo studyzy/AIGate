@@ -32,36 +32,62 @@ import (
 	"aigate/internal/provider"
 )
 
-// candidatesForKind 按入口 kind 过滤候选：chat/Responses 排除决策协议模型，
-// 决策入口只保留决策协议模型，两者互为补集。
+// candidatesForKind 按入口 kind 过滤候选：三种入口族互斥（chat / decision / embedding）。
+// chat/Responses 排除决策与嵌入协议模型；决策入口只保留决策协议模型；嵌入入口只保留嵌入协议模型。
 //
-// down 候选（IsDownstream=true、ModelType 为空串）不是决策协议：IsDecisionModelType("")
-// 为 false，因此 down 候选按 chat 候选保留、在决策入口被丢弃——递归解析后它自己的
-// 候选集再按 kind 过滤，入口协议口径一致。
+// down 候选（IsDownstream=true、ModelType 为空串）不承载协议族：按 chat 候选保留，
+// 在决策/嵌入入口被丢弃——递归解析后它自己的候选集再按 kind 过滤，入口协议口径一致。
 func candidatesForKind(pool []model.Candidate, kind IngressKind) []model.Candidate {
 	out := make([]model.Candidate, 0, len(pool))
 	for _, c := range pool {
-		isDecision := !c.IsDownstream && provider.IsDecisionModelType(c.ModelType)
-		if (kind == KindDecision) != isDecision {
+		if c.IsDownstream {
+			if kind == KindChat {
+				out = append(out, c)
+			}
 			continue
 		}
-		out = append(out, c)
+		if protocolMatchesKind(provider.ProtocolFamily(c.ModelType), kind) {
+			out = append(out, c)
+		}
 	}
 	return out
 }
 
+// protocolMatchesKind 判定某个协议族是否属于入口 kind 的候选口径。
+func protocolMatchesKind(family string, kind IngressKind) bool {
+	switch kind {
+	case KindDecision:
+		return family == provider.FamilyDecision
+	case KindEmbedding:
+		return family == provider.FamilyEmbedding
+	default:
+		return family == provider.FamilyChat
+	}
+}
+
 // candidatesKind 从候选集推断入口种类（预览契约里没有 kind 参数）：
-// 全为决策协议时按决策入口预览，其余按 chat 入口，与线上链的互补过滤口径一致。
+// 全为决策协议时按决策入口预览、全为嵌入协议时按嵌入入口预览，其余按 chat 入口，
+// 与线上链的互斥过滤口径一致。
 func candidatesKind(pool []model.Candidate) IngressKind {
 	if len(pool) == 0 {
 		return KindChat
 	}
-	for _, c := range pool {
-		if !provider.IsDecisionModelType(c.ModelType) {
-			return KindChat
+	all := func(family string) bool {
+		for _, c := range pool {
+			if c.IsDownstream || provider.ProtocolFamily(c.ModelType) != family {
+				return false
+			}
 		}
+		return true
 	}
-	return KindDecision
+	switch {
+	case all(provider.FamilyDecision):
+		return KindDecision
+	case all(provider.FamilyEmbedding):
+		return KindEmbedding
+	default:
+		return KindChat
+	}
 }
 
 // estimateTokens 是请求规模的粗略估算：按 UTF-8 字符数除以 4。
