@@ -203,14 +203,33 @@ const matchTargetsSelect = "ai_model_targets.priority AS priority, ai_model_targ
 // 「档命中」= 该 scope 存在命中此密钥的边（不论 enabled）；命中即定档，
 // 档内无可用候选返回 ErrNoUsableTarget，不再降档。
 func (s *Store) MatchTargets(ctx context.Context, routerID uint, key *APIKey) ([]Candidate, error) {
+	return s.matchTargets(ctx, routerID, key, false)
+}
+
+// MatchGlobalTargets 是递归路由（down 候选）用到的候选查询：只考虑 global 作用域，
+// 不按请求密钥匹配 key/user/group 级边。
+//
+// 递归到的 down 候选不经过密钥绑定校验；若仍按请求密钥匹配 key/user 级边，等于把
+// 「未绑定该下游的密钥也能命中其 key 级路由」的权限漏洞打开（Spec：递归到的 down
+// 候选不再查密钥权限）。因此递归跳转固定只看 global 档。
+func (s *Store) MatchGlobalTargets(ctx context.Context, routerID uint) ([]Candidate, error) {
+	return s.matchTargets(ctx, routerID, nil, true)
+}
+
+// matchTargets 是 MatchTargets / MatchGlobalTargets 的公共实现；globalOnly=true 时
+// 跳过 key/user/group 档，只在 global 档里取候选。
+func (s *Store) matchTargets(ctx context.Context, routerID uint, key *APIKey, globalOnly bool) ([]Candidate, error) {
 	edges, err := s.ListAIModelTargets(ctx, routerID)
 	if err != nil {
 		return nil, err
 	}
 	for _, scope := range targetScopesBySpecificity() {
+		if globalOnly && scope != RouterScopeGlobal {
+			continue
+		}
 		var ids []uint
 		for _, t := range edges {
-			if t.Scope == scope && TargetsMatchScope(t, key) {
+			if t.Scope == scope && (globalOnly || TargetsMatchScope(t, key)) {
 				ids = append(ids, t.ID)
 			}
 		}

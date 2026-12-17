@@ -585,7 +585,7 @@ func (h *Handler) forwardAnthropicWithFallback(
 	inboundHeaders map[string]string,
 ) {
 	ctx := r.Context()
-	chain := h.fallbackChainFor(ctx, primary, openAIBody)
+	chain := h.fallbackChainFor(ctx, key, primary, openAIBody)
 	tried := map[uint]bool{}
 	sel := &fallbackSelection{}
 	st := rateLimitStateFromContext(ctx)

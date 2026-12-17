@@ -377,6 +377,8 @@ func (s *Store) ResolveUpstreamByID(ctx context.Context, id uint) (*Resolved, er
 // ResolveProviderModelByID 是 ResolveUpstreamByID 的兼容别名（Task 5 前供既有调用点）。
 //
 // Deprecated: 新代码用 ResolveUpstreamByID。
+// TODO(Task 5): 把 proxy/router_resolve.go 的 Decide 与 internal/guardrail/internalcall.go 的
+// 调用点替换为 ResolveUpstreamByID（或按新语义处理），然后删除这个别名。
 func (s *Store) ResolveProviderModelByID(ctx context.Context, id uint) (*Resolved, error) {
 	return s.ResolveUpstreamByID(ctx, id)
 }

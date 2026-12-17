@@ -475,3 +475,82 @@ func TestResolveDepthLimitFails(t *testing.T) {
 		t.Fatalf("upstream calls = %d, want 0 on a depth overflow", got)
 	}
 }
+
+// TestResolveFallbackReachesDownCandidate：外层候选 [upA(启用 fallback 且失败), downB]，
+// upA 失败后兜底链必须能把 downB 递归解析成它自己的 up 目标并实际打到它。
+func TestResolveFallbackReachesDownCandidate(t *testing.T) {
+	e, upA, upB := newResilienceEnv(t, failAll(http.StatusServiceUnavailable, "primary down"), failThenSucceed(0, 0))
+	pm := mustCreateProviderModel(t, e.store, withCompat(newProviderModel("primary-up", upA.URL()),
+		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn})))
+	backup := mustCreateProviderModel(t, e.store, newProviderModel("backup-up", upB.URL()))
+
+	downB := mustCreateDown(t, e.store, "down-b")
+	mustAddTarget(t, e.store, downB.ID, backup.ID, 0)
+	outer := mustAddCandidateService(t, e.store, "outer-svc")
+	mustAddTarget(t, e.store, outer.ID, pm.ID, 0)
+	mustAddTarget(t, e.store, outer.ID, downB.ID, 1)
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+	mustBindServiceModels(t, e.store, key.ID, outer.ID)
+
+	resp := e.postChat(t, token, reqWithModel("outer-svc"), nil)
+	assertStatus(t, resp, http.StatusOK)
+	if got := resp.Header.Get("X-AIGate-Fallback-Model"); got != "backup-up" {
+		t.Fatalf("X-AIGate-Fallback-Model = %q, want backup-up (down fallback must resolve to its up target)", got)
+	}
+	_ = readBody(t, resp)
+	if upB.CallsFor("backup-up") != 1 {
+		t.Fatalf("downB's up calls = %d, want 1", upB.CallsFor("backup-up"))
+	}
+}
+
+// TestResolveRecursiveHopIgnoresKeyScopedEdge：递归到 downB 时不按请求密钥匹配 key 级边，
+// 只看 global 档；否则未绑定 downB 的密钥也能通过 downB 的 key 级边转发。
+func TestResolveRecursiveHopIgnoresKeyScopedEdge(t *testing.T) {
+	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
+	keyScopedUp := mustCreateProviderModel(t, e.store, newProviderModel("key-scoped-up", e.upstream.URL))
+	globalUp := mustCreateProviderModel(t, e.store, newProviderModel("global-up", e.upstream.URL))
+
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+	downB := mustCreateDown(t, e.store, "down-b")
+	// key 级边优先级更高，但递归跳转必须忽略它。
+	kt := &model.AIModelTarget{
+		RouterID: downB.ID, UpstreamID: keyScopedUp.ID,
+		Scope: model.RouterScopeKey, ScopeID: key.ID, Priority: 0, Enabled: true,
+	}
+	if err := e.store.CreateAIModelTarget(ctx(), kt); err != nil {
+		t.Fatalf("create key-scoped target: %v", err)
+	}
+	mustAddTarget(t, e.store, downB.ID, globalUp.ID, 1)
+
+	downA := mustCreateDown(t, e.store, "down-a")
+	mustAddTarget(t, e.store, downA.ID, downB.ID, 0)
+	mustBindServiceModels(t, e.store, key.ID, downA.ID)
+
+	resp := e.postChat(t, token, reqWithModel("down-a"), nil)
+	assertStatus(t, resp, http.StatusOK)
+	_ = readBody(t, resp)
+	if got := e.rec.Body()["model"]; got != "global-up" {
+		t.Fatalf("upstream model = %v, want global-up (key-scoped edge must be ignored on recursive hop)", got)
+	}
+}
+
+// TestResolveEmptyDownCandidateFallsThrough：外层 [downB(无可用候选), upP] 应跳过空的 down 候选，
+// 用 upP 成功，而不是整单 400。
+func TestResolveEmptyDownCandidateFallsThrough(t *testing.T) {
+	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
+	upP := mustCreateProviderModel(t, e.store, newProviderModel("fallthrough-up", e.upstream.URL))
+	downB := mustCreateDown(t, e.store, "down-empty")
+
+	outer := mustAddCandidateService(t, e.store, "outer-empty")
+	mustAddTarget(t, e.store, outer.ID, downB.ID, 0)
+	mustAddTarget(t, e.store, outer.ID, upP.ID, 1)
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+	mustBindServiceModels(t, e.store, key.ID, outer.ID)
+
+	resp := e.postChat(t, token, reqWithModel("outer-empty"), nil)
+	assertStatus(t, resp, http.StatusOK)
+	_ = readBody(t, resp)
+	if got := e.rec.Body()["model"]; got != "fallthrough-up" {
+		t.Fatalf("upstream model = %v, want fallthrough-up (empty down candidate must fall through)", got)
+	}
+}

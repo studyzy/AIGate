@@ -318,7 +318,7 @@ func (h *Handler) forwardChatWithFallback(
 	start time.Time,
 ) {
 	ctx := r.Context()
-	chain := h.fallbackChainFor(ctx, primary, reqBody)
+	chain := h.fallbackChainFor(ctx, key, primary, reqBody)
 	tried := map[uint]bool{}
 	sel := &fallbackSelection{}
 	st := rateLimitStateFromContext(ctx)
@@ -523,13 +523,14 @@ func (h *Handler) chatAttempt(
 // fallbackChainFor 组装本次请求的 fallback 候选链；未开启 fallback 时只含 primary。
 func (h *Handler) fallbackChainFor(
 	ctx context.Context,
+	key *model.APIKey,
 	primary *model.Resolved,
 	reqBody map[string]any,
 ) fallbackChain {
 	if !fallbackEnabled(primary) {
 		return fallbackChain{targets: []*model.Resolved{primary}}
 	}
-	chain := buildFallbackChain(primary, h.resolveFallbacks(ctx, primary), estimateInputTokens(reqBody))
+	chain := buildFallbackChain(primary, h.resolveFallbacks(ctx, key, primary, reqBody), estimateInputTokens(reqBody))
 	for _, skipped := range chain.skipped {
 		slog.Info("fallback candidate skipped",
 			"model", skipped.resolved.ModelID, "reason", skipped.reason)
@@ -684,7 +685,15 @@ func (h *Handler) resolveRouter(
 	depth int,
 	path map[uint]bool,
 ) (*model.Resolved, autoCause, error) {
-	pool, err := h.store.MatchTargets(ctx, router.ID, key)
+	// 递归跳转（depth>0）只看 global 作用域：递归到的 down 候选不经过密钥绑定校验，
+	// 按请求密钥匹配 key/user 级边会绕过「密钥必须绑定该下游」的权限口径（见 MatchGlobalTargets）。
+	var pool []model.Candidate
+	var err error
+	if depth > 0 {
+		pool, err = h.store.MatchGlobalTargets(ctx, router.ID)
+	} else {
+		pool, err = h.store.MatchTargets(ctx, router.ID, key)
+	}
 	if err != nil {
 		return nil, "", err
 	}
@@ -747,8 +756,9 @@ func (h *Handler) resolveRouter(
 				result.Cause = string(subCause)
 				break
 			}
-			if errors.Is(rerr, model.ErrCredentialUnavailable) {
-				slog.Warn("candidate credential unavailable, advancing to next candidate",
+			if errors.Is(rerr, model.ErrCredentialUnavailable) || errors.Is(rerr, model.ErrNoUsableTarget) {
+				// 子 down 候选无可解析目标（全部禁用/被过滤）与凭据不可用同口径：跳过它看外层下一候选。
+				slog.Warn("downstream candidate unresolvable, advancing to next candidate",
 					"error", rerr, "service_model_id", router.ID, "downstream_id", c.DownstreamID)
 				continue
 			}
