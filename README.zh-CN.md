@@ -146,7 +146,7 @@ AIGate 由 [ClawPro](https://cloud.tencent.com/document/product/213/129156)
   `-webhook-delivery-retention-days` 的记录会被自动清理，默认 7 天）。
 - **管理面 API** —— `/admin/*` 下提供模型、凭据、密钥、用户、分组、设置、webhook、
   导入与用量查询；仅 Bearer 鉴权，界面在 `/ui/` 管理台。
-- **MCP 网关** —— 可选开启（`-mcp-enabled`，默认关闭）：把上游 MCP 服务器聚合成
+- **MCP 网关** —— 始终启用（无单独开关）：把上游 MCP 服务器聚合成
   `/mcp` 与 `/mcp/{name}` 端点，以 `sk-` 密钥鉴权，按密钥授权服务器与工具，工具名带
   服务器前缀，调用写入 `mcp_tool_calls` 审计表（不记正文与凭据明文）；支持 Streamable
   HTTP 与旧版 SSE，管理面 `/admin/mcp/servers` 与 WebUI 页维护注册表，见

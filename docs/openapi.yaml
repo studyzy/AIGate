@@ -11,7 +11,7 @@ info:
     - **管理面** `/admin/*`：以 `role=admin` 用户的访问 token（`gk-…`）经 `Authorization: Bearer` 鉴权。
     - **用户面** `/api/user/*`：任意启用用户（`user` / `admin`）的访问 token 均可访问，`user` 角色强制行级隔离到本人。
     - **MCP 面** `/mcp/*`：以数据面密钥（`sk-…`）经 `x-api-key`（优先）或 `Authorization: Bearer` 鉴权；
-      仅在 `-mcp-enabled=true` 时注册，默认关闭时全部 MCP 路径返回 404。工具目录由密钥级授权收窄。
+      始终注册；未登记任何上游服务器时服务器列表为空。工具目录由密钥级授权收窄。
     - **健康检查** `/healthz`：无需鉴权。
     - **构建信息** `/version`：无需鉴权，返回版本号、commit、构建时间与进程启动时间。
 
@@ -36,7 +36,7 @@ tags:
   - name: user
     description: 用户面（本人身份与用量）
   - name: mcp
-    description: MCP 面（`sk-` 数据面密钥；`-mcp-enabled=true` 时才注册）
+    description: MCP 面（`sk-` 数据面密钥；始终注册）
 
 servers:
   - url: http://127.0.0.1:8080
@@ -118,8 +118,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-        '404':
-          description: '`-mcp-enabled=false`（默认）时整段 MCP 路由未注册'
     get:
       tags: [mcp]
       summary: 聚合 MCP 端点的 SSE 流（Streamable HTTP）
@@ -173,7 +171,7 @@ paths:
     get:
       tags: [mcp]
       summary: MCP 面开关探测（免鉴权）
-      description: 只回布尔开关，不含目录或授权信息；`-mcp-enabled=false` 时该路径不存在（404）。
+      description: 只回布尔开关，不含目录或授权信息。
       security: []
       responses:
         '200':

@@ -168,7 +168,7 @@ access are defaults, not add-ons. The full story is in
   after `-webhook-delivery-retention-days`, default 7 days).
 - **Admin API** — models, credentials, keys, users, groups, settings, webhooks,
   import, and usage queries under `/admin/*`; Bearer-only, no frontend.
-- **MCP gateway** — opt-in (`-mcp-enabled`, off by default): aggregates upstream
+- **MCP gateway** — always enabled (no separate switch): aggregates upstream
   MCP servers into `/mcp` and `/mcp/{name}` endpoints, authenticated with `sk-`
   keys and scoped by per-key server/tool grants, with server-prefixed tool names
   and an `mcp_tool_calls` audit table that stores no bodies or credential

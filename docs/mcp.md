@@ -1,12 +1,11 @@
 # MCP gateway
 
-The MCP gateway is an **opt-in capability** (a site-level switch, not a plugin chain). It
+The MCP gateway is **always enabled** (not a plugin chain). With no upstream MCP servers
+registered, the MCP routes are still served and simply expose an empty server list. It
 aggregates upstream MCP servers registered on the admin plane into a downstream MCP endpoint:
 authentication with the same data-plane `sk-…` key, per-key server/tool grants, server-prefixed
-tool names, per-request session-ownership checks, and an audit row for every tool call. It is
-**off by default**: with `-mcp-enabled=false` (the default) none of the `/mcp*` or
-`/admin/mcp/*` routes are registered (404), and the existing LLM data plane is unchanged.
-Enabling it requires no extra service, but an existing MySQL instance needs the incremental
+tool names, per-request session-ownership checks, and an audit row for every tool call.
+It requires no extra service, but an existing MySQL instance needs the incremental
 schema script.
 
 This document is the source of truth for capabilities, client setup examples and
@@ -20,7 +19,6 @@ are in [deploy.md](deploy.md); the console page is described in
 
 | Flag | Environment variable | Default | Notes |
 |------|----------------------|---------|-------|
-| `-mcp-enabled` | `AIGATE_MCP_ENABLED` | `false` | Site-level switch; with `false` no MCP route is registered. |
 | `-mcp-call-retention-days` | `AIGATE_MCP_CALL_RETENTION_DAYS` | `30` | Days to retain `mcp_tool_calls` rows (`0` = keep forever); must be >= 0 and <= 36500. |
 
 Precedence is flag > environment variable > default. The full configuration table is in
@@ -31,15 +29,15 @@ session periodically. The tool catalog caches for 60 seconds by default (shorter
 and a single `tools/list` is capped at 2000 tools (truncated and marked in
 `_meta["aigate/truncated"]`).
 
-## Enabling it
+## Getting started
 
 1. **Create the tables**: a fresh install only needs `sql/init.sql` (it already contains every
    table); an existing MySQL instance runs `sql/20261214-mcp-gateway.sql`. That script contains
    only `CREATE TABLE IF NOT EXISTS` and **can be re-run**, unlike the other four incremental
    scripts. SQLite gets them from AutoMigrate at startup.
-2. **Flip the switch**: restart with `-mcp-enabled=true` (or `AIGATE_MCP_ENABLED=true`).
-   `GET /mcp/enabled` then returns `{"enabled": true}` without authentication — a boolean only,
-   never a catalog or grant information.
+2. **Check the routes**: once the gateway is running, `GET /mcp/enabled` returns
+   `{"enabled": true}` without authentication — a boolean only, never a catalog or grant
+   information.
 3. **Register upstream servers**: `POST /admin/mcp/servers`, creating a credential first if
    `auth_mode=credential` is needed. `POST /admin/mcp/servers/test` probes an unsaved form and
    `POST /admin/mcp/servers/{id}/test` a saved server;

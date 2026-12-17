@@ -31,9 +31,9 @@ import (
 	"aigate/internal/proxy"
 )
 
-// newDeploymentMux 复刻 run() 的装配顺序：先注册数据面，再按站点开关装配 MCP 与管理面，
+// newDeploymentMux 复刻 run() 的装配顺序：先注册数据面，再装配 MCP 与管理面，
 // 最后挂上根路径兜底；返回真实 mux 供 httptest 逐路径断言。
-func newDeploymentMux(t *testing.T, enabled bool) *http.ServeMux {
+func newDeploymentMux(t *testing.T) *http.ServeMux {
 	t.Helper()
 
 	store, err := model.Open(model.DBTypeSQLite, filepath.Join(t.TempDir(), "deploy.db"))
@@ -51,10 +51,10 @@ func newDeploymentMux(t *testing.T, enabled bool) *http.ServeMux {
 	usage := proxy.NewUsageWriter(store, 16, billing.NewEngine(src, time.UTC))
 	proxy.NewHandler(store, usage, 429).Register(mux)
 
-	cfg := &config.Config{MCPEnabled: enabled, MCPCallRetentionDays: 30}
+	cfg := &config.Config{MCPCallRetentionDays: 30}
 	gw, err := registerMCPGateway(context.Background(), mux, store, src, nil, cfg, nil)
 	if err != nil {
-		t.Fatalf("registerMCPGateway(enabled=%v): %v", enabled, err)
+		t.Fatalf("registerMCPGateway: %v", err)
 	}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -77,44 +77,9 @@ func deploymentRequest(t *testing.T, mux *http.ServeMux, method, target string) 
 	return rec
 }
 
-// TestDisabledDeploymentNoMCPRoutes 核对默认关闭时不新增任何 MCP 路由，数据面鉴权行为不变。
-func TestDisabledDeploymentNoMCPRoutes(t *testing.T) {
-	mux := newDeploymentMux(t, false)
-
-	for _, tc := range []struct {
-		method, target string
-	}{
-		{"GET", "/mcp"},
-		{"POST", "/mcp"},
-		{"DELETE", "/mcp"},
-		{"GET", "/mcp/enabled"},
-		{"GET", "/mcp/sse"},
-		{"POST", "/mcp/sse"},
-		{"GET", "/mcp/alpha"},
-	} {
-		rec := deploymentRequest(t, mux, tc.method, tc.target)
-		if rec.Code != http.StatusNotFound {
-			t.Errorf("%s %s = %d, want 404", tc.method, tc.target, rec.Code)
-		}
-	}
-
-	// 既有 LLM 数据面：无 sk- 密钥仍按原口径 401。
-	rec := deploymentRequest(t, mux, "POST", "/v1/chat/completions")
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("POST /v1/chat/completions = %d, want 401", rec.Code)
-	}
-	var body map[string]json.RawMessage
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-		t.Fatalf("decode error body: %v", err)
-	}
-	if _, ok := body["error"]; !ok {
-		t.Errorf("POST /v1/chat/completions body = %s, want {\"error\":{...}}", rec.Body.String())
-	}
-}
-
-// TestEnabledDeploymentRegistersRoutes 核对启用后下游路由确实挂上，且 /mcp/enabled 只回布尔开关。
-func TestEnabledDeploymentRegistersRoutes(t *testing.T) {
-	mux := newDeploymentMux(t, true)
+// TestDeploymentRegistersMCPRoutes 核对 MCP 路由始终挂上，且 /mcp/enabled 只回布尔开关。
+func TestDeploymentRegistersMCPRoutes(t *testing.T) {
+	mux := newDeploymentMux(t)
 
 	rec := deploymentRequest(t, mux, "GET", "/mcp/enabled")
 	if rec.Code != http.StatusOK {

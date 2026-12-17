@@ -442,41 +442,36 @@ func TestLoad_CallbackOptions(t *testing.T) {
 	}
 }
 
-// MCP 网关的两个配置项默认关闭/30 天（design §8.13）。
+// MCP 网关调用记录保留期默认 30 天（design §8.13）；MCP 路由始终装配，不再有开关。
 func TestConfigMCPDefaults(t *testing.T) {
 	// 显式清空相关环境变量，避免外部 env 干扰默认值断言。
-	t.Setenv("AIGATE_MCP_ENABLED", "")
 	t.Setenv("AIGATE_MCP_CALL_RETENTION_DAYS", "")
 	cfg, err := config.Load(nil)
 	if err != nil {
 		t.Fatalf("Load(nil) 失败：%v", err)
-	}
-	if cfg.MCPEnabled {
-		t.Fatalf("默认 MCPEnabled = true，want false")
 	}
 	if cfg.MCPCallRetentionDays != 30 {
 		t.Fatalf("默认 MCPCallRetentionDays = %d，want 30", cfg.MCPCallRetentionDays)
 	}
 }
 
-// 两项 MCP 配置遵循 flag > env > 默认（design §8.13）。
-func TestConfigMCPEnvAndFlag(t *testing.T) {
-	t.Setenv("AIGATE_MCP_ENABLED", "true")
+// MCP 调用记录保留期遵循 flag > env > 默认（design §8.13）。
+func TestConfigMCPRetentionEnvAndFlag(t *testing.T) {
 	t.Setenv("AIGATE_MCP_CALL_RETENTION_DAYS", "90")
 	cfg, err := config.Load(nil)
 	if err != nil {
 		t.Fatalf("Load(nil) 失败：%v", err)
 	}
-	if !cfg.MCPEnabled || cfg.MCPCallRetentionDays != 90 {
-		t.Fatalf("env 未生效：enabled=%v retention=%d", cfg.MCPEnabled, cfg.MCPCallRetentionDays)
+	if cfg.MCPCallRetentionDays != 90 {
+		t.Fatalf("env 未生效：retention=%d", cfg.MCPCallRetentionDays)
 	}
 
-	cfg, err = config.Load([]string{"-mcp-enabled=false", "-mcp-call-retention-days", "0"})
+	cfg, err = config.Load([]string{"-mcp-call-retention-days", "0"})
 	if err != nil {
 		t.Fatalf("Load(flags) 失败：%v", err)
 	}
-	if cfg.MCPEnabled || cfg.MCPCallRetentionDays != 0 {
-		t.Fatalf("flag 未覆盖 env：enabled=%v retention=%d", cfg.MCPEnabled, cfg.MCPCallRetentionDays)
+	if cfg.MCPCallRetentionDays != 0 {
+		t.Fatalf("flag 未覆盖 env：retention=%d", cfg.MCPCallRetentionDays)
 	}
 }
 

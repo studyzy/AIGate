@@ -111,7 +111,6 @@ schema 执行。唯一适用于 0.4.0 MySQL schema 的增量脚本是自动服�
 | `-callback` | `AIGATE_CALLBACK` | `none` | 日志回调实现：`none`（默认，关闭）、`langfuse` 或 `langfuse_otel`；未知名字在启动阶段拒绝。 |
 | `-callback-config` | `AIGATE_CALLBACK_CONFIG` | （空） | 内联 JSON 对象，原样交给回调插件；非空时必须是合法 JSON 对象。 |
 | `-callback-config-file` | `AIGATE_CALLBACK_CONFIG_FILE` | （空） | JSON 配置文件路径，优先于 `-callback-config`；**Langfuse 凭据请放这里**。 |
-| `-mcp-enabled` | `AIGATE_MCP_ENABLED` | `false` | MCP 网关站点级开关。默认关闭：整段 `/mcp*` 与 `/admin/mcp/*` 路由都不注册（404）；开启见 [docs/mcp.zh-CN.md](mcp.zh-CN.md)。 |
 | `-mcp-call-retention-days` | `AIGATE_MCP_CALL_RETENTION_DAYS` | `30` | `mcp_tool_calls` 审计行的保留天数（`0` = 永久保留）；启动时清理一次、此后每小时清理；须 >= 0 且 <= 36500。 |
 
 请求日志插件**默认关闭**；核心存储 schema 未变，启用**不需要 SQL 迁移**。实现专属配置
@@ -415,13 +414,13 @@ mysql -u... -p dbname < sql/20261214-mcp-gateway.sql         # MCP 三张表：m
 五个脚本都只加列/建表、不重写已有数据，可以在线执行、无需停机；存量模型行为与升级前一致，
 直到有人在管理面配置新字段。Responses 有状态调用所需的 `response_states` 表在 SQLite 由
 AutoMigrate 创建，MySQL 侧已包含在 `sql/init.sql` 中——比它更早的实例请先补导入该脚本。
-MCP 面还需显式开启 `-mcp-enabled=true`（默认 `false`），建表本身不会注册任何 MCP 路由。
+MCP 面路由始终注册，没有单独开关；未登记任何上游服务器时列表为空。
 
-**即使保持 `-mcp-enabled=false`，升级也必须先执行第 5 个增量脚本。** 本版本的既有密钥管理
+**升级必须先执行第 5 个增量脚本。** 本版本的既有密钥管理
 接口会读 `api_key_mcp_servers`：`dto.BuildKeyResponse` / `ListKeyResponses` 调
 `ListMCPServers`，凭据删除调 `CountMCPCredentialRefs`。存量 MySQL 未执行
 `sql/20261214-mcp-gateway.sql` 时，既有密钥 CRUD/列表与凭据删除接口会直接 500。
-启动新二进制前请按顺序执行完五个脚本；开关只控制 MCP 路由是否注册。
+启动新二进制前请按顺序执行完五个脚本。
 
 数据面请求体上限是启动参数而非表结构：`-max-request-body-mb` 默认 200，只作用于 `/v1/*`。
 

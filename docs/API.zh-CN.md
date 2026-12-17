@@ -15,7 +15,7 @@ Tencent Cloud AIGate 是自托管的 LLM API 网关。对外提供五个层面�
 | 数据面 | `/v1/*` | `Authorization: Bearer <token>`；`/v1/messages` 另接受 `x-api-key` | 数据面密钥（`sk-…`） |
 | 管理面 | `/admin/*` | `Authorization: Bearer <token>` | `role=admin` 用户的访问 token（`gk-…`） |
 | 用户面 | `/api/user/*` | `Authorization: Bearer <token>` | 任意启用用户的访问 token（`gk-…`） |
-| MCP 面 | `/mcp/*` | `x-api-key`（优先）或 `Authorization: Bearer <token>` | 数据面密钥（`sk-…`），仅 `-mcp-enabled=true` 时注册 |
+| MCP 面 | `/mcp/*` | `x-api-key`（优先）或 `Authorization: Bearer <token>` | 数据面密钥（`sk-…`） |
 | 健康检查 | `/healthz` | 无 | — |
 | 构建信息 | `/version` | 无 | — |
 
@@ -2648,8 +2648,7 @@ JSON 对象。凭据类头一律不入库。
 ### 3.13 MCP 服务器
 
 管理面登记上游 MCP 服务器、探测连通性并读取工具目录。全部挂在既有 `/admin/` 子树下，
-只在 `-mcp-enabled=true` 时注册；关闭时 `/admin/mcp/*` 与 `/mcp*` 一律 404。管理面仍用
-`role=admin` 的 `gk-…` token，与下游 MCP 面的 `sk-…` 密钥鉴权互不相干。
+始终注册。管理面仍用 `role=admin` 的 `gk-…` token，与下游 MCP 面的 `sk-…` 密钥鉴权互不相干。
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
@@ -3098,8 +3097,7 @@ curl -X POST http://127.0.0.1:8080/api/user/keys \
 ## 5. MCP 面
 
 MCP 面把管理面登记的上游 MCP 服务器聚合成带鉴权、密钥级授权与工具调用审计的下游
-MCP 端点。**默认关闭**：`-mcp-enabled=false`（默认）时整段不注册，`/mcp*` 与
-`/admin/mcp/*` 全部 404，既有 LLM 数据面行为不变；启用方式、三张表与保留期见
+MCP 端点。路由始终注册；未登记任何上游服务器时列表为空。接入方式、三张表与保留期见
 [docs/deploy.zh-CN.md](deploy.zh-CN.md)，能力说明、客户端接入示例与授权语义见
 [docs/mcp.zh-CN.md](mcp.zh-CN.md)。
 

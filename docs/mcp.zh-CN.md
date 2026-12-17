@@ -1,10 +1,10 @@
 # MCP 网关
 
-MCP 网关是**可选开启的能力**（站点级开关，不是插件链）。它把管理面登记的上游 MCP
+MCP 网关**始终启用**（不是插件链）。没有登记任何上游 MCP 服务器时，MCP 路由照常注册，
+只是列表为空、调用不具备可用的上游服务器。它把管理面登记的上游 MCP
 服务器聚合成一个下游 MCP 端点：用同一把数据面密钥（`sk-…`）鉴权，按密钥授权服务器与工具，
-给工具名加服务器前缀，逐请求复核会话归属，并把工具调用元数据写入审计表。它**默认关闭**：
-`-mcp-enabled=false`（默认）时整段 `/mcp*` 与 `/admin/mcp/*` 路由都不注册，全部返回 404，
-既有 LLM 数据面行为不变；启用不需要额外服务，但 MySQL 存量实例要补增量脚本。
+给工具名加服务器前缀，逐请求复核会话归属，并把工具调用元数据写入审计表。它不需要额外服务，
+但 MySQL 存量实例要补增量脚本。
 
 本文是能力说明、客户端接入示例与鉴权/授权语义的事实源。HTTP 契约（端点、字段、错误码）
 见 [API.zh-CN.md](API.zh-CN.md) §3.13 与 §5、[openapi.yaml](openapi.yaml)；部署与配置见
@@ -15,7 +15,6 @@ MCP 网关是**可选开启的能力**（站点级开关，不是插件链）。
 
 | Flag | 环境变量 | 默认值 | 说明 |
 |------|----------|--------|------|
-| `-mcp-enabled` | `AIGATE_MCP_ENABLED` | `false` | 站点级开关；`false` 时不注册任何 MCP 路由。 |
 | `-mcp-call-retention-days` | `AIGATE_MCP_CALL_RETENTION_DAYS` | `30` | `mcp_tool_calls` 保留天数（`0` = 永久保留）；须 >= 0 且 <= 36500。 |
 
 优先级为 flag > 环境变量 > 默认值。完整配置表见 [deploy.zh-CN.md](deploy.zh-CN.md)。
@@ -24,13 +23,13 @@ MCP 网关是**可选开启的能力**（站点级开关，不是插件链）。
 工具目录默认缓存 60 秒（上游声明更短 TTL 提示时取更短者），目录并发上限 16，单次 `tools/list` 工具总数上限 2000
 （超限截断并在 `_meta["aigate/truncated"]` 标记）。
 
-## 启用步骤
+## 接入步骤
 
 1. **建表**：全新安装导入 `sql/init.sql` 即可（已含全部表）；已部署的 MySQL 实例执行
    `sql/20261214-mcp-gateway.sql`。该脚本只含 `CREATE TABLE IF NOT EXISTS`，**可以重复执行**，
    与另外四个不可重跑的增量脚本不同。SQLite 由 AutoMigrate 在启动时补齐。
-2. **开开关**：以 `-mcp-enabled=true`（或 `AIGATE_MCP_ENABLED=true`）重启网关。
-   此时 `GET /mcp/enabled` 免鉴权返回 `{"enabled": true}`，只回布尔开关、不含目录或授权信息。
+2. **核对路由**：网关启动后 `GET /mcp/enabled` 免鉴权返回 `{"enabled": true}`，只回布尔开关、
+   不含目录或授权信息。
 3. **登记上游服务器**：`POST /admin/mcp/servers`，必要时先建凭据再用
    `auth_mode=credential`。可用 `POST /admin/mcp/servers/test` 在未保存前探测连通性，
    或 `POST /admin/mcp/servers/{id}/test` 探测已保存服务器；`GET /admin/mcp/servers/{id}/tools`

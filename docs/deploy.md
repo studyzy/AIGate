@@ -130,7 +130,6 @@ malformed master key) makes the process exit rather than fall back silently.
 | `-callback` | `AIGATE_CALLBACK` | `none` | Log callback implementation: `none` (default, off), `langfuse` or `langfuse_otel`. An unknown name is rejected at startup. |
 | `-callback-config` | `AIGATE_CALLBACK_CONFIG` | (empty) | Inline JSON object handed verbatim to the callback plugin; a non-empty value must be a valid JSON object. |
 | `-callback-config-file` | `AIGATE_CALLBACK_CONFIG_FILE` | (empty) | Path to a JSON config file; takes precedence over `-callback-config`. **Put Langfuse credentials here**. |
-| `-mcp-enabled` | `AIGATE_MCP_ENABLED` | `false` | Site-level MCP gateway switch. Off by default: none of the `/mcp*` or `/admin/mcp/*` routes are registered (404). See [docs/mcp.md](mcp.md) to enable it. |
 | `-mcp-call-retention-days` | `AIGATE_MCP_CALL_RETENTION_DAYS` | `30` | Days to retain `mcp_tool_calls` audit rows (`0` = keep forever). Pruned at startup and then hourly; must be >= 0 and <= 36500. |
 
 The request-log plugin is **off by default**; the core storage schema is unchanged, so
@@ -504,15 +503,15 @@ All five only add columns/tables and rewrite no existing rows, so they can run o
 without downtime; existing models keep their previous behaviour until someone sets the
 new fields. The `response_states` table for stateful Responses calls is created by
 AutoMigrate on SQLite and is part of `sql/init.sql` for MySQL — run that script first if
-the instance predates it. The MCP plane also needs `-mcp-enabled=true` explicitly
-(default `false`); creating the tables alone registers no MCP routes.
+the instance predates it. MCP routes are always registered with no separate switch; with no
+upstream servers registered the list is simply empty.
 
-**Run the fifth script even when staying on `-mcp-enabled=false`.** Existing key-management
+**Run the fifth script on every upgrade.** Existing key-management
 endpoints read `api_key_mcp_servers` on this version: `BuildKeyResponse` / `ListKeyResponses`
 call `ListMCPServers` and credential deletion calls `CountMCPCredentialRefs`. On a MySQL
 instance where `sql/20261214-mcp-gateway.sql` has not been applied, those pre-existing key
 CRUD/list and credential-delete requests fail with 500. The upgrade must apply all five
-scripts before starting the new binary; the switch only controls MCP routes.
+scripts before starting the new binary.
 
 The data-plane body limit is a flag rather than a schema change: `-max-request-body-mb`
 defaults to 200 and applies to `/v1/*` only.

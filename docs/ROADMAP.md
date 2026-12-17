@@ -30,7 +30,7 @@ the gateway easier to extend:
   without changing the gateway core.
 - **MCP gateway (M1 shipped)** — the same binary aggregates upstream MCP servers
   into a downstream MCP endpoint with `sk-` authentication, per-key server/tool
-  grants and call auditing; off by default, see [docs/mcp.md](mcp.md). Toolsets,
+  grants and call auditing; always enabled, see [docs/mcp.md](mcp.md). Toolsets,
   virtual tools, upstream OAuth and the LLM bridge are left to later milestones.
 
 ## Next — candidates

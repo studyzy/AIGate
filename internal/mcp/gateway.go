@@ -78,8 +78,8 @@ func (g *Gateway) ReloadRegistry(ctx context.Context) error {
 	return nil
 }
 
-// Register 在 mux 上注册 §8.8 的下游路由；调用方只在 -mcp-enabled=true 时调用本方法。
-// /mcp/enabled 与 /mcp/sse 是字面量模式，比 /mcp/{name} 优先；未启用时全部路径保持 404。
+// Register 在 mux 上注册 §8.8 的下游路由；调用方始终调用本方法。
+// /mcp/enabled 与 /mcp/sse 是字面量模式，比 /mcp/{name} 优先。
 func (g *Gateway) Register(mux *http.ServeMux) {
 	getServer := func(*http.Request) *mcp.Server { return g.server }
 	streamable := g.wrapStreamable(mcp.NewStreamableHTTPHandler(getServer, streamableHTTPOptions()))

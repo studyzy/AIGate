@@ -61,7 +61,6 @@ type Config struct {
 	WebhookDeliveryRetentionDays int           // webhook 投递记录保留天数（0 = 不清理）
 	AllowResponseStorage         bool          // Responses 站点级存储开关（默认 true；false 时有状态能力整体不可用）
 	ResponseRetentionDays        int           // Responses 会话状态保留天数（0 = 不清理）
-	MCPEnabled                   bool          // MCP 网关站点级开关（默认 false；false 时不注册 MCP 路由）
 	MCPCallRetentionDays         int           // MCP 工具调用记录保留天数（默认 30；0 = 不清理）
 	ResponseBackgroundTimeout    time.Duration // Responses background:true 的后台执行超时（默认 30 分钟）
 	GuardrailRunRetentionDays    int           // 护栏运行记录保留天数（0 = 不清理）
@@ -109,10 +108,6 @@ func Load(args []string) (*Config, error) {
 		return nil, err
 	}
 	responseRetentionDefault, err := envInt("AIGATE_RESPONSE_RETENTION_DAYS", 7)
-	if err != nil {
-		return nil, err
-	}
-	mcpEnabledDefault, err := envBool("AIGATE_MCP_ENABLED", false)
 	if err != nil {
 		return nil, err
 	}
@@ -165,12 +160,6 @@ func Load(args []string) (*Config, error) {
 		"response-retention-days",
 		responseRetentionDefault,
 		"days to retain stored responses (0 = keep forever)",
-	)
-	fs.BoolVar(
-		&cfg.MCPEnabled,
-		"mcp-enabled",
-		mcpEnabledDefault,
-		"enable the MCP gateway routes",
 	)
 	fs.IntVar(
 		&cfg.MCPCallRetentionDays,

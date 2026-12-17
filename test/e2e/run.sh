@@ -257,9 +257,7 @@ go build -o "${CLI_BIN}" ./cmd/aigatectl
 export AIGATE_E2E_BIN="${AIGATE_BIN}"
 export AIGATE_E2E_CLI_BIN="${CLI_BIN}"
 export AIGATE_E2E_DB_TYPE="${DB_TYPE}"
-# MCP 面的路由默认关闭；e2e 网关夹具统一启用，供 mcp_test.go 用 SDK 客户端连真实 /mcp。
 # 上游 mock 由用例内的 httptest 自行拉起与关闭，无需脚本管理额外进程。
-export AIGATE_MCP_ENABLED=true
 log "AIGATE_E2E_DB_TYPE=${AIGATE_E2E_DB_TYPE} AIGATE_E2E_DSN=${AIGATE_E2E_DSN%%@*}@... (user only, password masked)"
 
 log "Running e2e (go test -tags e2e) ..."

@@ -9,7 +9,7 @@
 - 数据面 `internal/proxy`：`POST /v1/chat/completions`、`POST /v1/messages`（Anthropic 入口）、`GET /v1/models`，`sk-` 密钥鉴权。
 - 管理面 `internal/admin`：`/admin/*`，模型、凭据、密钥、用户、分组、用量、设置、webhook、导入。
 - 用户面 `internal/userapi`：`/api/user/*`，本人信息、配额、用量，以及本人密钥的增删改查、rotate 与用量（`/api/user/keys`）。
-- MCP 面 `internal/mcp`：`/mcp`、`/mcp/{name}`、`/mcp/sse`、`/mcp/enabled`，仅 `-mcp-enabled=true` 时注册；`sk-` 密钥鉴权 + 密钥级服务器/工具授权 + 工具调用审计。管理面路由 `/admin/mcp/servers*` 在 `internal/admin` 内。
+- MCP 面 `internal/mcp`：`/mcp`、`/mcp/{name}`、`/mcp/sse`、`/mcp/enabled`，始终注册；`sk-` 密钥鉴权 + 密钥级服务器/工具授权 + 工具调用审计。管理面路由 `/admin/mcp/servers*` 在 `internal/admin` 内。
 - `GET /healthz` 健康检查。
 
 ## 常用命令

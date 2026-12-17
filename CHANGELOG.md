@@ -92,6 +92,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **MCP gateway is always on.** The `-mcp-enabled` / `AIGATE_MCP_ENABLED` site-level switch is
+  removed: `/mcp*` and `/admin/mcp/*` routes are always registered, and an instance with no
+  registered upstream MCP servers simply serves an empty server list. `GET /mcp/enabled`
+  remains as a boolean probe.
 - **Upstream model lifecycle now maintains service models.** Creating a provider model, model
   group or variant atomically ensures the group's auto-created service model and
   `auto_created=true` edges. Deleting an upstream model, variant or group first removes only
@@ -408,8 +412,9 @@ automatic migration and no dual-write compatibility layer.
   pass-through of an upstream value; non-positive results are omitted. Capability-derived aliases
   are omitted when unconfigured, identity/constant aliases are always present. No schema change.
   See `docs/API.md` §2 (`GET /v1/models`) and §3.1 (`POST /admin/models/discover`).
-- **MCP gateway (M1).** An opt-in `-mcp-enabled` / `AIGATE_MCP_ENABLED` switch (default `false`)
-  registers `/mcp`, `/mcp/{name}`, `/mcp/sse` and `/mcp/enabled`, aggregating registered upstream
+- **MCP gateway (M1).** `/mcp`, `/mcp/{name}`, `/mcp/sse` and `/mcp/enabled` (originally behind
+  a `-mcp-enabled` / `AIGATE_MCP_ENABLED` switch, default `false`; removed in Unreleased)
+  aggregate registered upstream
   MCP servers behind `sk-` key authentication with per-key server/tool grants, server-prefixed
   tool names, Streamable HTTP and legacy SSE, and session-to-key binding. Admin CRUD, connectivity
   probes and tool catalogs live under `/admin/mcp/servers*`; keys carry a replaceable

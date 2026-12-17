@@ -268,8 +268,8 @@ func run() error {
 	if cfg.RequestLog != "none" {
 		reader = plugin
 	}
-	// MCP 网关：在 proxy.NewHandler 之后装配，骨架始终构造以便停机路径统一排空；
-	// 仅启用时装载注册表、注册下游路由并启动审计写入器（装配期设参数、运行期只读、不加锁）。
+	// MCP 网关：在 proxy.NewHandler 之后装配，注册表、下游路由与审计写入器始终装配；
+	// 没有登记任何 MCP 服务器时只是空注册表，不影响既有数据面。
 	// admin.Register 由它统一调用，同时传入护栏引擎以注册 /admin/guardrails/* 与运行记录路由。
 	gw, err := registerMCPGateway(context.Background(), mux, store, billingSource, reader, cfg, eng)
 	if err != nil {
@@ -450,11 +450,10 @@ func pruneGuardrailRuns(ctx context.Context, store *model.Store, retention time.
 	}
 }
 
-// registerMCPGateway 按站点开关装配 MCP 网关与管理面路由，返回 Gateway 供停机排空。
+// registerMCPGateway 装配 MCP 网关与管理面路由，返回 Gateway 供停机排空。
 //
 // guardrails 一并传给 admin.Register 以注册护栏管理路由。
-// 未启用时 admin.Register 收到的 MCP 网关为 nil，MCP 管理与下游路由一律 404；返回的
-// Gateway 始终非空，只是注册表为空，停机路径无需区分开关。启用失败时拒绝启动，避免暴露空注册表路由。
+// MCP 网关始终装配，初始化失败时拒绝启动。
 func registerMCPGateway(
 	ctx context.Context,
 	mux *http.ServeMux,
@@ -465,16 +464,12 @@ func registerMCPGateway(
 	guardrails *guardrail.Engine,
 ) (*mcp.Gateway, error) {
 	gw := mcp.NewGateway(store)
-	var adminGW *mcp.Gateway
-	if cfg.MCPEnabled {
-		if err := gw.ReloadRegistry(ctx); err != nil {
-			return nil, fmt.Errorf("initialize mcp gateway: %w", err)
-		}
-		gw.Register(mux)
-		gw.Start(cfg.MCPCallRetentionDays)
-		adminGW = gw
+	if err := gw.ReloadRegistry(ctx); err != nil {
+		return nil, fmt.Errorf("initialize mcp gateway: %w", err)
 	}
-	admin.Register(mux, store, src, logs, adminGW, guardrails)
+	gw.Register(mux)
+	gw.Start(cfg.MCPCallRetentionDays)
+	admin.Register(mux, store, src, logs, gw, guardrails)
 	return gw, nil
 }
 

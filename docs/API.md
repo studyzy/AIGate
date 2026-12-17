@@ -15,7 +15,7 @@ All examples below use the base URL `http://127.0.0.1:8080`.
 | Data plane | `/v1/*` | `Authorization: Bearer <token>`; `/v1/messages` also accepts `x-api-key` | Data-plane key (`sk-…`) |
 | Admin plane | `/admin/*` | `Authorization: Bearer <token>` | Access token of a user with `role=admin` (`gk-…`) |
 | User plane | `/api/user/*` | `Authorization: Bearer <token>` | Access token of any enabled user (`gk-…`) |
-| MCP plane | `/mcp/*` | `x-api-key` (preferred) or `Authorization: Bearer <token>` | Data-plane key (`sk-…`); registered only with `-mcp-enabled=true` |
+| MCP plane | `/mcp/*` | `x-api-key` (preferred) or `Authorization: Bearer <token>` | Data-plane key (`sk-…`) |
 | Health check | `/healthz` | none | — |
 | Build info | `/version` | none | — |
 
@@ -2813,8 +2813,7 @@ Errors: `400` (empty id), `401` (missing/invalid token), `403` (not an admin),
 ### 3.13 MCP servers
 
 The admin plane registers upstream MCP servers, probes connectivity and reads tool catalogs.
-Everything lives under the existing `/admin/` subtree and is registered only when
-`-mcp-enabled=true`; with the switch off, `/admin/mcp/*` and `/mcp*` are all 404. The admin
+Everything lives under the existing `/admin/` subtree and is always registered. The admin
 plane still uses a `role=admin` `gk-…` token, unrelated to the `sk-…` key authentication of
 the downstream MCP plane.
 
@@ -3276,10 +3275,9 @@ Per-day usage trend of a single key (the same daily aggregation as `/api/user/us
 ## 5. MCP plane
 
 The MCP plane aggregates registered upstream MCP servers into a downstream MCP endpoint with
-authentication, per-key authorisation and tool-call auditing. It is **off by default**: with
-`-mcp-enabled=false` (the default) none of the routes are registered, so `/mcp*` and
-`/admin/mcp/*` are all 404 and the existing LLM data plane is unchanged. Enabling it, the three
-tables and the retention period are covered in [docs/deploy.md](deploy.md); capabilities,
+authentication, per-key authorisation and tool-call auditing. Its routes are always registered;
+with no upstream servers registered the server list is simply empty. The three tables and the
+retention period are covered in [docs/deploy.md](deploy.md); capabilities,
 client setup examples and authorisation semantics are in [docs/mcp.md](mcp.md).
 
 | Method | Path | Notes |
