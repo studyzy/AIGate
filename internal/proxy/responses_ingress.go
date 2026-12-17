@@ -175,7 +175,7 @@ func (h *Handler) handleResponses(w http.ResponseWriter, r *http.Request) {
 
 	// 密钥限流准入（设计 §5.4a）：排在输出预算收敛之后、护栏 pre_call 与 background 分支
 	// 之前，background 请求同样必经；超限已写出 429，直接返回。
-	st, ok := h.admitKeyRateLimit(w, r, key, resolved, reqBody)
+	st, ok := h.admitKeyRateLimit(w, r, key, resolved, reqBody, KindChat)
 	if !ok {
 		return
 	}

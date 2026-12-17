@@ -118,7 +118,7 @@ func TestRoutingTPMReserveMatchesAdmissionAndFilterBoundaries(t *testing.T) {
 			key := &model.APIKey{ID: keyID, TPMLimit: tc.keyTPM}
 			h := &Handler{store: store, rateLimiter: ratelimit.NewMemory()}
 
-			routed := h.routingTPMReserve(ctx, key, svc.ID, tc.candidates, body)
+			routed := h.routingTPMReserve(ctx, key, svc.ID, tc.candidates, body, KindChat)
 			if routed != tc.wantReserve {
 				t.Fatalf("routingTPMReserve = %d, want %d", routed, tc.wantReserve)
 			}
@@ -128,7 +128,7 @@ func TestRoutingTPMReserveMatchesAdmissionAndFilterBoundaries(t *testing.T) {
 				Candidates:      tc.candidates,
 			}
 			r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
-			st, ok := h.admitKeyRateLimit(httptest.NewRecorder(), r, key, resolved, body)
+			st, ok := h.admitKeyRateLimit(httptest.NewRecorder(), r, key, resolved, body, KindChat)
 			if !ok || st == nil {
 				t.Fatalf("admitKeyRateLimit = (%+v, %v), want allowed", st, ok)
 			}

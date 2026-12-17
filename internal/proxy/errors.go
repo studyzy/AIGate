@@ -39,6 +39,7 @@ const (
 	msgDecisionStreaming     = "streaming is not supported on decision models"
 	msgNotDecisionModel      = "model type %s does not support decisions"
 	msgDecisionOnChatRoute   = "model type %s does not support chat completions"
+	msgNotEmbeddingModel     = "model type %s does not support embeddings"
 	msgInvalidDecisionInput  = "invalid decisions request: %s"
 	msgInvalidSystemOneInput = "invalid system one request: %s"
 )

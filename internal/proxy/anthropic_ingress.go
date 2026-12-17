@@ -268,7 +268,7 @@ func (h *Handler) handleAnthropicMessages(w http.ResponseWriter, r *http.Request
 
 	// 密钥限流准入（设计 §5.4a）：用 prepareForward 改写后的 OpenAI 形状 body 计算预留，
 	// 排在护栏 pre_call 之前；超限已写出 Anthropic 风格 429，直接返回。
-	st, ok := h.admitKeyRateLimit(w, r, key, resolved, openAIBody)
+	st, ok := h.admitKeyRateLimit(w, r, key, resolved, openAIBody, KindChat)
 	if !ok {
 		return
 	}

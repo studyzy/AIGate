@@ -275,10 +275,42 @@ func outputReserve(reqBody map[string]any) int {
 	return defaultOutputReserve
 }
 
+// estimateEmbeddingInputTokens 估算嵌入请求的输入 token：input 为字符串或 []string 时
+// 按 UTF-8 字符数 / 4 向上取整；其它形态按至少 1 处理。
+func estimateEmbeddingInputTokens(reqBody map[string]any) int {
+	chars := 0
+	switch v := reqBody["input"].(type) {
+	case string:
+		chars = len([]rune(v))
+	case []any:
+		for _, raw := range v {
+			if s, ok := raw.(string); ok {
+				chars += len([]rune(s))
+			}
+		}
+	}
+	n := (chars + 3) / 4
+	if n < 1 {
+		n = 1
+	}
+	return n
+}
+
 // reserveTokens 计算本次请求的 TPM 预留：输入估算 + 输出预留，
 // 以 tpmLimits 中最小正值封顶（避免单请求预留超过整个窗口），至少 1。
 func reserveTokens(reqBody map[string]any, tpmLimits ...int) int64 {
-	reserved := int64(estimateInputTokens(reqBody) + outputReserve(reqBody))
+	return reserveTokensFor(KindChat, reqBody, tpmLimits...)
+}
+
+// reserveTokensFor 按入口 kind 计算 TPM 预留：嵌入请求没有输出 token，预留只含输入估算
+// （不含默认输出预留）；其余入口沿用「输入估算 + 输出预留」。
+func reserveTokensFor(kind IngressKind, reqBody map[string]any, tpmLimits ...int) int64 {
+	var reserved int64
+	if kind == KindEmbedding {
+		reserved = int64(estimateEmbeddingInputTokens(reqBody))
+	} else {
+		reserved = int64(estimateInputTokens(reqBody) + outputReserve(reqBody))
+	}
 	minLimit := 0
 	for _, limit := range tpmLimits {
 		if limit > 0 && (minLimit == 0 || limit < minLimit) {
@@ -331,9 +363,10 @@ func (h *Handler) routingTPMReserve(
 	serviceModelID uint,
 	candidates []model.Candidate,
 	reqBody map[string]any,
+	kind IngressKind,
 ) int64 {
 	row := h.lookupKeyModelRateLimit(ctx, key.ID, serviceModelID)
-	return reserveTokens(reqBody, reserveTokenLimits(key.TPMLimit, 0, row, candidates)...)
+	return reserveTokensFor(kind, reqBody, reserveTokenLimits(key.TPMLimit, 0, row, candidates)...)
 }
 
 // rateLimitMessage 按命中的 scope 类别与维度生成对外英文文案。
@@ -377,6 +410,7 @@ func (h *Handler) admitKeyRateLimit(
 	key *model.APIKey,
 	resolved *model.Resolved,
 	reqBody map[string]any,
+	kind IngressKind,
 ) (*rateLimitState, bool) {
 	st := &rateLimitState{limiter: h.rateLimiter}
 	if h.rateLimiter == nil {
@@ -385,7 +419,7 @@ func (h *Handler) admitKeyRateLimit(
 	// 按模型配置读取失败视为「该模型未配置限流」，不阻断请求。
 	row := h.lookupKeyModelRateLimit(r.Context(), key.ID, resolved.ServiceModelID)
 	// 预留量取本次请求可触达的全部 TPM 上限最小值（密钥、密钥模型、选中上游、候选上游）。
-	st.setReserved(reserveTokens(reqBody,
+	st.setReserved(reserveTokensFor(kind, reqBody,
 		reserveTokenLimits(key.TPMLimit, resolved.TPMLimit, row, resolved.Candidates)...))
 	scopes := keyScopes(key, row, resolved.ServiceModelID)
 	if len(scopes) == 0 {

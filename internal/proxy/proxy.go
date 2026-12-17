@@ -239,6 +239,8 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/systemone", h.handleSystemOne)
 	mux.HandleFunc("POST /systemone", h.handleSystemOne)
 	mux.HandleFunc("GET /v1/models", h.handleModels)
+	// 嵌入入口：只接受 openai-embeddings 协议模型。
+	mux.HandleFunc("POST /v1/embeddings", h.handleEmbeddings)
 }
 
 func (h *Handler) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
@@ -275,7 +277,7 @@ func (h *Handler) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 
 	// 密钥限流准入（设计 §5.4a）：用 prepareForward 收敛后的 reqBody 计算 TPM 预留，
 	// 排在护栏 pre_call 之前；超限已写出 429，直接返回。
-	st, ok := h.admitKeyRateLimit(w, r, key, resolved, reqBody)
+	st, ok := h.admitKeyRateLimit(w, r, key, resolved, reqBody, KindChat)
 	if !ok {
 		return
 	}
@@ -715,7 +717,7 @@ func (h *Handler) resolveRouter(
 	// 运行态策略的 TPM 预过滤必须与准入/强制使用同一预留量：这里用实际的密钥、密钥模型
 	// 限流与全部候选 TPM 上限计算（只有 RuntimeAware 策略会读取 Request.TPMReserveTokens）。
 	if strategyUsesRuntime(strategy) {
-		shape.TPMReserveTokens = int(h.routingTPMReserve(ctx, key, router.ID, candidates, reqBody))
+		shape.TPMReserveTokens = int(h.routingTPMReserve(ctx, key, router.ID, candidates, reqBody, kind))
 	}
 	chosen, result := selectCandidate(ctx, strategy, jsonRaw(router.RoutingStrategyArgs), RouteInput{
 		ServiceModel: router,

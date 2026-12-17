@@ -398,24 +398,38 @@ func TestAdmitKeyRateLimit_NilLimiterAndRPMExceeded(t *testing.T) {
 
 	// 未注入限流器也要返回非 nil 状态，供后台/循环读取（各方法 no-op）。
 	h := &Handler{store: store}
-	st, ok := h.admitKeyRateLimit(httptest.NewRecorder(), r, key, resolved, reqBody)
+	st, ok := h.admitKeyRateLimit(httptest.NewRecorder(), r, key, resolved, reqBody, KindChat)
 	if !ok || st == nil || st.limiter != nil {
 		t.Fatalf("admitKeyRateLimit(no limiter) = (%+v, %v), want non-nil no-op state", st, ok)
 	}
 
 	lim := ratelimit.NewMemory()
 	h.rateLimiter = lim
-	st, ok = h.admitKeyRateLimit(httptest.NewRecorder(), r, key, resolved, reqBody)
+	st, ok = h.admitKeyRateLimit(httptest.NewRecorder(), r, key, resolved, reqBody, KindChat)
 	if !ok || st == nil || st.key == nil || st.reserve() < 1 {
 		t.Fatalf("admitKeyRateLimit(first) = (%+v, %v), want allowed with key lease", st, ok)
 	}
 	w := httptest.NewRecorder()
-	st2, ok := h.admitKeyRateLimit(w, r, key, resolved, reqBody)
+	st2, ok := h.admitKeyRateLimit(w, r, key, resolved, reqBody, KindChat)
 	if ok || st2 != nil {
 		t.Fatalf("admitKeyRateLimit(second) = (%+v, %v), want (nil, false)", st2, ok)
 	}
 	if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") == "" ||
 		!strings.Contains(w.Body.String(), "Key rate limit exceeded (rpm)") {
 		t.Errorf("exceeded response = %d / %q / %s", w.Code, w.Header().Get("Retry-After"), w.Body.String())
+	}
+}
+
+func TestReserveTokensFor_Embedding(t *testing.T) {
+	// 嵌入请求没有输出 token：预留不含默认 1024 输出预留。
+	body := map[string]any{"input": []any{"hello world"}}
+	if got := reserveTokensFor(KindEmbedding, body); got <= 1 || got >= 100 {
+		t.Fatalf("reserveTokensFor(KindEmbedding, batch input) = %d, want small positive (no output reserve)", got)
+	}
+	if got := reserveTokensFor(KindEmbedding, map[string]any{"input": "hello"}); got != 2 {
+		t.Fatalf("reserveTokensFor(KindEmbedding, string input) = %d, want 2", got)
+	}
+	if got := reserveTokensFor(KindEmbedding, map[string]any{"input": map[string]any{}}); got != 1 {
+		t.Fatalf("reserveTokensFor(KindEmbedding, unknown input) = %d, want 1", got)
 	}
 }
