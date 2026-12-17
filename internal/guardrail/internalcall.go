@@ -50,8 +50,8 @@ func ResolveChatModel(ctx context.Context, store *model.Store, modelID uint) (*m
 	if err != nil {
 		return nil, err
 	}
-	if provider.IsDecisionModelType(m.ProtocolType) {
-		return nil, fmt.Errorf("%w: model %d has decision model protocol %q, expected a chat model protocol",
+	if provider.ProtocolFamily(m.ProtocolType) != provider.FamilyChat {
+		return nil, fmt.Errorf("%w: model %d has protocol %q, expected a chat model protocol",
 			ErrInvalidConfig, modelID, m.ProtocolType)
 	}
 	return resolveProviderModel(ctx, store, modelID)

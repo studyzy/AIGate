@@ -105,6 +105,7 @@ func TestResolveChatModelRejects(t *testing.T) {
 	}{
 		{"disabled", func(m *model.AIModel) { m.Enabled = false }},
 		{"decision protocol", func(m *model.AIModel) { m.ProtocolType = protocol.TypeOpenAIDecisions }},
+		{"embedding protocol", func(m *model.AIModel) { m.ProtocolType = protocol.TypeOpenAIEmbeddings }},
 		{"systemone protocol", func(m *model.AIModel) { m.ProtocolType = protocol.TypeSystemOne }},
 	}
 	for _, tc := range cases {

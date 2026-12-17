@@ -154,8 +154,8 @@ func (h *Handler) handleResponses(w http.ResponseWriter, r *http.Request) {
 	if resolved.ServiceModelName != "" {
 		requestedModel = resolved.ServiceModelName
 	}
-	// 协议守卫：Responses 入口不接受决策模型（否则会被当成 chat 转换路径发给上游）。
-	if provider.IsDecisionModelType(resolved.ModelType) {
+	// 协议守卫：Responses 入口不接受决策/嵌入模型（否则会被当成 chat 转换路径发给上游）。
+	if provider.ProtocolFamily(resolved.ModelType) != provider.FamilyChat {
 		h.writeIngressError(w, r, http.StatusBadRequest, fmt.Sprintf(msgDecisionOnChatRoute, resolved.ModelType))
 		return
 	}

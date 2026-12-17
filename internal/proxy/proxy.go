@@ -587,7 +587,7 @@ func (h *Handler) prepareForward(
 
 	// 协议守卫：chat 系入口不接受决策模型。GetProvider 对未知类型会兜底到 chat，
 	// 决策模型若漏到这里会被当成 chat 发给上游（静默错发），因此在分派前拒绝。
-	if provider.IsDecisionModelType(res.ModelType) {
+	if provider.ProtocolFamily(res.ModelType) != provider.FamilyChat {
 		h.writeIngressError(w, r, http.StatusBadRequest, fmt.Sprintf(msgDecisionOnChatRoute, res.ModelType))
 		return nil, nil, false
 	}

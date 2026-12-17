@@ -584,7 +584,8 @@ func modelUpdateFields(req *modelUpdateRequest) (map[string]any, string) {
 func validModelType(t string) bool {
 	switch t {
 	case model.ModelTypeOpenAI, model.ModelTypeAnthropic, model.ModelTypeResponses,
-		model.ModelTypeDecisions, model.ModelTypeSystemOne, model.ModelTypeGemini:
+		model.ModelTypeDecisions, model.ModelTypeSystemOne, model.ModelTypeGemini,
+		model.ModelTypeEmbeddings:
 		return true
 	default:
 		return false
@@ -594,7 +595,8 @@ func validModelType(t string) bool {
 // modelTypeList 是 model_type 合法取值的文案（四处错误消息共用）。
 func modelTypeList() string {
 	return model.ModelTypeOpenAI + ", " + model.ModelTypeAnthropic + ", " + model.ModelTypeResponses +
-		", " + model.ModelTypeDecisions + ", " + model.ModelTypeSystemOne + " or " + model.ModelTypeGemini
+		", " + model.ModelTypeDecisions + ", " + model.ModelTypeSystemOne + ", " + model.ModelTypeGemini +
+		" or " + model.ModelTypeEmbeddings
 }
 
 // billingModeOrDefault 把空值按 per_token 回显（加列前的存量行没有该字段）。
@@ -616,7 +618,7 @@ func IsDecisionModelType(t string) bool {
 //   - 未给出：决策模型默认 input_only（决策的输出通常免费），其余默认 per_token。
 func resolveBillingMode(modelType, requested string) (string, string) {
 	if requested == "" {
-		if IsDecisionModelType(modelType) {
+		if IsDecisionModelType(modelType) || modelType == model.ModelTypeEmbeddings {
 			return model.BillingModeInputOnly, ""
 		}
 		return model.BillingModePerToken, ""

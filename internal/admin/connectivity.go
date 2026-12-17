@@ -78,7 +78,7 @@ func handleModelConnectivity(store *model.Store) http.HandlerFunc {
 		}
 
 		// 决策模型没有「聊一句」的概念，改发一道二元问句并以「是」的概率作为回执。
-		if provider.IsDecisionModelType(m.ProtocolType) {
+		if provider.ProtocolFamily(m.ProtocolType) == provider.FamilyDecision {
 			latency, yes, err := provider.ProbeDecision(r.Context(), m.ProtocolType, apiKey, m.URL, m.ModelID)
 			if err != nil {
 				writeConnectivityFailure(w, err, apiKey)
@@ -88,6 +88,22 @@ func handleModelConnectivity(store *model.Store) http.HandlerFunc {
 				OK:        true,
 				LatencyMS: latencyMillis(latency),
 				Reply:     fmt.Sprintf("yes=%.2f", yes),
+			})
+			return
+		}
+		// 嵌入模型发最小 /embeddings 请求（chat 探测对嵌入模型必然失败）。
+		if provider.ProtocolFamily(m.ProtocolType) == provider.FamilyEmbedding {
+			latency, outcome, err := provider.CheckConnectivityWithEmbedding(
+				r.Context(), apiKey, m.URL, m.ModelID)
+			if err != nil {
+				writeConnectivityFailure(w, err, apiKey)
+				return
+			}
+			httpx.WriteJSON(w, http.StatusOK, connectivityOK{
+				OK:            true,
+				LatencyMS:     latencyMillis(latency),
+				Reply:         outcome.Reply,
+				UpstreamModel: outcome.UpstreamModel,
 			})
 			return
 		}

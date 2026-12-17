@@ -122,7 +122,15 @@ func estimateEmbeddingTokens(body []byte) int {
 }
 
 // CheckConnectivityWithEmbedding 用一条最小 /embeddings 请求探测嵌入模型可用性。
-func (p *OpenAIProvider) CheckConnectivityWithEmbedding(
+// 作为包级函数暴露（admin 经 ProtocolFamily 分派后调用），内部走 OpenAIProvider。
+func CheckConnectivityWithEmbedding(
+	ctx context.Context,
+	apiKey, apiBase, model string,
+) (time.Duration, ProbeOutcome, error) {
+	return (&OpenAIProvider{}).checkConnectivityWithEmbedding(ctx, apiKey, apiBase, model)
+}
+
+func (p *OpenAIProvider) checkConnectivityWithEmbedding(
 	ctx context.Context,
 	apiKey, apiBase, model string,
 ) (time.Duration, ProbeOutcome, error) {
