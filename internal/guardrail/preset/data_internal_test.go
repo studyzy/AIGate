@@ -18,6 +18,7 @@ package preset
 // 用来在数据被打包或转换出错时立刻失败，而不是等到运行期少匹配几条模式。
 
 import (
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"regexp"
@@ -448,7 +449,9 @@ func TestEmbeddedSetExcludesNonDataFiles(t *testing.T) {
 	}
 
 	// 逐项断言：应当被嵌入的都在，且已知的非数据文件都不在。
-	for _, want := range []string{"data/patterns.json", "data/policy_templates.json"} {
+	for _, want := range []string{
+		"data/patterns.json", "data/policy_templates.json", "data/policy_templates_zh.json",
+	} {
 		if !found[want] {
 			t.Errorf("嵌入数据缺少 %q", want)
 		}
@@ -461,8 +464,26 @@ func TestEmbeddedSetExcludesNonDataFiles(t *testing.T) {
 			t.Errorf("非数据文件被打进 embed: %q", unwanted)
 		}
 	}
-	if want := 2 + 32 + 28; len(found) != want {
+	if want := 3 + 32 + 28; len(found) != want {
 		t.Errorf("嵌入文件数 = %d, want %d", len(found), want)
+	}
+}
+
+// TestPolicyTemplatesLocalized 断言中文覆盖可按 zh-CN 读取，其他语言明确返回“无覆盖”。
+func TestPolicyTemplatesLocalized(t *testing.T) {
+	raw, ok, err := PolicyTemplatesLocalized("zh-CN")
+	if err != nil || !ok {
+		t.Fatalf("PolicyTemplatesLocalized(zh-CN) = ok:%v err:%v", ok, err)
+	}
+	var items []map[string]any
+	if err := json.Unmarshal(raw, &items); err != nil {
+		t.Fatalf("解析中文覆盖文件失败: %v", err)
+	}
+	if len(items) != 16 {
+		t.Fatalf("中文覆盖条目 = %d, want 16", len(items))
+	}
+	if _, ok, err := PolicyTemplatesLocalized("en"); err != nil || ok {
+		t.Fatalf("PolicyTemplatesLocalized(en) = ok:%v err:%v, want 无覆盖", ok, err)
 	}
 }
 
@@ -471,6 +492,7 @@ func TestEmbeddedDataPathPredicate(t *testing.T) {
 	for _, p := range []string{
 		"data/patterns.json",
 		"data/policy_templates.json",
+		"data/policy_templates_zh.json",
 		"data/categories/harm_toxic_abuse.json",
 		"data/policy_categories/sg_pdpa_data_transfer.json",
 	} {

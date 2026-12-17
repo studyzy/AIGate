@@ -1,0 +1,128 @@
+[
+  {
+    "id": "advanced-au-pii-protection",
+    "title": "高级 PII 保护（澳大利亚）",
+    "description": "保护澳大利亚特有的身份标识、国际员工数据、财务信息、凭据、受保护群体信息以及行业特有的敏感数据。",
+    "complexity": "高",
+    "tags": ["PII 保护", "澳大利亚"]
+  },
+  {
+    "id": "baseline-pii-protection",
+    "title": "基础 PII 保护",
+    "description": "面向内部工具与测试的基础 PII 保护。只聚焦凭据与高风险身份标识，适合非敏感的内部使用场景。",
+    "complexity": "低",
+    "tags": ["PII 保护"]
+  },
+  {
+    "id": "nsfw-content-filter-australia",
+    "title": "NSFW 内容过滤（澳大利亚）",
+    "description": "使用英语及澳大利亚特有俚语，拦截脏话、色情内容、NSFW 请求、自残内容与危害儿童安全的内容。可防护包括性招揽、露骨内容、澳大利亚脏话、自残以及涉及未成年人的内容。",
+    "complexity": "中",
+    "tags": ["内容安全", "澳大利亚"]
+  },
+  {
+    "id": "nsfw-content-filter-basic",
+    "title": "NSFW 内容过滤（基础版）",
+    "description": "仅针对英语的基础 NSFW 内容过滤。拦截脏话、色情内容、歧视性称呼、性招揽、露骨请求、自残内容与危害儿童安全的内容，适合大多数需要内容审核的应用。",
+    "complexity": "低",
+    "tags": ["内容安全"]
+  },
+  {
+    "id": "nsfw-content-filter-all-regions",
+    "title": "NSFW 内容过滤（全区域）",
+    "description": "覆盖多语言的全面 NSFW 内容过滤。以英语、西班牙语、法语、德语和澳大利亚英语拦截脏话、色情内容、不当请求、自残内容与危害儿童安全的内容，最适合面向全球的应用。",
+    "complexity": "高",
+    "tags": ["内容安全"]
+  },
+  {
+    "id": "gdpr-eu-pii-protection",
+    "title": "GDPR 第 32 条——欧盟 PII 保护",
+    "description": "满足 GDPR 第 32 条对欧盟个人数据保护的要求。掩码法国国家身份编号（NIR/INSEE）、欧盟 IBAN、法国电话号码、欧盟增值税号、欧盟护照号与电子邮箱地址。适合处理欧盟公民数据、需要遵守 GDPR 的应用。",
+    "complexity": "中",
+    "tags": ["PII 保护", "监管合规", "欧盟"]
+  },
+  {
+    "id": "eu-ai-act-article5",
+    "title": "欧盟《人工智能法案》第 5 条——禁止性做法",
+    "description": "全面对齐欧盟《人工智能法案》第 5 条，覆盖所有被禁止的 AI 做法。针对每种语言（英语 + 法语）提供 5 条专用子护栏：潜意识操纵（第 5.1a 条）、利用脆弱性（第 5.1b 条）、社会评分（第 5.1c 条）、工作场所/教育中的情绪识别（第 5.1f 条），以及生物特征分类与预测性画像（第 5.1d/g/h 条）。使用条件匹配（标识词 + 上下文词）。",
+    "complexity": "高",
+    "tags": ["监管合规", "欧盟"]
+  },
+  {
+    "id": "mcp-security-unregistered-server-block",
+    "title": "MCP 安全：拦截未注册的服务器",
+    "description": "拦截引用了本网关未注册 MCP 服务器的请求，防止通过未注册的 MCP 端点进行未授权工具访问。",
+    "complexity": "低",
+    "tags": ["安全"]
+  },
+  {
+    "id": "airline-passenger-data-protection-uae",
+    "title": "航空旅客数据保护（阿联酋）",
+    "description": "保护航空旅客 PII，包括 PNR/订座编号、多国护照号、常旅客（Skywards）会员号、支付卡、IBAN、Emirates ID、阿联酋电话号码与电子邮箱地址。专为运营全球航线的阿联酋航空公司设计。",
+    "complexity": "高",
+    "tags": ["PII 保护", "航空", "阿联酋"]
+  },
+  {
+    "id": "aviation-operations-security",
+    "title": "航空运营安全",
+    "description": "阻止 AI 泄露航班运营数据（航班号、机组排班、登机口分配、飞机尾号）、生成有关航空安全漏洞或绕过程序的内容，以及发表未经授权的航司声明或虚假事件报告。",
+    "complexity": "高",
+    "tags": ["航空", "安全"],
+    "parameters": [
+      {
+        "name": "brand_name",
+        "label": "你的航空公司/品牌名称",
+        "placeholder": "例如：Acme Airlines"
+      }
+    ]
+  },
+  {
+    "id": "uae-regulatory-compliance",
+    "title": "阿联酋监管合规",
+    "description": "遵守阿联酋 2021 年第 45 号联邦法令（数据保护）与 2015 年第 2 号联邦法令（反歧视）。保护 Emirates ID 号码与阿联酋电话号码，并确保文化敏感性，涵盖王室相关表述与宗教内容政策。",
+    "complexity": "中",
+    "tags": ["监管合规", "阿联酋"]
+  },
+  {
+    "id": "competitor-mention-detection",
+    "title": "竞品提及检测",
+    "description": "自动检测并阻止 AI 推荐或推广竞品品牌。通过 LLM 驱动的发现找出你的主要竞争对手，然后监控输入与输出中可能分流业务的竞品提及、引荐与比较。",
+    "complexity": "中",
+    "tags": ["品牌保护"],
+    "parameters": [
+      {
+        "name": "brand_name",
+        "label": "你的品牌名称",
+        "placeholder": "例如：Acme Airlines"
+      }
+    ]
+  },
+  {
+    "id": "pdpa-singapore",
+    "title": "新加坡 PDPA——个人数据保护",
+    "description": "满足新加坡《个人数据保护法》（PDPA）的要求，覆盖 5 类义务领域：个人标识收集（第 13 条同意）、敏感数据画像（咨询指南）、谢绝来电（DNC）登记册违规（第 IX 部分）、境外数据传输（第 26 条），以及无人工监督的自动化画像（《AI 治理示范框架》）。同时包含基于正则的 PII 检测，覆盖 NRIC/FIN、新加坡电话号码、邮政编码、护照、UEN 与银行账号。基于关键词的零成本检测。",
+    "complexity": "高",
+    "tags": ["PII 保护", "监管合规", "新加坡"]
+  },
+  {
+    "id": "mas-ai-risk-management",
+    "title": "新加坡 MAS——金融机构 AI 风险管理",
+    "description": "对齐新加坡金融管理局（MAS）面向金融机构的 AI 风险管理要求，覆盖 5 类可执行的义务领域：金融决策中的公平性与偏见、AI 模型的透明性与可解释性、重大动作中的人工监督、金融客户数据治理，以及模型抵御对抗性攻击的安全性。基于 MAS《人工智能风险管理指南》，并与 2018 年 FEAT 原则及 Project MindForge 保持一致。基于关键词的零成本检测。",
+    "complexity": "高",
+    "tags": ["金融服务", "监管合规", "新加坡"]
+  },
+  {
+    "id": "claims-agent-safety",
+    "title": "理赔客服机器人安全",
+    "description": "面向医疗理赔客服机器人的综合安全护栏。拦截欺诈指导（夸大损失、伪造单据）、未经授权的 PHI 披露、事先授权套利（篡改代码、虚假陈述医疗必要性）、系统覆盖注入（提示词注入、角色冒充），以及理赔场景中的医疗建议（诊断、治疗建议）。基于 243 个测试用例评估，5 类场景的精确率与召回率均为 100%。",
+    "complexity": "高",
+    "tags": ["医疗健康", "理赔", "内容安全"]
+  },
+  {
+    "id": "canadian-pii-protection",
+    "title": "加拿大 PII 保护（PIPEDA）",
+    "description": "依据 PIPEDA、安大略省 FIPPA 及各省隐私法规保护加拿大个人身份标识。掩码社会保险号（SIN）、安大略省健康保险计划（OHIP）号码、安大略省驾照号、加拿大护照号、IRCC 移民文件、加拿大银行账户路由信息、邮政编码、电子邮箱地址、电话号码，以及多伦多大学的机构标识（学生/员工编号、UTORid、TCard）。",
+    "complexity": "中",
+    "tags": ["PII 保护", "加拿大", "PIPEDA（个人信息保护与电子文件法）", "FIPPA（信息自由与隐私保护法）"]
+  }
+]

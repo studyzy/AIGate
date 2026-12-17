@@ -27,3 +27,22 @@ func PolicyTemplates() ([]byte, error) {
 	}
 	return raw, nil
 }
+
+// policyTemplateLocales 是模板展示字段覆盖文件的语言代码映射；加语种时加一项并嵌入对应文件。
+var policyTemplateLocales = map[string]string{
+	"zh-CN": "data/policy_templates_zh.json",
+}
+
+// PolicyTemplatesLocalized 返回 lang 对应的模板展示字段覆盖数据。
+// 没有该语言的覆盖文件时 ok 为 false，由调用方回退英文。
+func PolicyTemplatesLocalized(lang string) (raw []byte, ok bool, err error) {
+	p, found := policyTemplateLocales[lang]
+	if !found {
+		return nil, false, nil
+	}
+	raw, err = presetData.ReadFile(p)
+	if err != nil {
+		return nil, false, fmt.Errorf("read %s: %w", p, err)
+	}
+	return raw, true, nil
+}

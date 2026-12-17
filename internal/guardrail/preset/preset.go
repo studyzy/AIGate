@@ -36,7 +36,7 @@ import (
 // 不能写成 //go:embed .，否则会把 convert.py、LICENSE.third-party-data、README.md 与
 // testdata/ 一并打进二进制（data_internal_test.go 对此有断言）。
 //
-//go:embed data/patterns.json data/policy_templates.json
+//go:embed data/patterns.json data/policy_templates.json data/policy_templates_zh.json
 var presetData embed.FS
 
 // categoryData 是两处分类数据集，同样用精确模式嵌入。

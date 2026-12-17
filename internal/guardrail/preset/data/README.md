@@ -20,6 +20,7 @@
 | --- | --- | --- |
 | `patterns.json` | `content_filter/patterns.json` | 结构与原文一致（85 条模式） |
 | `policy_templates.json` | 数据源根 `policy_templates.json` | 字段命名本地化并改写 `category_file`（见下方改写项 3） |
+| `policy_templates_zh.json` | —（本仓库新增） | 模板卡片展示字段的中文覆盖（见下方「本地新增」） |
 | `categories/*.json` | `content_filter_data/categories/` 下 27 个 YAML 转 JSON、5 个 JSON 原样复制 | 字段名与原结构保留 |
 | `policy_categories/*.json` | `content_filter_data/policy_templates/` 下 28 个 YAML 转 JSON | 字段名与原结构保留 |
 | `testdata/preset_expectations.json` | `convert.py` 用参考匹配语义跑固定语料导出 | 派生数据 |
@@ -50,6 +51,15 @@
    `policy_categories/X.json` 与 `categories/Y.json`，这样运行时直接按嵌入路径读取，
    不需要再做路径映射；网关自称也统一为 `this gateway`。
 
+## 本地新增：模板展示字段覆盖
+
+`policy_templates_zh.json` 是本仓库新增的模板卡片展示字段中文覆盖，不是数据源文件。顶层数组
+按 `id` 对应 `policy_templates.json` 的模板，只含 `title`、`description`、`complexity`、`tags`
+与可选的 `parameters[].label` / `placeholder`，不重复护栏定义。当前语言代码为 `zh-CN`，由
+`preset.PolicyTemplatesLocalized` 按 `preset/policyTemplateLocales` 的映射读取；缺 `id` 或字段为空
+时回退英文。`convert.py` 不生成也不改写该文件，重跑转换或 `--check` 不影响它；增加语种时新增
+`policy_templates_<lang>.json`、在映射里登记并加入 `go:embed`。
+
 ## 重新生成
 
 ```bash
@@ -77,6 +87,9 @@ DATASET_SRC=/path/to/dataset python3 internal/guardrail/preset/data/convert.py -
 4. 若正文有变，`testdata/preset_expectations.json` 会随之变化，`preset` 的等价性测试会指出
    Go 实现需要跟进的差异；
 5. 同步更新本文件的版本与日期。
+
+数据源新增或改名的模板需要手动补齐 `policy_templates_zh.json`，否则 `template` 包的覆盖完整性
+测试会失败。
 
 ## 期望值（`testdata/preset_expectations.json`）
 
