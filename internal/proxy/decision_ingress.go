@@ -213,7 +213,7 @@ func (h *Handler) logDecisionUsage(
 	start time.Time,
 ) {
 	var usage *provider.Usage
-	if statusCode == http.StatusOK && resp != nil {
+	if statusCode >= http.StatusOK && statusCode < http.StatusMultipleChoices && resp != nil {
 		usage = resp.Usage
 		if usage != nil && resolved.BillingMode == model.BillingModeInputOnly {
 			usage.CompletionTokens = 0

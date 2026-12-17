@@ -66,7 +66,10 @@ func (h *Handler) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 4. 协议守卫：嵌入入口只接受嵌入协议的上游模型。
-	if !h.rejectNonEmbeddingModel(w, resolved.ModelType) {
+	// 正常路径下非嵌入模型已在候选过滤（candidatesForKind）阶段被挡成
+	// no available upstream model；这里再守一次，防止未来某条直接构造 resolved 的路径绕过过滤。
+	if !provider.IsEmbeddingModelType(resolved.ModelType) {
+		httpx.WriteError(w, http.StatusBadRequest, fmt.Sprintf(msgNotEmbeddingModel, resolved.ModelType))
 		return
 	}
 
@@ -148,6 +151,10 @@ func (h *Handler) forwardEmbeddings(
 		}
 		h.observeAttempt(target, outcome)
 		if outcome.err != nil {
+			if errors.Is(outcome.err, provider.ErrInvalidEmbeddingBody) {
+				httpx.WriteError(w, http.StatusBadRequest, msgInvalidJSON)
+				return
+			}
 			slog.Error("upstream request error", "error", outcome.err, "model", target.ModelID)
 			if isUpstreamBodyReadError(outcome.err) {
 				h.logUsage(ctx, key, target, nil, http.StatusInternalServerError, start)
@@ -163,7 +170,7 @@ func (h *Handler) forwardEmbeddings(
 		}
 		_, _ = w.Write(out)
 		usage := result.Usage
-		if statusCode == http.StatusOK && usage != nil {
+		if statusCode >= http.StatusOK && statusCode < http.StatusMultipleChoices && usage != nil {
 			// 嵌入没有输出 token：completion 恒 0、total 等于 prompt（UpsertDailyUsage 要求 total>0）。
 			usage.CompletionTokens = 0
 			usage.TotalTokens = usage.PromptTokens
@@ -171,15 +178,6 @@ func (h *Handler) forwardEmbeddings(
 		h.logUsage(ctx, key, target, usage, statusCode, start)
 		return
 	}
-}
-
-// rejectNonEmbeddingModel 是嵌入入口的协议守卫：非嵌入协议写 400 并返回 false。
-func (h *Handler) rejectNonEmbeddingModel(w http.ResponseWriter, modelType string) bool {
-	if provider.IsEmbeddingModelType(modelType) {
-		return true
-	}
-	httpx.WriteError(w, http.StatusBadRequest, fmt.Sprintf(msgNotEmbeddingModel, modelType))
-	return false
 }
 
 // embeddingAttempt 发起一次嵌入上游尝试。

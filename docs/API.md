@@ -2624,7 +2624,7 @@ auto-created instances look like ordinary service models in the response.
 | `PUT /admin/service-models/{id}` | Partial update; absent fields unchanged. Strategy config is re-validated; normalised config is written back. |
 | `DELETE /admin/service-models/{id}` | Delete: `204`. In the same transaction clears its target edges, key bindings and `guardrail_bindings.scope=model` bindings. |
 | `GET /admin/service-models/strategies` | Available strategies and their config fields: `{"strategies": [...]}`. `503` when the data plane is not wired. |
-| `POST /admin/service-models/{id}/preview` | Run this service model's strategy for a real key without sending a forwarding request: `{"api_key_id", "request": {...}}` → `{"service_model_id", "strategy", "provider_model_id", "model_id", "model_name", "cause", "detail"}`. `cause` is one of `single_candidate` / `short_circuit` / `llm_classifier` / `simple_shuffle` / `least_busy` / `latency_based` / `usage_based` / `cost_based` / `first_candidate` (`first_candidate`: the strategy produced no usable answer, so the first candidate by `(priority, upstream_id)` is used). For the `decision` strategy this really calls the decision model. |
+| `POST /admin/service-models/{id}/preview` | Run this service model's strategy for a real key without sending a forwarding request: `{"api_key_id", "request": {...}}` → `{"service_model_id", "strategy", "provider_model_id", "model_id", "model_name", "cause", "detail"}`. `cause` is one of `single_candidate` / `short_circuit` / `llm_classifier` / `non-chat request` / `simple_shuffle` / `least_busy` / `latency_based` / `usage_based` / `cost_based` / `first_candidate` (`first_candidate`: the strategy produced no usable answer, so the first candidate by `(priority, upstream_id)` is used; `non-chat request`: the request carries no chat messages (e.g. an embedding request), so `decision` skips the decision model and returns the first priced candidate). For the `decision` strategy this really calls the decision model. |
 | `GET /admin/service-models/{id}/targets` | List edges: `{"targets": [...]}`. |
 | `POST /admin/service-models/{id}/targets` | Create an edge: `{"provider_model_id", "scope", "scope_id", "priority", "enabled"}` → `201`. `provider_model_id` may reference an `up` row or another `down` row (`ai_model.id`). Duplicate four-tuple → `409 this upstream model is already a target in the same scope`; unknown `provider_model_id` → `400 upstream model N not found`. |
 | `PUT /admin/service-models/{id}/targets/{target_id}` | Partial update of an edge owned by service model `{id}`; a target belonging to another service model yields `404 target not found`. |
@@ -2655,7 +2655,7 @@ and have their config normalised on write.
   `decision model is not a decision-protocol model`. It is a site-level ID that is not itself
   a candidate), `max_candidates`, `max_short_tokens`, `max_context_tokens`, `max_chars`,
   `timeout_ms`, `cooldown_seconds`, `short_circuit_enabled`. Causes: `single_candidate`,
-  `short_circuit`, `llm_classifier`.
+  `short_circuit`, `llm_classifier`, `non-chat request` (embedding or other non-chat request skips the decision model).
 - `simple-shuffle` — weighted random among the candidates. Config: `weights` (JSON object
   mapping the canonical positive base-10 `provider_model_id` string — e.g. `"12"`, not `"0"`,
   `"+1"`, `"01"` or whitespace-padded — to an integer 1..10000) and `default_weight` (integer

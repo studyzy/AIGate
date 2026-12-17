@@ -18,11 +18,15 @@ package provider
 // extractOpenAIUsage；上游不回 usage 时按输入估算兜底，保证记账不为空。
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"time"
+
+	"aigate/internal/jsonx"
 )
 
 // ErrEmbeddingNotSupported 表示该 provider 协议不支持嵌入请求。
@@ -63,26 +67,42 @@ func (p *OpenAIProvider) Embedding(
 	}
 	usage := extractOpenAIUsage(string(respBody), nil)
 	if resp.StatusCode == http.StatusOK && usage == nil {
-		// 上游不回 usage：按输入估算兜底，避免 total_tokens=0 被当日聚合跳过。
-		if n := estimateEmbeddingTokens(body); n > 0 {
-			usage = &Usage{PromptTokens: n, TotalTokens: n}
+		// 上游不回 usage：按输入估算兜底（至少 1），避免 total_tokens=0 被当日聚合跳过。
+		n := estimateEmbeddingTokens(body)
+		if n < 1 {
+			n = 1
 		}
+		usage = &Usage{PromptTokens: n, TotalTokens: n}
 	}
 	return &CompletionResult{Body: respBody, Usage: usage}, resp.StatusCode, nil
 }
 
-// buildEmbeddingRequest 深拷贝入站请求体并注入模型名（只改 model，不动 input/维度等字段）。
+// buildEmbeddingRequest 在入站请求体里把顶层 model 字段替换为 model（只改这一个字符串区间，
+// 其余字节逐字保留，避免 map 重编码丢失大整数精度）。
 func buildEmbeddingRequest(model string, reqBody []byte) ([]byte, error) {
-	var req map[string]interface{}
-	if err := json.Unmarshal(reqBody, &req); err != nil {
-		return nil, richErrorf(err, "failed to decode request body")
+	// 顶层必须是 JSON 对象（嵌入请求有 input 等字段）；否则明确报坏请求。
+	dec := json.NewDecoder(bytes.NewReader(reqBody))
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('{') {
+		return nil, richErrorf(ErrInvalidEmbeddingBody, "embedding request body must be a JSON object")
 	}
-	req["model"] = model
-	body, err := json.Marshal(req)
-	if err != nil {
-		return nil, richErrorf(err, "failed to encode request body")
+	out, ok := jsonx.ReplaceTopLevelModel(reqBody, model)
+	if !ok {
+		// 顶层没有 model 字段（如测试或自定义体）：按约定补写一个，不重排其余字段。
+		body := append([]byte{}, reqBody[:len(reqBody)-1]...)
+		body = append(body, []byte(`,"model":`+jsonString(model)+`}`)...)
+		return body, nil
 	}
-	return body, nil
+	return out, nil
+}
+
+// ErrInvalidEmbeddingBody 表示嵌入请求体不是 JSON 对象（调用方映射 400）。
+var ErrInvalidEmbeddingBody = errors.New("invalid embedding request body")
+
+// jsonString 把字符串按 JSON 字符串编码（语义同 encoding/json 的字符串转义）。
+func jsonString(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
 }
 
 // estimateEmbeddingTokens 按 input（字符串或 []string 的元素）字符数估算 token：
@@ -165,20 +185,7 @@ func embeddingProbeReply(body []byte) (ProbeOutcome, error) {
 		return ProbeOutcome{}, errors.New("response has no embedding")
 	}
 	return ProbeOutcome{
-		Reply:         "embedding dimension " + formatEmbeddingDim(len(parsed.Data[0].Embedding)),
+		Reply:         "embedding dimension " + strconv.Itoa(len(parsed.Data[0].Embedding)),
 		UpstreamModel: parsed.Model,
 	}, nil
-}
-
-// formatEmbeddingDim 把维度转成十进制字符串（避免再引 strconv 以外的依赖）。
-func formatEmbeddingDim(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var digits []byte
-	for n > 0 {
-		digits = append([]byte{byte('0' + n%10)}, digits...)
-		n /= 10
-	}
-	return string(digits)
 }

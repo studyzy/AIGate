@@ -113,6 +113,56 @@ func TestEmbeddingsIngressUpstreamErrorPassthrough(t *testing.T) {
 	}
 }
 
+func TestEmbeddingsIngressByteExactEcho(t *testing.T) {
+	// 2xx 响应除顶层 model 值外逐字节一致（大向量、其他字段、数字格式都不变）。
+	big := `[` + strings.Repeat(`0.123456,`, 50) + `0.5]`
+	reply := `{"object":"list","data":[{"object":"embedding","embedding":` + big + `,"index":0}],"model":"up-embed","usage":{"prompt_tokens":5,"total_tokens":5},"x_custom":{"big":12345678901234567890}}`
+	e, token := newEmbeddingIngressEnv(t, respondConstantJSON(http.StatusOK, reply))
+
+	resp := postEmbeddings(t, e, token, `{"model":"up-embed","input":"hello"}`)
+	assertStatus(t, resp, http.StatusOK)
+	out := readBody(t, resp)
+	want := strings.Replace(reply, `"model":"up-embed"`, `"model":"up-embed"`, 1)
+	if out != want {
+		t.Fatalf("2xx body changed beyond model echo:\n got %s\nwant %s", out, want)
+	}
+}
+
+func TestEmbeddingsIngressFallbackToEmbeddingCandidate(t *testing.T) {
+	// 主上游 500 → fallback 到同一候选集里的嵌入候选；只有嵌入协议族候选进入链。
+	var paths []string
+	var e *env
+	e = newEnv(t, func(w http.ResponseWriter, r *http.Request) {
+		e.rec.record(r)
+		paths = append(paths, r.URL.Path)
+		if strings.Contains(r.URL.Path, "primary") {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write([]byte(embeddingUpstreamReply))
+	})
+	primary := newProviderModel("embed-primary", e.upstream.URL+"/primary/v1")
+	primary.ProtocolType = model.ModelTypeEmbeddings
+	primary.CompatOptions = `{"fallback":"on"}`
+	mustCreateProviderModel(t, e.store, primary)
+	backup := newProviderModel("embed-backup", e.upstream.URL+"/backup/v1")
+	backup.ProtocolType = model.ModelTypeEmbeddings
+	mustCreateProviderModel(t, e.store, backup)
+	svc := mustAddCandidateService(t, e.store, "up-embed", primary, backup)
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+	mustBindServiceModels(t, e.store, key.ID, svc.ID)
+
+	resp := postEmbeddings(t, e, token, `{"model":"up-embed","input":"hello"}`)
+	assertStatus(t, resp, http.StatusOK)
+	out := readBody(t, resp)
+	if !strings.Contains(out, `"model":"up-embed"`) {
+		t.Fatalf("response model = %s", out)
+	}
+	if len(paths) != 2 || !strings.Contains(paths[0], "primary") || !strings.Contains(paths[1], "backup") {
+		t.Fatalf("upstream paths = %v, want primary then backup", paths)
+	}
+}
+
 func TestEmbeddingsIngressNoUsageStillLogs(t *testing.T) {
 	e, token := newEmbeddingIngressEnv(t, respondConstantJSON(http.StatusOK,
 		`{"object":"list","data":[{"embedding":[0.1],"index":0}],"model":"up-embed"}`))

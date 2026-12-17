@@ -70,7 +70,6 @@ func TestModelTypeFamilyChangeBlockedForEmbedding(t *testing.T) {
 	if got := mustDecode[modelResp](t, body); got.ModelType != model.ModelTypeEmbeddings {
 		t.Fatalf("model_type = %q, want openai-embeddings", got.ModelType)
 	}
-	_ = context.Background
 }
 
 // 模型组路径的跨族保护同样覆盖 chat ↔ 嵌入。

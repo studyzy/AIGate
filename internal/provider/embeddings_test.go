@@ -16,8 +16,10 @@ package provider_test
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"aigate/internal/provider"
@@ -61,6 +63,34 @@ func TestOpenAIProviderEmbeddingFillsUsageWhenAbsent(t *testing.T) {
 	}
 	if res.Usage == nil || res.Usage.PromptTokens <= 0 || res.Usage.TotalTokens != res.Usage.PromptTokens {
 		t.Fatalf("fallback usage = %+v, want prompt>0 and total=prompt", res.Usage)
+	}
+}
+
+func TestOpenAIProviderEmbeddingPreservesLargeNumbers(t *testing.T) {
+	allowPrivateForTest(t)
+	var gotBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		buf := new(strings.Builder)
+		_, _ = io.Copy(buf, r.Body)
+		gotBody = buf.String()
+		_, _ = w.Write([]byte(`{"object":"list","data":[],"model":"m"}`))
+	}))
+	defer srv.Close()
+	p := provider.GetProvider("openai-embeddings")
+	reqBody := []byte(`{"input":"hello","seed":9007199254740993,"big":12345678901234567890}`)
+	if _, _, err := p.Embedding(context.Background(), "", srv.URL+"/v1", "up-m", reqBody, nil); err != nil {
+		t.Fatalf("Embedding err = %v", err)
+	}
+	if !strings.Contains(gotBody, `"seed":9007199254740993`) || !strings.Contains(gotBody, `"big":12345678901234567890`) {
+		t.Fatalf("request body lost integer precision: %s", gotBody)
+	}
+}
+
+func TestOpenAIProviderEmbeddingRejectsNonObjectBody(t *testing.T) {
+	p := provider.GetProvider("openai-embeddings")
+	_, _, err := p.Embedding(context.Background(), "", "http://127.0.0.1:1/v1", "m", []byte(`[1,2,3]`), nil)
+	if !errors.Is(err, provider.ErrInvalidEmbeddingBody) {
+		t.Fatalf("err = %v, want ErrInvalidEmbeddingBody", err)
 	}
 }
 

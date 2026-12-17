@@ -24,6 +24,7 @@ import (
 	"aigate/internal/billing"
 	"aigate/internal/httpx"
 	"aigate/internal/model"
+	"aigate/internal/provider"
 )
 
 // modelResponse 是模型的对外表示：绝不包含 api_key。
@@ -282,7 +283,7 @@ func handleUpdateModel(store *model.Store, src *billing.StoreSource) http.Handle
 		// 判据用 CountManualProviderModelTargets（手工关联边）而不是密钥绑定数：密钥只绑定下游名，
 		// 从不直接引用上游，`/admin/keys` 的写路径根本不产生可计数的上游绑定行——
 		// 按密钥绑定数判断会让这道防御在生产上永远为 0（看起来有校验，实际不生效）。
-		if req.ModelType != nil && modelTypeFamily(*req.ModelType) != modelTypeFamily(before.ProtocolType) {
+		if req.ModelType != nil && provider.ProtocolFamily(*req.ModelType) != provider.ProtocolFamily(before.ProtocolType) {
 			targets, err := store.CountManualProviderModelTargets(r.Context(), id)
 			if err != nil {
 				writeInternalError(w, err)
@@ -611,19 +612,6 @@ func billingModeOrDefault(m string) string {
 // admin 包不 import provider，故在此重复一次（取值仍来自 internal/model）。
 func IsDecisionModelType(t string) bool {
 	return t == model.ModelTypeDecisions || t == model.ModelTypeSystemOne
-}
-
-// modelTypeFamily 返回 model_type 的协议族（chat / decision / embedding），与 provider.ProtocolFamily 同口径；
-// admin 包不 import provider，故在此重复一次。跨族变更判定用它做比较。
-func modelTypeFamily(t string) string {
-	switch t {
-	case model.ModelTypeDecisions, model.ModelTypeSystemOne:
-		return "decision"
-	case model.ModelTypeEmbeddings:
-		return "embedding"
-	default:
-		return "chat"
-	}
 }
 
 // resolveBillingMode 决定创建模型时的计费口径：
