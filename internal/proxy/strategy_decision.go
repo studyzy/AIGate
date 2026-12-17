@@ -226,6 +226,13 @@ func (decisionStrategy) Select(ctx context.Context, cfg json.RawMessage, in Rout
 			Detail: map[string]any{"reason": "short_circuit"}}, nil
 	}
 
+	// 非 chat 请求（嵌入等没有 messages 的入口）没有可供决策模型判断的对话文本：
+	// 不调用决策模型，直接按候选顺序返回首个候选，避免白调一次决策模型。
+	if in.Request.LastUser == "" && in.Request.MessageCount == 0 {
+		chosen := priced[0]
+		return RouteResult{ProviderModelID: chosen.candidate.ProviderModelID, Cause: "non-chat request"}, nil
+	}
+
 	choice, err := askDecisionModel(ctx, c, in, priced, deps)
 	if err != nil {
 		return RouteResult{}, err
