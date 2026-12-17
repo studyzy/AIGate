@@ -39,6 +39,7 @@ const KINDS = vi.hoisted<KindCapability[]>(() => [
   {
     name: "keyword",
     actions: ["allow", "flag", "mask", "block"],
+    rule_actions: ["block", "mask", "log", "tokenize"],
     supports_mask: true,
     events: ["pre_call", "post_call", "logging_only"],
     failure_modes: ["fail_closed"],
@@ -281,15 +282,14 @@ describe("guardrail form helpers", () => {
   });
 
   it("uses each Kind's Validate action set for rules, not capability.actions", async () => {
-    expect(KEYWORD_RULE_ACTIONS).toEqual(["block", "mask", "log"]);
+    expect(KEYWORD_RULE_ACTIONS).toEqual(["block", "mask", "log", "tokenize"]);
     expect(DECISION_CHECK_ACTIONS).toEqual(["block", "log"]);
-    expect(keywordRuleActions({ ...capabilityFor(KINDS, "keyword"), supports_mask: false })).toEqual([
-      "block",
-      "log",
-    ]);
+    expect(
+      keywordRuleActions({ ...capabilityFor(KINDS, "keyword"), supports_mask: false, rule_actions: undefined }),
+    ).toEqual(["block", "log"]);
 
     renderPage(<GuardrailForm guardrail={null} onClose={() => {}} />);
-    expect(options(await screen.findByTestId("keyword-word-action-0"))).toEqual(["block", "mask", "log"]);
+    expect(options(await screen.findByTestId("keyword-word-action-0"))).toEqual(["block", "mask", "log", "tokenize"]);
     fireEvent.change(screen.getByLabelText("Kind"), { target: { value: "decision_model" } });
     fireEvent.click(screen.getByRole("button", { name: "Add check" }));
     expect(options(await screen.findByTestId("decision-check-action-0"))).toEqual(["block", "log"]);

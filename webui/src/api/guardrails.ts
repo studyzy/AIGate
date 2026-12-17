@@ -50,6 +50,8 @@ export interface Guardrail {
 export interface KindCapability {
   name: string;
   actions: string[];
+  /** 规则级合法动作（如 keyword 的 block/mask/log/tokenize）；缺省表示老后端未提供。 */
+  rule_actions?: string[];
   supports_mask: boolean;
   events: string[];
   failure_modes: string[];

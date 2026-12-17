@@ -414,12 +414,46 @@ func guardrailRequestID(w http.ResponseWriter) string {
 }
 
 // guardrailMetaForChat 构造 chat 入口的 Meta（pre_call 请求侧）。
+// sessionIDHeader 是网关控制头：承载可逆令牌化的会话级作用域标识。
+const sessionIDHeader = "X-AIGate-Session-Id"
+
+// maxSessionIDLen 是 session_id 的最大字节数；超长忽略并告警，不拒绝请求。
+const maxSessionIDLen = 128
+
+// sessionIDFrom 提取会话标识：请求头优先，body metadata.session_id 次之。
+//
+// 规范化后为空或超长时返回空串（调用方回退到单请求作用域并告警），不拒绝请求。
+// 注意 session_id 是 bearer 式标识：同密钥下知道该值即可共享映射，调用方须生成
+// 不可猜测的值且不得跨用户复用。
+func sessionIDFrom(r *http.Request, body map[string]any) string {
+	id := ""
+	if r != nil {
+		id = strings.TrimSpace(r.Header.Get(sessionIDHeader))
+	}
+	if id == "" && body != nil {
+		if md, ok := body["metadata"].(map[string]any); ok {
+			if v, ok := md["session_id"].(string); ok {
+				id = strings.TrimSpace(v)
+			}
+		}
+	}
+	if id == "" {
+		return ""
+	}
+	if len(id) > maxSessionIDLen {
+		slog.Warn("guardrail session id too long, falling back to request scope", "length", len(id))
+		return ""
+	}
+	return id
+}
+
 func guardrailMetaForChat(
 	w http.ResponseWriter,
 	key *model.APIKey,
 	resolved *model.Resolved,
 	isStreaming bool,
 	named []string,
+	sessionID string,
 ) guardrail.Meta {
 	return guardrail.Meta{
 		RequestID:        guardrailRequestID(w),
@@ -434,6 +468,7 @@ func guardrailMetaForChat(
 		ServiceModelName: resolved.ServiceModelName,
 		ServiceModelID:   resolved.ServiceModelID,
 		Guardrails:       named,
+		SessionID:        sessionID,
 	}
 }
 
@@ -554,6 +589,8 @@ type chatPreCallResult struct {
 	body []byte
 	// meta 是本次请求的护栏身份；调用方用它构造 sink 并在响应侧复用。
 	meta guardrail.Meta
+	// producedTokens 是本次 pre_call 成功令牌化的组数，来自 Decision.ProducedTokens。
+	producedTokens int
 }
 
 // runChatPreCall 在 prepareForward 之后执行 chat 的 pre_call 护栏。
@@ -574,12 +611,16 @@ func (h *Handler) runChatPreCall(
 	}
 	ctx := r.Context()
 
-	// 1. 读取 metadata 点名的护栏（只点名启用，无关闭键）。
+	// 1. 读取 metadata 点名的护栏（只点名启用，无关闭键）与会话标识。
 	named := namedGuardrailsFromBody(reqBody)
+	sessionID := sessionIDFrom(r, reqBody)
 	// 2. 剥离控制键：读完后必须从转发 body 删掉，否则严格上游会因未知 metadata 键 400。
 	//    剥离与 mask 回写共用同一次重新 marshal（下面的 rebuild 只在需要时执行一次）。
 	modified := false
 	if guardrail.StripGuardrailMetadata(reqBody) {
+		modified = true
+	}
+	if guardrail.StripSessionIDMetadata(reqBody) {
 		modified = true
 	}
 	if modified {
@@ -592,7 +633,7 @@ func (h *Handler) runChatPreCall(
 		modifiedBody = body
 	}
 
-	meta := guardrailMetaForChat(w, key, resolved, isStreaming, named)
+	meta := guardrailMetaForChat(w, key, resolved, isStreaming, named, sessionID)
 	surface := guardrail.NewChatRequestSurface(reqBody)
 	// logging_only 的请求副本在 pre_call 之后投递（§5.5）：defer 覆盖 block/error 等
 	// 全部提前返回，被拒绝的请求也只跑请求侧；副本只含字符串，不持有 Surface 引用。
@@ -698,7 +739,15 @@ func (h *Handler) runChatPreCall(
 		modifiedBody = body
 	}
 
-	return chatPreCallResult{body: modifiedBody, meta: meta}, true
+	return chatPreCallResult{body: modifiedBody, meta: meta, producedTokens: decisionProducedTokens(dec)}, true
+}
+
+// decisionProducedTokens 取聚合裁决里的令牌数；dec 为 nil（无命中/allow）时为 0。
+func decisionProducedTokens(dec *guardrail.Decision) int {
+	if dec == nil {
+		return 0
+	}
+	return dec.ProducedTokens
 }
 
 // newChatResponseSurface 是 chat 非流式响应侧 Surface 的构造器。

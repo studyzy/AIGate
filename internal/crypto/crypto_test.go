@@ -15,6 +15,7 @@ package crypto_test
 
 import (
 	"encoding/base64"
+	"errors"
 	"strings"
 	"testing"
 
@@ -246,5 +247,31 @@ func TestOpen_WrongMasterKeyFails(t *testing.T) {
 	}
 	if _, err := crypto.Open(sealed); err == nil {
 		t.Fatal("Open after master key change should fail")
+	}
+}
+
+func TestDeriveKey(t *testing.T) {
+	configureKey(t, hexKey)
+	k1, err := crypto.DeriveKey("purpose-a")
+	if err != nil {
+		t.Fatalf("DeriveKey: %v", err)
+	}
+	if len(k1) != 32 {
+		t.Fatalf("len = %d, want 32", len(k1))
+	}
+	k2, _ := crypto.DeriveKey("purpose-a")
+	if string(k1) != string(k2) {
+		t.Fatal("同 purpose 应派生相同子密钥")
+	}
+	k3, _ := crypto.DeriveKey("purpose-b")
+	if string(k1) == string(k3) {
+		t.Fatal("不同 purpose 应派生不同子密钥")
+	}
+	if _, err := crypto.DeriveKey(""); err == nil {
+		t.Fatal("空 purpose 应报错")
+	}
+	_ = crypto.Configure("")
+	if _, err := crypto.DeriveKey("purpose-a"); !errors.Is(err, crypto.ErrNoMasterKey) {
+		t.Fatalf("未配主密钥应返回 ErrNoMasterKey, got %v", err)
 	}
 }

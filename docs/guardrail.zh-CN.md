@@ -136,3 +136,14 @@
    8 MiB、只支持 chat / messages，Responses 流式恒 `observe`；`during_call` 未实现；
    护栏只扫描文本，图片/音频/视频与 `tools[*].description` 不在扫描范围；降级到备用模型后
    不重新解析模型级绑定；请求日志插件不新增字段。
+
+## 6. 可逆令牌化（keyword 的 tokenize 动作）
+
+- 规则动作 `tokenize`：命中片段替换为 `[[AIGATE_PII:<TYPE>:<16 hex>]]` 令牌后转发上游，响应侧还原（含流式 SSE 与 Responses 的 `*.done` / `completed` 事件）。
+- 映射存储：内存（单实例）或 Redis（`-redis-url`），值经主密钥 `AIGATE_MASTER_KEY` 加密；**未配主密钥时整体禁用**，`tokenize` 降级为 `mask_tag`。
+- 作用域：虚拟密钥（APIKeyID）+ 会话标识；会话标识取 `X-AIGate-Session-Id` 头（优先）或 `metadata.session_id`（转发前剥离）。`session_id` 是 bearer 式标识，须不可猜测且不得跨用户复用。
+- TTL：`tokenize.session_ttl` 默认 30m（1m–24h），`tokenize.request_ttl` 默认 5m（1m–1h）；每次 Put 按护栏配置刷新滑动窗口（Snapshot 只读不续期，避免默认值覆盖配置）。
+- 容量：每 scope 1000 条，超限的新命中降级 `mask_tag`，不淘汰旧条目。
+- 降级：Put/Snapshot 失败或主密钥缺失时以 `mask_tag` 或 `[<TYPE>_REDACTED]` 兜底，不向客户端下发令牌串。
+- 日志与回调：requestlog / callback（含 Langfuse）**不落原文也不落令牌**，只记掩码片段（前 2 后 2 + 固定 4 星，≤4 字符整体 `****`）；规则未命中的 PII 仍会原样落日志（与既有行为一致）。
+- 已知限制：模型改写令牌不还原；Responses `store:true` / `background:true` 落库为令牌文本，跨轮需会话作用域；非流式还原对响应字节整串扫描（覆盖 Surface 盲区）；流式不合成帧，令牌恰跨最后一个 delta 与收尾帧时 delta 流会残留半截令牌串（令牌不含原文）。

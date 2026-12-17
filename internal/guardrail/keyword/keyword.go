@@ -39,10 +39,13 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unicode/utf8"
 
 	"aigate/internal/guardrail"
 	"aigate/internal/guardrail/preset"
+	"aigate/internal/piimask"
+	"aigate/internal/tokenvault"
 )
 
 // 配置约束（设计 §内置护栏规格 1）。
@@ -68,17 +71,37 @@ const (
 )
 
 // 规则级动作取值（设计 §动作优先级：keyword 的动作来自每条规则）。
+//
+// tokenize 是规则级动作但不是 guardrail.Action 枚举值：它对外仍返回 ActionMask，
+// 只在内部标记「该组命中走可逆令牌化」。绝不能新增 guardrail.ActionTokenize——
+// normalizeVerdict 会把未知动作判成 invalid_verdict → 硬失败 503。
 const (
-	ruleActionBlock = "block"
-	ruleActionMask  = "mask"
-	ruleActionLog   = "log"
+	ruleActionBlock    = "block"
+	ruleActionMask     = "mask"
+	ruleActionLog      = "log"
+	ruleActionTokenize = "tokenize"
 )
 
 // failureModeFailClosed 是 keyword 唯一接受的失败策略。
 const failureModeFailClosed = "fail_closed"
 
+// tokenize TTL 默认值与取值范围（护栏配置可覆盖）。
+const (
+	defaultTokenizeSessionTTL = 30 * time.Minute
+	minTokenizeSessionTTL     = time.Minute
+	maxTokenizeSessionTTL     = 24 * time.Hour
+	defaultTokenizeRequestTTL = 5 * time.Minute
+	minTokenizeRequestTTL     = time.Minute
+	maxTokenizeRequestTTL     = time.Hour
+)
+
 func init() {
-	guardrail.Register("keyword", func(*guardrail.Deps) guardrail.Kind { return &kind{} })
+	guardrail.Register("keyword", func(deps *guardrail.Deps) guardrail.Kind {
+		if deps == nil {
+			return &kind{}
+		}
+		return &kind{vault: deps.TokenVault}
+	})
 }
 
 // kind 是 keyword 护栏实现。
@@ -90,6 +113,23 @@ type kind struct {
 	cache atomic.Pointer[cachedRuleset]
 	// cacheMu 串行化缓存写入（读侧无锁）。
 	cacheMu sync.Mutex
+	// vault 是可逆令牌化的映射存储；nil 表示禁用（tokenize 规则降级为不可逆 mask）。
+	vault tokenvault.Store
+}
+
+// HasTokenize 实现 guardrail.tokenizeCapable：配置里存在 tokenize 规则即真。
+// 快照加载期调用一次，结果缓存在 snapshotEntry.producesTokens 上。
+func (k *kind) HasTokenize(cfg json.RawMessage) bool {
+	rs, err := k.rulesetFor(cfg)
+	if err != nil {
+		return false
+	}
+	for _, r := range rs.rules {
+		if r.tokenize {
+			return true
+		}
+	}
+	return false
 }
 
 // cachedRuleset 是一份已编译配置及其指纹（原始配置字节）。
@@ -196,6 +236,9 @@ func (k *kind) Evaluate(ctx context.Context, in *guardrail.EvalInput, cfg json.R
 					continue
 				}
 				h := hit{textIndex: i, span: span, action: rule.action, rule: rule}
+				// 每个命中一发现就登记日志掩码：block 会提前 return，若只在返回前记当前
+				// span，此前的命中与其它规则的命中都不会进 Recorder。
+				recordPIISpan(ctx, text, span)
 				if h.action == guardrail.ActionBlock {
 					return &guardrail.Verdict{
 						Action: guardrail.ActionBlock,
@@ -216,12 +259,24 @@ func (k *kind) Evaluate(ctx context.Context, in *guardrail.EvalInput, cfg json.R
 
 	maskGroups, flagged := resolveHits(hits)
 
+	// 日志掩码：把全部带 span 的命中原文（mask / log / tokenize）交给边缘中间件的 Recorder。
+	recordPIITexts(ctx, in.Texts, maskGroups, flagged)
+
 	if len(maskGroups) > 0 {
+		masked, tokenized, degraded := k.maskOrTokenize(ctx, rs, in, maskGroups)
+		detail := withCategoryDetail(hitDetail(maskGroups, flagged), flaggedCategories)
+		if tokenized > 0 {
+			detail["tokenize_count"] = tokenized
+		}
+		if degraded > 0 {
+			detail["tokenize_degraded"] = degraded
+		}
 		return &guardrail.Verdict{
-			Action:      guardrail.ActionMask,
-			Reason:      fmt.Sprintf("keyword guardrail masked %d match(es)", len(maskGroups)),
-			MaskedTexts: rs.maskTexts(in.Texts, maskGroups),
-			Detail:      withCategoryDetail(hitDetail(maskGroups, flagged), flaggedCategories),
+			Action:         guardrail.ActionMask,
+			Reason:         fmt.Sprintf("keyword guardrail masked %d match(es)", len(maskGroups)),
+			MaskedTexts:    masked,
+			Detail:         detail,
+			ProducedTokens: tokenized,
 		}, nil
 	}
 	return &guardrail.Verdict{
@@ -272,6 +327,14 @@ type config struct {
 	// FailureMode 只接受 fail_closed：keyword 是本地匹配，没有可失败的外部依赖，
 	// 传 fail_open 说明调用方误解了该类型（设计 §失败策略优先级）。
 	FailureMode string `json:"failure_mode"`
+	// Tokenize 是可逆令牌化的 TTL 配置块（可选）；未声明时用默认 TTL。
+	Tokenize *tokenizeConfig `json:"tokenize"`
+}
+
+// tokenizeConfig 是 `tokenize` 配置块。
+type tokenizeConfig struct {
+	SessionTTL string `json:"session_ttl"`
+	RequestTTL string `json:"request_ttl"`
 }
 
 // wordConfig 是一条关键词规则。
@@ -300,6 +363,8 @@ type rule struct {
 	placeholder string
 	re          *regexp.Regexp
 	matcher     preset.Matcher
+	// tokenize 标记该规则命中走可逆令牌化（对外动作仍是 ActionMask）。
+	tokenize bool
 }
 
 // findAll 返回该规则在一段文本里的全部命中区间（UTF-8 字节偏移）。
@@ -322,6 +387,9 @@ type ruleset struct {
 	rules           []rule
 	categories      []preset.Category
 	categoryActions []guardrail.Action
+	// sessionTTL / requestTTL 是 tokenize 的滑动窗口 TTL（护栏级配置可覆盖）。
+	sessionTTL time.Duration
+	requestTTL time.Duration
 }
 
 // parseConfig 反序列化并编译配置；Validate 与 Evaluate 共用同一条路径，
@@ -360,9 +428,31 @@ func parseConfig(raw json.RawMessage) (*ruleset, error) {
 			guardrail.ErrInvalidConfig)
 	}
 
-	rs := &ruleset{maskTag: cfg.MaskTag}
+	rs := &ruleset{
+		maskTag:    cfg.MaskTag,
+		sessionTTL: defaultTokenizeSessionTTL,
+		requestTTL: defaultTokenizeRequestTTL,
+	}
 	if rs.maskTag == "" {
 		rs.maskTag = defaultMaskTag
+	}
+	if cfg.Tokenize != nil {
+		if v := strings.TrimSpace(cfg.Tokenize.SessionTTL); v != "" {
+			d, err := time.ParseDuration(v)
+			if err != nil || d < minTokenizeSessionTTL || d > maxTokenizeSessionTTL {
+				return nil, fmt.Errorf("%w: tokenize.session_ttl %q is invalid (range %s..%s)",
+					guardrail.ErrInvalidConfig, v, minTokenizeSessionTTL, maxTokenizeSessionTTL)
+			}
+			rs.sessionTTL = d
+		}
+		if v := strings.TrimSpace(cfg.Tokenize.RequestTTL); v != "" {
+			d, err := time.ParseDuration(v)
+			if err != nil || d < minTokenizeRequestTTL || d > maxTokenizeRequestTTL {
+				return nil, fmt.Errorf("%w: tokenize.request_ttl %q is invalid (range %s..%s)",
+					guardrail.ErrInvalidConfig, v, minTokenizeRequestTTL, maxTokenizeRequestTTL)
+			}
+			rs.requestTTL = d
+		}
 	}
 	rs.categories, rs.categoryActions = categories, categoryActions
 	rs.rules = make([]rule, 0, total)
@@ -378,7 +468,7 @@ func parseConfig(raw json.RawMessage) (*ruleset, error) {
 		if preset.IsPlaceholderWord(w.Value) {
 			continue
 		}
-		action, err := parseRuleAction(w.Action)
+		action, tokenize, err := parseRuleAction(w.Action)
 		if err != nil {
 			return nil, fmt.Errorf("%w: words[%d]: %v", guardrail.ErrInvalidConfig, i, err)
 		}
@@ -394,7 +484,8 @@ func parseConfig(raw json.RawMessage) (*ruleset, error) {
 			return nil, fmt.Errorf("%w: words[%d]: invalid value: %v", guardrail.ErrInvalidConfig, i, err)
 		}
 		rs.rules = append(rs.rules, rule{
-			action: action,
+			action:   action,
+			tokenize: tokenize,
 			// 规则名用下标而不是关键词原文：Detail 会写进 guardrail_runs 与 webhook，
 			// 把关键词原文当规则名等于把要脱敏的内容写进审计链路（设计 §安全要求 3）。
 			name:        fmt.Sprintf("words[%d]", i),
@@ -405,7 +496,7 @@ func parseConfig(raw json.RawMessage) (*ruleset, error) {
 
 	for i := range cfg.Patterns {
 		p := cfg.Patterns[i]
-		action, err := parseRuleAction(p.Action)
+		action, tokenize, err := parseRuleAction(p.Action)
 		if err != nil {
 			return nil, fmt.Errorf("%w: patterns[%d]: %v", guardrail.ErrInvalidConfig, i, err)
 		}
@@ -433,6 +524,7 @@ func parseConfig(raw json.RawMessage) (*ruleset, error) {
 			}
 			rs.rules = append(rs.rules, rule{
 				action:      action,
+				tokenize:    tokenize,
 				name:        p.Name,
 				placeholder: p.Name,
 				re:          re,
@@ -452,14 +544,17 @@ func parseConfig(raw json.RawMessage) (*ruleset, error) {
 			// 预置自带动作优先于引用处写的动作（设计 §内置护栏规格 0：
 			// 模式级动作在加载期定死，避免「配了 mask 实际按 block 执行」）。
 			if builtin := matcher.DefaultAction(); builtin != "" {
-				action, err = parseRuleAction(strings.ToLower(builtin))
+				action, _, err = parseRuleAction(strings.ToLower(builtin))
 				if err != nil {
 					return nil, fmt.Errorf("%w: patterns[%d]: preset %q has an unsupported built-in action %q",
 						guardrail.ErrInvalidConfig, i, p.Preset, builtin)
 				}
+				// 预置自带动作优先于引用处配置：自带动作不是 tokenize，标记位同步清掉。
+				tokenize = false
 			}
 			rs.rules = append(rs.rules, rule{
 				action:      action,
+				tokenize:    tokenize,
 				name:        p.Preset,
 				placeholder: p.Preset,
 				matcher:     matcher,
@@ -509,19 +604,23 @@ func compileCategories(raw []json.RawMessage) ([]preset.Category, []guardrail.Ac
 	return cats, actions, nil
 }
 
-// parseRuleAction 把配置里的规则级动作折成契约层的 Action。
-// 只接受 block / mask / log：allow 不是规则动作（未命中即 allow），
-// error 只能由引擎按失败策略产生。
-func parseRuleAction(s string) (guardrail.Action, error) {
+// parseRuleAction 把配置里的规则级动作折成契约层的 Action 与 tokenize 标记。
+//
+// 只接受 block / mask / log / tokenize：allow 不是规则动作（未命中即 allow），
+// error 只能由引擎按失败策略产生。tokenize 对外仍是 ActionMask，只有第二个返回值
+// 标记它走可逆令牌化——绝不能新增 guardrail.ActionTokenize（会判成 invalid_verdict）。
+func parseRuleAction(s string) (guardrail.Action, bool, error) {
 	switch s {
 	case ruleActionBlock:
-		return guardrail.ActionBlock, nil
+		return guardrail.ActionBlock, false, nil
 	case ruleActionMask:
-		return guardrail.ActionMask, nil
+		return guardrail.ActionMask, false, nil
 	case ruleActionLog:
-		return guardrail.ActionFlag, nil
+		return guardrail.ActionFlag, false, nil
+	case ruleActionTokenize:
+		return guardrail.ActionMask, true, nil
 	default:
-		return "", fmt.Errorf("action %q is not one of block, mask, log", s)
+		return "", false, fmt.Errorf("action %q is not one of block, mask, log, tokenize", s)
 	}
 }
 
@@ -689,4 +788,107 @@ func hitDetail(groups []maskGroup, flagged []hit) map[string]any {
 		"rules":       unique,
 		"match_count": len(groups) + len(flagged),
 	}
+}
+
+// scopeFor 按请求输入选可逆令牌化的作用域：有 session_id 走会话级，否则单请求级。
+func scopeFor(in *guardrail.EvalInput) tokenvault.Scope {
+	if strings.TrimSpace(in.SessionID) != "" {
+		return tokenvault.Scope{Kind: tokenvault.ScopeSession, OwnerID: in.OwnerID, ID: in.SessionID}
+	}
+	return tokenvault.Scope{Kind: tokenvault.ScopeRequest, OwnerID: in.OwnerID, ID: in.RequestID}
+}
+
+// recordPIISpan 把一段命中原文记进日志掩码收集器（ctx 里没有 Recorder 时是 no-op）。
+func recordPIISpan(ctx context.Context, text string, span preset.Span) {
+	rec := piimask.RecorderFrom(ctx)
+	if rec == nil || span.Start < 0 || span.End > len(text) || span.Start >= span.End {
+		return
+	}
+	rec.Record(text[span.Start:span.End])
+}
+
+// recordPIITexts 把全部 mask 组与 flag 命中的原文记进日志掩码收集器。
+func recordPIITexts(ctx context.Context, texts []string, groups []maskGroup, flagged []hit) {
+	rec := piimask.RecorderFrom(ctx)
+	if rec == nil {
+		return
+	}
+	for _, g := range groups {
+		if g.textIndex >= 0 && g.textIndex < len(texts) {
+			recordPIISpan(ctx, texts[g.textIndex], g.span)
+		}
+	}
+	for _, f := range flagged {
+		if f.textIndex >= 0 && f.textIndex < len(texts) {
+			recordPIISpan(ctx, texts[f.textIndex], f.span)
+		}
+	}
+}
+
+// maskOrTokenize 按合并组重写文本：tokenize 组优先调 vault.Put 换成令牌，
+// 其余（以及 Put 失败 / vault 缺失 / 非 pre_call）落回 mask_tag。
+//
+// 返回重写后的文本、成功令牌化的组数与降级为 mask 的组数。
+func (k *kind) maskOrTokenize(
+	ctx context.Context,
+	rs *ruleset,
+	in *guardrail.EvalInput,
+	groups []maskGroup,
+) (masked []string, tokenized, degraded int) {
+	masked = make([]string, len(in.Texts))
+	copy(masked, in.Texts)
+
+	byText := make(map[int][]maskGroup, len(groups))
+	for _, g := range groups {
+		byText[g.textIndex] = append(byText[g.textIndex], g)
+	}
+
+	// 同一次 Evaluate 内按 (type, text) 缓存令牌，避免同一文本重复 Put。
+	tokenCache := make(map[string]string, len(groups))
+	scope := scopeFor(in)
+	ttl := rs.requestTTL
+	if scope.Kind == tokenvault.ScopeSession {
+		ttl = rs.sessionTTL
+	}
+
+	for idx, textHits := range byText {
+		if idx < 0 || idx >= len(in.Texts) {
+			continue
+		}
+		text := in.Texts[idx]
+		var b strings.Builder
+		b.Grow(len(text))
+		prev := 0
+		for _, g := range textHits {
+			if g.span.Start < prev || g.span.End > len(text) || g.span.Start >= g.span.End {
+				continue
+			}
+			b.WriteString(text[prev:g.span.Start])
+			orig := text[g.span.Start:g.span.End]
+			repl := ""
+			if g.rule.tokenize && in.Event == guardrail.EventPreCall && k.vault != nil {
+				typ := tokenvault.NormalizeType(g.rule.placeholder)
+				key := typ + ":" + orig
+				if tok, ok := tokenCache[key]; ok {
+					repl = tok
+				} else if tok, err := k.vault.Put(ctx, scope, typ, orig, ttl); err == nil {
+					tokenCache[key] = tok
+					repl = tok
+				}
+			}
+			if repl != "" {
+				tokenized++
+				b.WriteString(repl)
+			} else {
+				if g.rule.tokenize && in.Event == guardrail.EventPreCall {
+					degraded++
+				}
+				b.WriteString(strings.ReplaceAll(rs.maskTag, patternNamePlaceholder, strings.ToUpper(g.rule.placeholder)))
+			}
+			prev = g.span.End
+		}
+		b.WriteString(text[prev:])
+		masked[idx] = b.String()
+	}
+	return masked, tokenized, degraded
 }

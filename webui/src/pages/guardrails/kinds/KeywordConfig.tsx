@@ -38,7 +38,17 @@ export function KeywordConfig({
   const { t } = useI18n();
   const words = asWords(config.words);
   const patterns = asPatterns(config.patterns);
-  // actions 是规则级合法动作（block/mask/log，mask 另受 supports_mask 门禁），
+  const tokenizeRaw = config.tokenize as { session_ttl?: string; request_ttl?: string } | undefined;
+  const tokenize = tokenizeRaw ?? {};
+
+  function patchTokenize(patch: { session_ttl?: string; request_ttl?: string }) {
+    const merged = { ...tokenize, ...patch };
+    const next: { session_ttl?: string; request_ttl?: string } = {};
+    if (merged.session_ttl) next.session_ttl = merged.session_ttl;
+    if (merged.request_ttl) next.request_ttl = merged.request_ttl;
+    onChange({ ...config, tokenize: Object.keys(next).length > 0 ? next : undefined });
+  }
+  // actions 是规则级合法动作（block/mask/log/tokenize，mask 另受 supports_mask 门禁），
   // 不是能力表的「可返回动作」。
   const fallbackAction = actions.includes("block") ? "block" : actions[0] ?? "block";
 
@@ -217,6 +227,23 @@ export function KeywordConfig({
         >
           {t("keyword.addPattern")}
         </Button>
+      </div>
+
+      <div className="grid grid-cols-2 gap-2">
+        <Field label={t("keyword.tokenizeSessionTtl")} hint={t("keyword.tokenizeTtlHint")}>
+          <Input
+            value={tokenize.session_ttl ?? ""}
+            onChange={(e) => patchTokenize({ session_ttl: e.target.value })}
+            placeholder="30m"
+          />
+        </Field>
+        <Field label={t("keyword.tokenizeRequestTtl")}>
+          <Input
+            value={tokenize.request_ttl ?? ""}
+            onChange={(e) => patchTokenize({ request_ttl: e.target.value })}
+            placeholder="5m"
+          />
+        </Field>
       </div>
     </div>
   );

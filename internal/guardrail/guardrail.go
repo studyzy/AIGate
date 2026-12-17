@@ -82,6 +82,11 @@ type EvalInput struct {
 	// InputType 是输入侧别：request / response。
 	// pre_call 与 logging_only 的请求侧为 request，post_call 与 logging_only 的响应侧为 response。
 	InputType string
+	// SessionID 是调用方提供的会话标识（可逆令牌化的会话级作用域用）；空串表示未提供。
+	SessionID string
+	// OwnerID 是密钥级隔离的命名空间，格式为十进制 APIKeyID 字符串。
+	// 空串与 "0" 都表示没有可用密钥（管理面测试、内部调用），可逆令牌化据此降级。
+	OwnerID string
 	// Action 是该护栏在 guardrails.action 列上的顶层动作（block | log | ...）。
 	// 只有以顶层 action 为动作来源的类型才读它（当前仅 llm_judge）；其余类型
 	// 按设计 §动作优先级 忽略，避免同一份配置出现两套动作来源。
@@ -102,6 +107,11 @@ type Verdict struct {
 	MaskedMessages []Message
 	// Detail 是写入 guardrail_runs 的结构化细节，禁止包含原文。
 	Detail map[string]any
+	// ProducedTokens 是本次 Evaluate 成功写入 vault 的令牌数。
+	//
+	// 只有 pre_call 会产生令牌；post_call / logging_only / 管理面测试面板恒为 0。
+	// 它是数据面决定是否装配还原器的判据——Detail 不携带它（Detail 只进 guardrail_runs）。
+	ProducedTokens int
 }
 
 // Kind 是护栏实现。实现必须并发安全，同一实例会被多个请求共享。
@@ -128,6 +138,8 @@ type Result struct {
 	Categories    []string
 	Score         *float64
 	LatencyMS     int
+	// ProducedTokens 见 Verdict.ProducedTokens：单条护栏产生的令牌数。
+	ProducedTokens int
 }
 
 // Decision 汇总本次所有护栏的聚合结果。
@@ -140,6 +152,9 @@ type Decision struct {
 	MaskedTexts []string
 	// MaskedRows 与输入 Surface.Messages() 一一对应，View==MaskedMessages 时非空。
 	MaskedRows []Message
+	// ProducedTokens 是本次请求各护栏 ProducedTokens 的合计；
+	// logging_only 与流式 observe（dropRewrite）路径上恒为 0。
+	ProducedTokens int
 }
 
 // Meta 是一次请求的身份与形态，由数据面在接入点填好。
@@ -164,4 +179,7 @@ type Meta struct {
 	ServiceModelID uint
 	// Guardrails 是请求 body metadata.guardrails 点名的护栏名（仅点名启用）。
 	Guardrails []string
+	// SessionID 是调用方提供的会话标识（X-AIGate-Session-Id 或 metadata.session_id）；
+	// 空串表示未提供，可逆令牌化退化为单请求作用域。
+	SessionID string
 }

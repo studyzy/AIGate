@@ -21,7 +21,9 @@ package crypto
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hkdf"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -41,7 +43,13 @@ const (
 var (
 	mu   sync.RWMutex
 	aead cipher.AEAD
+	// rawKey 保留解码后的主密钥，仅供 DeriveKey 派生子密钥；Seal/Open 不读它。
+	// 未配置主密钥时为 nil。
+	rawKey []byte
 )
+
+// ErrNoMasterKey 表示未配置主密钥，无法派生子密钥。
+var ErrNoMasterKey = errors.New("cannot derive key: master key is not configured")
 
 // Configure 配置主密钥。
 //
@@ -52,6 +60,7 @@ func Configure(masterKey string) error {
 	if key == "" {
 		mu.Lock()
 		aead = nil
+		rawKey = nil
 		mu.Unlock()
 		return nil
 	}
@@ -69,8 +78,31 @@ func Configure(masterKey string) error {
 	}
 	mu.Lock()
 	aead = gcm
+	rawKey = raw
 	mu.Unlock()
 	return nil
+}
+
+// DeriveKey 从主密钥经 HKDF-SHA256 派生 32 字节子密钥。
+//
+// purpose 是用途标签（不同用途必须用不同标签，派生结果互不相关）。
+// 未配置主密钥时返回 ErrNoMasterKey——调用方据此禁用依赖子密钥的能力，
+// 而不是退化成裸哈希。
+func DeriveKey(purpose string) ([]byte, error) {
+	mu.RLock()
+	key := rawKey
+	mu.RUnlock()
+	if key == nil {
+		return nil, ErrNoMasterKey
+	}
+	if strings.TrimSpace(purpose) == "" {
+		return nil, errors.New("cannot derive key: purpose is empty")
+	}
+	out, err := hkdf.Key(sha256.New, key, nil, purpose, keySize)
+	if err != nil {
+		return nil, fmt.Errorf("derive key for %q: %w", purpose, err)
+	}
+	return out, nil
 }
 
 // Enabled 报告是否已配置主密钥：true 表示 Seal 产出密文且 Open 可解密密文。

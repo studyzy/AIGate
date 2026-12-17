@@ -47,6 +47,7 @@ import (
 	"aigate/internal/ratelimit"
 	"aigate/internal/requestlog"
 	"aigate/internal/routemetrics"
+	"aigate/internal/tokenvault"
 	"aigate/internal/userapi"
 	"aigate/internal/version"
 	"aigate/internal/webui"
@@ -230,6 +231,21 @@ func run() error {
 			slog.Warn("redis ping failed; shared rate-limit/routing state will fail open until redis recovers", "error", err)
 		}
 		cancel()
+	}
+	// 可逆令牌化的映射存储：未配主密钥时 NewWithClient 返回 nil（tokenize 全量降级为
+	// 不可逆 mask）；单实例且未配 Redis 时回退内存实现并告警。注入后 Reload 一次，
+	// 让本次加载的快照条目拿到 vault（引擎首次 Start 早于此处）。
+	vault := tokenvault.NewWithClient(redisClient)
+	if vault != nil {
+		eng.SetTokenVault(vault)
+		if err := eng.Reload(context.Background()); err != nil {
+			return fmt.Errorf("reload guardrail engine after tokenvault wiring: %w", err)
+		}
+		defer func() {
+			if err := vault.Close(); err != nil {
+				slog.Warn("tokenvault close failed", "error", err)
+			}
+		}()
 	}
 	var rl ratelimit.Limiter
 	if redisClient != nil {

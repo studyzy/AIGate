@@ -292,6 +292,7 @@ func (h *Handler) handleAnthropicMessages(w http.ResponseWriter, r *http.Request
 	}
 	sink := newGuardrailSink(&anthropicGuardrailErrorWriter{w: w}, h.guardrails, pre.meta)
 	sink.ctx = r.Context()
+	sink.SetDetokenizer(h.guardrails.DetokenizerFor(r.Context(), pre.meta, pre.producedTokens))
 	h.forwardAnthropicWithFallback(sink, r, key, resolved, pre.rawBody, pre.rewrittenBody,
 		pre.openAIBody, isStream, start, anthropicInboundHeaders(r), KindChat)
 	_ = sink.Commit(newAnthropicResponseSurface)
@@ -301,10 +302,11 @@ func (h *Handler) handleAnthropicMessages(w http.ResponseWriter, r *http.Request
 
 // anthropicPreCallResult 是 pre_call 之后的转发材料与响应侧要复用的 Meta。
 type anthropicPreCallResult struct {
-	rawBody       []byte
-	rewrittenBody []byte
-	openAIBody    map[string]any
-	meta          guardrail.Meta
+	rawBody        []byte
+	rewrittenBody  []byte
+	openAIBody     map[string]any
+	meta           guardrail.Meta
+	producedTokens int
 }
 
 // runAnthropicPreCall 在 prepareForward 之后、forwardAnthropicWithFallback 之前执行。
@@ -338,12 +340,17 @@ func (h *Handler) runAnthropicPreCall(
 		ServiceModelName: primary.ServiceModelName,
 		ServiceModelID:   primary.ServiceModelID,
 		Guardrails:       namedGuardrailsFromBody(reqBody),
+		SessionID:        sessionIDFrom(r, reqBody),
 	}
 	out.meta = meta
 
 	// 读取点名（只点名启用，无关闭键）后剥离控制键：直通路径原样转发 rawBody，
 	// 不剥离就会把 metadata.guardrails 发给只接受 user_id 的 Anthropic 上游。
+	// session_id 只从 metadata 内剥离（不动顶层）。
 	stripped := guardrail.StripGuardrailMetadata(reqBody)
+	if guardrail.StripSessionIDMetadata(reqBody) {
+		stripped = true
+	}
 	surface := guardrail.NewAnthropicRequestSurface(reqBody)
 	// logging_only 的请求副本在 pre_call 之后投递（§5.5）：defer 覆盖 block/error
 	// 等全部提前返回，被拒绝的请求也只跑请求侧；副本只含字符串。
@@ -430,6 +437,7 @@ func (h *Handler) runAnthropicPreCall(
 		}
 		out.rawBody, out.openAIBody, out.rewrittenBody = raw, openAI, rewritten
 	}
+	out.producedTokens = decisionProducedTokens(dec)
 	return out, true
 }
 

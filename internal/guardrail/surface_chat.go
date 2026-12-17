@@ -557,6 +557,29 @@ var guardrailControlKeys = []string{
 	"_pipeline_managed_guardrails",
 }
 
+// StripSessionIDMetadata 只删除 metadata 内的 session_id（不动 body 顶层），
+// metadata 因此变空时整个键一并删除，返回是否删了。
+//
+// 注意不能把 session_id 并进 guardrailControlKeys：那个列表会被同时用于 body 顶层
+// 与 metadata 两处循环，会让上游协议认的顶层 session_id 也被删掉。
+func StripSessionIDMetadata(body map[string]any) bool {
+	if body == nil {
+		return false
+	}
+	metadata, ok := body["metadata"].(map[string]any)
+	if !ok {
+		return false
+	}
+	if _, exists := metadata["session_id"]; !exists {
+		return false
+	}
+	delete(metadata, "session_id")
+	if len(metadata) == 0 {
+		delete(body, "metadata")
+	}
+	return true
+}
+
 // StripGuardrailMetadata 删除 body 顶层与 metadata 内的护栏控制键，返回是否删了。
 // metadata 因此变空时整个 metadata 键一并删除，避免把空对象发给上游。
 // 返回值为数据面判断「是否需要重新序列化转发 body」的依据。

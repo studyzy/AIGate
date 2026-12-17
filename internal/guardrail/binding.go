@@ -93,6 +93,11 @@ type snapshotEntry struct {
 
 	invalid   bool
 	lastError string
+
+	// producesTokens 是「配置级」判据：该护栏类型实现 tokenizeCapable、配置里存在
+	// tokenize 规则、且 event_hooks 含 pre_call（只有 pre_call 产生令牌）。
+	// 快照加载期算一次，请求期只读。
+	producesTokens bool
 }
 
 // allowsEvent 报告该护栏是否在给定阶段执行（event_hooks 决定）。

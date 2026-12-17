@@ -29,6 +29,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"aigate/internal/piimask"
 )
 
 const (
@@ -83,15 +85,29 @@ func Middleware(next http.Handler, sink Sink) http.Handler {
 		}
 		r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(prefix), original))
 		truncated := len(prefix) > MaxCapturedBodyBytes
-		if truncated {
-			prefix = prefix[:MaxCapturedBodyBytes]
-		}
+		// 先保留完整 prefix，掩码之后再截断（与 requestlog 一致：先掩码后截断）。
 
 		meta := parseRequestMeta(prefix)
 		c := &collector{}
+		// 日志掩码：护栏命中区间通过 ctx 里的 Recorder 汇集。本中间件在 requestlog 外层，
+		// 先装 Recorder，内层 requestlog 发现已有就复用同一个。
+		r = r.WithContext(piimask.WithRecorder(r.Context(), piimask.NewRecorder()))
 		cw := &captureWriter{w: w, statusCode: http.StatusOK}
 		next.ServeHTTP(cw, r.WithContext(withCollector(r.Context(), c)))
 		end := time.Now().UTC()
+
+		// 掩码在任何内容组装之前完成：Input/Output 都不得落原文。
+		if rec := piimask.RecorderFrom(r.Context()); rec != nil {
+			prefix = []byte(rec.Apply(string(prefix)))
+			if cw.buf.Len() > 0 {
+				masked := rec.Apply(cw.buf.String())
+				cw.buf.Reset()
+				cw.buf.WriteString(masked)
+			}
+		}
+		if len(prefix) > MaxCapturedBodyBytes {
+			prefix = prefix[:MaxCapturedBodyBytes]
+		}
 
 		facts, attempts, ok := c.snapshot()
 		if !ok {

@@ -185,7 +185,7 @@ func (h *Handler) handleResponses(w http.ResponseWriter, r *http.Request) {
 	// 护栏 pre_call（设计 §5.3）：必须在 background 分支**之前**，且排在
 	//    prepareResponsesState 之后（扫描的 input 已含拼好的历史）。mask 只原地改写 reqBody，
 	//    三条转发路径各自从 reqBody 派生 body，入口胶水不再调任何转换器（否则双重转换）。
-	pre, ok := h.runResponsesPreCall(w, r, key, resolved, reqBody, isStream)
+	pre, preProducedTokens, ok := h.runResponsesPreCall(w, r, key, resolved, reqBody, isStream)
 	if !ok {
 		return
 	}
@@ -214,6 +214,7 @@ func (h *Handler) handleResponses(w http.ResponseWriter, r *http.Request) {
 	}
 	sink := newGuardrailSink(w, h.guardrails, pre)
 	sink.ctx = r.Context()
+	sink.SetDetokenizer(h.guardrails.DetokenizerFor(r.Context(), pre, preProducedTokens))
 	h.forwardResponsesWithFallback(sink, r, key, resolved, reqBody, requestedModel, isStream, start, state, KindChat)
 	_ = sink.Commit(newResponsesResponseSurface)
 }
@@ -235,13 +236,15 @@ func (h *Handler) runResponsesPreCall(
 	resolved *model.Resolved,
 	reqBody map[string]any,
 	isStream bool,
-) (guardrail.Meta, bool) {
+) (guardrail.Meta, int, bool) {
 	if h.guardrails == nil {
-		return guardrail.Meta{}, true
+		return guardrail.Meta{}, 0, true
 	}
-	// 1. 读取 metadata 点名的护栏（只点名启用，无关闭键），读后剥离控制键。
+	// 1. 读取 metadata 点名的护栏（只点名启用，无关闭键）与会话标识，读后剥离控制键。
 	named := namedGuardrailsFromBody(reqBody)
+	sessionID := sessionIDFrom(r, reqBody)
 	guardrail.StripGuardrailMetadata(reqBody)
+	guardrail.StripSessionIDMetadata(reqBody)
 
 	meta := guardrail.Meta{
 		RequestID:        guardrailRequestID(w),
@@ -256,6 +259,7 @@ func (h *Handler) runResponsesPreCall(
 		ServiceModelName: resolved.ServiceModelName,
 		ServiceModelID:   resolved.ServiceModelID,
 		Guardrails:       named,
+		SessionID:        sessionID,
 	}
 	surface := guardrail.NewResponsesRequestSurface(reqBody)
 	// logging_only 的请求副本在 pre_call 之后投递（§5.5）：defer 覆盖 block/error
@@ -276,7 +280,7 @@ func (h *Handler) runResponsesPreCall(
 			Type: typ, Message: message, Stage: string(guardrail.EventPreCall),
 		})
 		// 被 pre_call 拦截的请求不记主请求用量（§5.7）：未产生上游调用。
-		return guardrail.Meta{}, false
+		return guardrail.Meta{}, 0, false
 	}
 
 	setGuardrailNamesHeader(w.Header(), dec)
@@ -294,7 +298,7 @@ func (h *Handler) runResponsesPreCall(
 			Stage:         string(guardrail.EventPreCall),
 			Categories:    decisionCategories(dec),
 		})
-		return guardrail.Meta{}, false
+		return guardrail.Meta{}, 0, false
 	}
 
 	// fail_closed 的护栏运行期失败被引擎聚合成 ActionError（不是 error 返回）。
@@ -318,7 +322,7 @@ func (h *Handler) runResponsesPreCall(
 			GuardrailKind: firstGuardrailKind(dec),
 			Stage:         string(guardrail.EventPreCall),
 		})
-		return guardrail.Meta{}, false
+		return guardrail.Meta{}, 0, false
 	}
 
 	if dec != nil && dec.Action == guardrail.ActionMask {
@@ -335,11 +339,11 @@ func (h *Handler) runResponsesPreCall(
 			writeGuardrailError(w, http.StatusInternalServerError, guardrailErrorDetail{
 				Type: "error", Message: msgGuardrailRewriteError, Stage: string(guardrail.EventPreCall),
 			})
-			return guardrail.Meta{}, false
+			return guardrail.Meta{}, 0, false
 		}
 		// 没有 body 重建：mask 已经原地改写 reqBody，转发路径各自从它派生字节。
 	}
-	return meta, true
+	return meta, decisionProducedTokens(dec), true
 }
 
 // forwardResponsesWithFallback 在 Responses 入口按 L1 重试 → L3 fallback 的顺序尝试候选模型。

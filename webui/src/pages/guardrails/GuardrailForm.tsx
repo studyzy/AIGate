@@ -29,12 +29,16 @@ export const STREAM_MODES = ["off", "observe", "buffer"];
 
 // 规则级动作由各 Kind 的 Validate 决定，不能用能力表的「可返回动作」代替：
 // keyword 只接受 block|mask|log，decision checks 只接受 block|log。
-export const KEYWORD_RULE_ACTIONS = ["block", "mask", "log"];
+export const KEYWORD_RULE_ACTIONS = ["block", "mask", "log", "tokenize"];
 export const DECISION_CHECK_ACTIONS = ["block", "log"];
 
-/** mask 仍受能力表门禁：supports_mask=false 的类型不给 mask 选项。 */
+/** mask 仍受能力表门禁：supports_mask=false 的类型不给 mask 选项；tokenize 以能力表声明为准。 */
 export function keywordRuleActions(capability: KindCapability): string[] {
-  return KEYWORD_RULE_ACTIONS.filter((action) => action !== "mask" || capability.supports_mask);
+  return KEYWORD_RULE_ACTIONS.filter((action) => {
+    if (action === "mask") return capability.supports_mask;
+    if (action === "tokenize") return capability.rule_actions?.includes("tokenize") ?? false;
+    return true;
+  });
 }
 
 // /kinds 尚未返回时的兜底能力表，逐项对齐设计 §能力矩阵；加载完成后一律以服务端为准。
@@ -42,6 +46,7 @@ export const FALLBACK_KINDS: KindCapability[] = [
   {
     name: "keyword",
     actions: ["allow", "flag", "mask", "block"],
+    rule_actions: ["block", "mask", "log", "tokenize"],
     supports_mask: true,
     events: EVENT_HOOKS,
     failure_modes: ["fail_closed"],

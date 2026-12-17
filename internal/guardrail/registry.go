@@ -24,12 +24,15 @@ import (
 	"sync"
 
 	"aigate/internal/model"
+	"aigate/internal/tokenvault"
 )
 
 // Deps 是构造护栏实现时注入的进程级依赖。
-// 目前只有数据访问层（裁判/决策模型解析与凭据解密），后续按需追加字段。
 type Deps struct {
 	Store *model.Store
+	// TokenVault 是可逆令牌化的映射存储；nil 表示禁用（tokenize 规则降级为不可逆
+	// mask）。未配主密钥时 main 不注入它。
+	TokenVault tokenvault.Store
 }
 
 // Factory 创建某个护栏实现的一个实例。

@@ -105,6 +105,47 @@ type guardrailSink struct {
 	// pendingUsage 是推迟到 Commit 才提交的用量记账：post_call 可能把结论改成
 	// block 并把最终状态码改成 400，而 token 已经在上游消耗，仍须落库（设计 §5.7）。
 	pendingUsage []func(status int)
+	// detok 是响应侧令牌还原器；nil 表示本次请求没产生令牌（零开销，不做转换）。
+	detok *guardrail.Detokenizer
+	// rewriter 是流式 SSE 重写器（仅流式且持有 detok 时非 nil）。
+	rewriter *guardrail.StreamRewriter
+}
+
+// SetDetokenizer 装配响应侧令牌还原器。
+func (s *guardrailSink) SetDetokenizer(d *guardrail.Detokenizer) {
+	if d == nil {
+		return
+	}
+	s.detok = d
+	if s.meta.Stream {
+		s.rewriter = guardrail.NewStreamRewriter(s.meta.Route, d)
+	}
+}
+
+// writeOut 把已改写的字节写到当前目标（缓冲或直通），并维护 wroteHeader/statusCode。
+func (s *guardrailSink) writeOut(p []byte) error {
+	if len(p) == 0 {
+		return nil
+	}
+	if s.buffer {
+		if !s.wroteHeader {
+			s.wroteHeader = true
+			s.statusCode = http.StatusOK
+		}
+		s.wroteBytes = true
+		_, err := s.buf.Write(p)
+		return err
+	}
+	s.ensureHeader(s.statusOr())
+	if s.buf.Len() > 0 {
+		if _, err := s.w.Write(s.buf.Bytes()); err != nil {
+			return err
+		}
+		s.buf.Reset()
+	}
+	s.wroteBytes = true
+	_, err := s.w.Write(p)
+	return err
 }
 
 // 编译期断言：sink 必须满足数据面与 http.ResponseController 的契约。
@@ -181,6 +222,15 @@ func (s *guardrailSink) Write(p []byte) (int, error) {
 	// buffer 超限降级 observe：8 MiB 上限不能只截断扫描文本，还必须停止缓冲响应字节。
 	if s.streamBuffer && s.buf.Len()+len(p) > guardrail.GuardrailStreamBufferMaxBytes {
 		s.degradeToObserve()
+	}
+	if s.rewriter != nil {
+		// 可逆令牌化的流式还原：先喂累加器（审计只见令牌），再改写后写出。
+		// 返回 len(p) 满足 io.Writer 契约：调用方（io.Copy / ReverseProxy）要求 n==len(p)。
+		out := s.rewriter.Write(p)
+		if err := s.writeOut(out); err != nil {
+			return len(p), err
+		}
+		return len(p), nil
 	}
 	if s.buffer {
 		if !s.wroteHeader {
@@ -371,6 +421,16 @@ func (s *guardrailSink) Commit(makeSurface func([]byte) (guardrail.Surface, erro
 // Observe（内容已流出，只记录），off 与 Abort 直接放行。返回最终状态码供用量记账。
 func (s *guardrailSink) commitStream() (int, error) {
 	finalStatus := s.statusOr()
+	// 流结束：先把重写器里暂缓的帧冲刷出来（不合成帧），再走原有结论逻辑。
+	// Abort 时重写器已 Discard，这里刻意不补发任何内容。
+	if s.rewriter != nil && !s.aborted {
+		if tail := s.rewriter.Finish(); len(tail) > 0 {
+			if err := s.writeOut(tail); err != nil {
+				slog.Warn("guardrail detokenize tail write failed",
+					"error", err, "request_id", s.meta.RequestID, "route", s.meta.Route)
+			}
+		}
+	}
 	if s.aborted || s.eng == nil {
 		s.release()
 		return finalStatus, nil
@@ -514,6 +574,9 @@ func (s *guardrailSink) Abort(err error) {
 	}
 	s.aborted = true
 	s.streamBuffer = false
+	if s.rewriter != nil {
+		s.rewriter.Discard()
+	}
 	if s.headerSent {
 		// 头部已下发：只能丢弃未下发的缓冲。
 		s.buf.Reset()
@@ -546,7 +609,15 @@ func (s *guardrailSink) release() {
 		s.ensureHeader(s.statusOr())
 	}
 	if s.buf.Len() > 0 {
-		_, _ = s.w.Write(s.buf.Bytes())
+		body := s.buf.Bytes()
+		// 非流式响应在这里做整串令牌还原：不依赖 Surface.Units() 的覆盖面，
+		// 也不碰 ApplyDecision 的通道互斥。流式已由 rewriter 在写出层处理。
+		if s.detok != nil && !s.meta.Stream {
+			if repl, changed := s.detok.ReplaceJSONBytes(body); changed {
+				body = repl
+			}
+		}
+		_, _ = s.w.Write(body)
 		s.buf.Reset()
 	}
 }

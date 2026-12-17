@@ -31,12 +31,28 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"aigate/internal/model"
+	"aigate/internal/piimask"
+	"aigate/internal/tokenvault"
+)
+
+// tokenizeCapable 由可能产生可逆令牌的护栏类型实现（目前仅 keyword）。
+// 快照加载期调用一次，结果缓存在 snapshotEntry.producesTokens 上。
+type tokenizeCapable interface {
+	HasTokenize(cfg json.RawMessage) bool
+}
+
+// 可逆令牌化的默认 TTL（滑动窗口）。session 作用域跨请求共享映射，request 作用域
+// 只服务单次请求；护栏配置可覆盖 Put 时的取值。
+const (
+	defaultSessionTTL = 30 * time.Minute
+	defaultRequestTTL = 5 * time.Minute
 )
 
 const (
@@ -131,6 +147,89 @@ func NewEngine(store *model.Store) *Engine {
 // setRunSink 装配运行记录写入器（nil 表示不记录）。
 func (e *Engine) setRunSink(sink runSink) {
 	e.runs = sink
+}
+
+// SetTokenVault 注入映射存储（main 在 Start 之前调用）；nil 时 tokenize 退化为不可逆 mask。
+func (e *Engine) SetTokenVault(v tokenvault.Store) {
+	// 与 Reload 共用同一把锁：refreshLoop 可能并发 Reload → load → Open(kind, e.deps)，
+	// 直接写 e.deps.TokenVault 会构成 data race。
+	e.reloadMu.Lock()
+	e.deps.TokenVault = v
+	e.reloadMu.Unlock()
+}
+
+// DetokenizerFor 为本次请求构造响应侧令牌还原器。
+//
+// 判据按作用域分两种：
+//   - request 作用域（SessionID 为空）：producedTokens > 0 且至少一条生效护栏 producesTokens；
+//   - session 作用域（SessionID 非空）：只要至少一条生效护栏 producesTokens 即取快照，
+//     不要求本次请求产生过令牌——历史轮次的令牌可能被模型在本轮响应中复述。
+//
+// 生效护栏的解析复用 snapshot.resolve + filterEvent，与 pre_call 实际执行的集合一致。
+// scope 取 SessionID 非空时的 session，否则 request(RequestID)；OwnerID 由 Meta.APIKeyID 格式化。
+// Snapshot 失败时 slog.Warn 并返回降级还原器（把令牌串替换为 mask_tag），不阻断请求、
+// 不把令牌串原样下发给客户端。
+func (e *Engine) DetokenizerFor(ctx context.Context, m Meta, producedTokens int) *Detokenizer {
+	if e == nil {
+		return nil
+	}
+	// request 作用域没有历史令牌：本次没产生就没什么可还原的。
+	if m.SessionID == "" && producedTokens <= 0 {
+		return nil
+	}
+	snap := e.current()
+	if snap == nil {
+		return nil
+	}
+	refs, err := snap.resolve(m)
+	if err != nil {
+		return nil
+	}
+	refs = filterEvent(refs, EventPreCall, m)
+	produces := false
+	for _, ref := range refs {
+		if ref.entry.producesTokens {
+			produces = true
+			break
+		}
+	}
+	if !produces {
+		return nil
+	}
+	vault := e.deps.TokenVault
+	if vault == nil {
+		return nil
+	}
+	owner := strconv.FormatUint(uint64(m.APIKeyID), 10)
+	scope := tokenvault.Scope{Kind: tokenvault.ScopeSession, OwnerID: owner, ID: m.SessionID}
+	if m.SessionID == "" {
+		scope = tokenvault.Scope{Kind: tokenvault.ScopeRequest, OwnerID: owner, ID: m.RequestID}
+	}
+	if !scope.Valid() {
+		return nil
+	}
+	// ttl=0：Snapshot 不续期。续期只由 Put 按护栏配置的 TTL 完成，避免这里用默认值
+	// 覆盖 keyword 配置的 session_ttl / request_ttl（配置 24h 被缩成 30m、配置 1m 被延长）。
+	tokens, err := vault.Snapshot(ctx, scope, 0)
+	if err != nil {
+		slog.Warn("tokenvault snapshot failed; degrading to mask",
+			"error", err, "request_id", m.RequestID, "route", m.Route)
+		return NewDegradedDetokenizer()
+	}
+	if len(tokens) == 0 {
+		// 本次确实写了令牌却读不回映射：不能把令牌串原样下发，按降级处理。
+		if producedTokens > 0 {
+			slog.Warn("tokenvault snapshot is empty after producing tokens; degrading to mask",
+				"request_id", m.RequestID, "route", m.Route, "produced_tokens", producedTokens)
+			return NewDegradedDetokenizer()
+		}
+		return nil
+	}
+	det := NewDetokenizer(tokens)
+	// 还原出的原文要登记进日志掩码收集器，否则多轮会话里由历史令牌还原出的原文
+	// 会落进响应日志/回调。
+	det.SetRecorder(piimask.RecorderFrom(ctx))
+	return det
 }
 
 // Start 做首次加载并启动后台 TTL 刷新（重复调用为空操作）。
@@ -280,6 +379,8 @@ func (e *Engine) Test(ctx context.Context, id uint, texts []string, m Meta) (*De
 		Action:    entry.action,
 		Route:     m.Route,
 		RequestID: m.RequestID,
+		SessionID: m.SessionID,
+		OwnerID:   strconv.FormatUint(uint64(m.APIKeyID), 10),
 		APIKeyID:  m.APIKeyID,
 		UserID:    m.UserID,
 		GroupID:   m.GroupID,
@@ -302,6 +403,7 @@ func (e *Engine) Test(ctx context.Context, id uint, texts []string, m Meta) (*De
 		dec.View = outcome.decision.View
 		dec.MaskedTexts = outcome.decision.MaskedTexts
 		dec.MaskedRows = outcome.decision.MaskedRows
+		dec.ProducedTokens = outcome.decision.ProducedTokens
 	}
 	return dec, nil
 }
@@ -356,6 +458,8 @@ func (e *Engine) run(ctx context.Context, s Surface, m Meta, dropRewrite bool) (
 		Event:     m.Event,
 		Route:     m.Route,
 		RequestID: m.RequestID,
+		SessionID: m.SessionID,
+		OwnerID:   strconv.FormatUint(uint64(m.APIKeyID), 10),
 		APIKeyID:  m.APIKeyID,
 		UserID:    m.UserID,
 		GroupID:   m.GroupID,
@@ -481,9 +585,12 @@ func aggregate(refs []bindingRef, outcomes []evalOutcome, chain maskChain, in *E
 	}
 
 	// 取值一律用串行链尾（chain）；这里只统计动作优先级与哪条通道胜出。
+	// ProducedTokens 按 outcome 求和：同一次请求可能有多条 keyword 护栏各自令牌化。
 	var sawBlock, sawError, sawMask, sawFlag bool
+	totalProduced := 0
 	for _, o := range outcomes {
 		dec.Results = append(dec.Results, o.result)
+		totalProduced += o.result.ProducedTokens
 		switch o.result.Action {
 		case ActionBlock:
 			sawBlock = true
@@ -519,6 +626,8 @@ func aggregate(refs []bindingRef, outcomes []evalOutcome, chain maskChain, in *E
 		}
 		return dec
 	}
+
+	dec.ProducedTokens = totalProduced
 
 	switch {
 	case len(chain.rows) > 0:
@@ -622,17 +731,30 @@ func (e *Engine) evaluate(
 		action = ActionFlag
 		decision = nil
 	}
+	// ProducedTokens 必须与「真正会装还原器」的路径一致：logging_only 与流式 observe
+	// 上护栏可能已经跑过 Evaluate，若不清零，数据面会为一个不存在的还原器去取快照。
+	producedTokens := 0
+	if decision != nil {
+		producedTokens = decision.ProducedTokens
+	}
+	if in.Event == EventLoggingOnly || dropRewrite {
+		producedTokens = 0
+		if decision != nil {
+			decision.ProducedTokens = 0
+		}
+	}
 
 	result := Result{
-		GuardrailID:   entry.id,
-		GuardrailName: entry.name,
-		Kind:          entry.kind,
-		Event:         in.Event,
-		Action:        action,
-		Reason:        reason,
-		Categories:    categories,
-		Score:         score,
-		LatencyMS:     latencyMS,
+		GuardrailID:    entry.id,
+		GuardrailName:  entry.name,
+		Kind:           entry.kind,
+		Event:          in.Event,
+		Action:         action,
+		Reason:         reason,
+		Categories:     categories,
+		Score:          score,
+		LatencyMS:      latencyMS,
+		ProducedTokens: producedTokens,
 	}
 	e.logOutcome(entry, in, result)
 
@@ -691,9 +813,9 @@ func verdictToDecision(action Action, v *Verdict) *Decision {
 		return nil
 	}
 	if len(v.MaskedMessages) > 0 {
-		return &Decision{Action: ActionMask, View: MaskedMessages, MaskedRows: v.MaskedMessages}
+		return &Decision{Action: ActionMask, View: MaskedMessages, MaskedRows: v.MaskedMessages, ProducedTokens: v.ProducedTokens}
 	}
-	return &Decision{Action: ActionMask, View: MaskedUnits, MaskedTexts: v.MaskedTexts}
+	return &Decision{Action: ActionMask, View: MaskedUnits, MaskedTexts: v.MaskedTexts, ProducedTokens: v.ProducedTokens}
 }
 
 // logOutcome 按设计 §可观测性与事件 打结构化日志：
@@ -907,6 +1029,13 @@ func (e *Engine) buildEntry(g *model.Guardrail) *snapshotEntry {
 	if eventErr != "" && entry.lastError == "" {
 		entry.invalid = true
 		entry.lastError = eventErr
+	}
+	// producesTokens 是配置级必要条件：实现 tokenizeCapable、配置含 tokenize 规则、
+	// 且 event_hooks 含 pre_call（只有 pre_call 产生令牌）。无效配置不置位。
+	if !entry.invalid {
+		if tc, ok := impl.(tokenizeCapable); ok && entry.allowsEvent(EventPreCall) && tc.HasTokenize(entry.config) {
+			entry.producesTokens = true
+		}
 	}
 	return entry
 }

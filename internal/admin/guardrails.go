@@ -53,6 +53,7 @@ var guardrailEvents = []string{"pre_call", "post_call", "logging_only"}
 
 type guardrailCapability struct {
 	actions            []string
+	ruleActions        []string
 	supportsMask       bool
 	failureModes       []string
 	defaultFailureMode string
@@ -63,7 +64,9 @@ type guardrailCapability struct {
 // 避免「能保存」与「运行时真会执行」出现两套互相矛盾的规则。
 var guardrailCapabilities = map[string]guardrailCapability{
 	"keyword": {
-		actions: []string{"allow", "flag", "mask", "block"}, supportsMask: true,
+		actions:      []string{"allow", "flag", "mask", "block"},
+		ruleActions:  []string{"block", "mask", "log", "tokenize"},
+		supportsMask: true,
 		failureModes: []string{"fail_closed"}, defaultFailureMode: "fail_closed",
 	},
 	"llm_judge": {
@@ -875,6 +878,7 @@ func handleGuardrailKinds() http.HandlerFunc {
 			items = append(items, dto.GuardrailKindResponse{
 				Name:               name,
 				Actions:            append([]string(nil), capability.actions...),
+				RuleActions:        append([]string(nil), capability.ruleActions...),
 				SupportsMask:       capability.supportsMask,
 				Events:             append([]string(nil), guardrailEvents...),
 				FailureModes:       append([]string(nil), capability.failureModes...),

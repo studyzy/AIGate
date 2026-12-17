@@ -28,6 +28,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"aigate/internal/piimask"
 )
 
 // MaxCapturedBodyBytes 是单侧（请求或响应）正文的采集上限，与 httpx.MaxBodyBytes 一致。
@@ -85,15 +87,28 @@ func Middleware(next http.Handler, sink Sink) http.Handler {
 
 		model, stream := parseBodyMeta(prefix)
 
+		// 日志掩码：护栏命中区间通过 ctx 里的 Recorder 汇集，组装 Entry 前统一替换。
+		// ctx 已有 Recorder（外层 callback 先装）时复用同一个，两侧掩码结果一致。
+		r = r.WithContext(piimask.WithRecorder(r.Context(), piimask.NewRecorder()))
+
 		cw := &captureWriter{w: w, statusCode: http.StatusOK}
 		start := time.Now()
 		next.ServeHTTP(cw, r)
 		latencyMS := int(time.Since(start).Milliseconds())
 
+		// 先掩码再截断：截断边界若切在 PII 中间，先掩码能救回完全落在 prefix 内的片段。
+		rec := piimask.RecorderFrom(r.Context())
 		requestBody := prefix
+		if rec != nil {
+			requestBody = []byte(rec.Apply(string(requestBody)))
+		}
+		responseBody := cw.buf.String()
+		if rec != nil {
+			responseBody = rec.Apply(responseBody)
+		}
 		truncated := cw.truncated
-		if len(prefix) > MaxCapturedBodyBytes {
-			requestBody = prefix[:MaxCapturedBodyBytes]
+		if len(requestBody) > MaxCapturedBodyBytes {
+			requestBody = requestBody[:MaxCapturedBodyBytes]
 			truncated = true
 		}
 
@@ -108,7 +123,7 @@ func Middleware(next http.Handler, sink Sink) http.Handler {
 			LatencyMS:       latencyMS,
 			Stream:          stream,
 			RequestBody:     string(requestBody),
-			ResponseBody:    cw.buf.String(),
+			ResponseBody:    responseBody,
 			RequestHeaders:  requestHeaders,
 			ResponseHeaders: filterHeaders(cw.Header()),
 			Error:           statusClass(cw.statusCode),

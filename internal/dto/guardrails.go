@@ -66,6 +66,7 @@ type GuardrailResponse struct {
 type GuardrailKindResponse struct {
 	Name               string   `json:"name"`
 	Actions            []string `json:"actions"`
+	RuleActions        []string `json:"rule_actions,omitempty"`
 	SupportsMask       bool     `json:"supports_mask"`
 	Events             []string `json:"events"`
 	FailureModes       []string `json:"failure_modes"`
