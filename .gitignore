@@ -43,3 +43,6 @@ coverage.out
 # scripts/check.sh 的本地构建缓存与 e2e 临时库
 /.cache/
 /.e2e/
+
+# git worktrees (local)
+.worktrees/
