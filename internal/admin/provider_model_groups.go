@@ -220,7 +220,8 @@ func handleUpdateModelGroup(store *model.Store, src *billing.StoreSource) http.H
 				if IsDecisionModelType(row.ModelType) == newIsDecision {
 					continue
 				}
-				targets, err := store.CountProviderModelTargets(r.Context(), row.ID)
+				// 只有手工候选边（auto_created=false）阻塞跨族变更；自动边由自动维护流程管理。
+				targets, err := store.CountManualProviderModelTargets(r.Context(), row.ID)
 				if err != nil {
 					writeInternalError(w, err)
 					return

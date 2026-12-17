@@ -369,6 +369,47 @@ func TestModelGroups_CreateAutoCreatesServiceModelAndDeleteCleansAutoTargets(t *
 	}
 }
 
+// 模型组的自动候选边不阻塞整组跨族改 model_type；任一行的手工候选边仍阻塞整组变更。
+func TestModelGroups_CrossFamilyAllowedWhenOnlyAutoEdgesExist(t *testing.T) {
+	withStrategies(t)
+	srv, _, adminToken := newAdminServer(t)
+	c1 := createCredential(t, srv, adminToken, "family-c1", []map[string]any{headerSecret("api_key", "sk-1")}, nil)
+
+	status, raw := doRequest(t, srv, http.MethodPost, "/admin/provider-model-groups", adminToken,
+		createGroupReqForModel("gpt-auto-family", []uint{c1.ID}))
+	assertStatus(t, status, http.StatusCreated, raw)
+	group := mustDecode[modelGroupResp](t, raw).Models
+	groupPath := "/admin/provider-model-groups/" + itoa(group[0].ID)
+
+	// 只有自动边：整组改到决策族放行。
+	status, raw = doRequest(t, srv, http.MethodPut, groupPath, adminToken,
+		map[string]any{"model_type": "systemone"})
+	assertStatus(t, status, http.StatusOK, raw)
+	for _, m := range mustDecode[modelGroupResp](t, raw).Models {
+		if m.ModelType != model.ModelTypeSystemOne {
+			t.Fatalf("model_type = %q, want systemone", m.ModelType)
+		}
+	}
+
+	// 给其中一行加手工候选边后，整组改回 chat 族被拒绝。
+	manualSvc := createServiceModel(t, srv, adminToken, "Manual-Group-Family", group[0].ID)
+	status, raw = doRequest(t, srv, http.MethodPut, groupPath, adminToken,
+		map[string]any{"model_type": "openai-completions"})
+	if status != http.StatusBadRequest {
+		t.Fatalf("status = %d body=%s, want 400 (manual edge blocks family change)", status, raw)
+	}
+	if !strings.Contains(string(raw), "detach") {
+		t.Fatalf("error should tell the admin to detach the target, got %s", raw)
+	}
+
+	// 删除手工服务模型（级联清理手工边）后放行。
+	status, raw = doRequest(t, srv, http.MethodDelete, "/admin/service-models/"+itoa(manualSvc.ID), adminToken, nil)
+	assertStatus(t, status, http.StatusNoContent, raw)
+	status, raw = doRequest(t, srv, http.MethodPut, groupPath, adminToken,
+		map[string]any{"model_type": "openai-completions"})
+	assertStatus(t, status, http.StatusOK, raw)
+}
+
 // TestModelGroups_CreateRejectsDuplicateGroup 覆盖 POST 仅创建新组：同 (provider, model_id) 已存在返回 409。
 func TestModelGroups_CreateRejectsDuplicateGroup(t *testing.T) {
 	srv, _, adminToken := newAdminServer(t)

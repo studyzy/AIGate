@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -137,57 +138,137 @@ func (s *Store) ListProviderModels(ctx context.Context) ([]ProviderModel, error)
 	return models, nil
 }
 
+// predictModelIdentity 根据更新字段预测更新后的 (provider, model_id)；字段值不是字符串时返回 ok=false。
+func predictModelIdentity(before ProviderModel, fields map[string]any) (provider, modelID string, ok bool) {
+	provider, modelID = before.Provider, before.ModelID
+	for _, key := range []string{"provider", "Provider"} {
+		if v, exists := fields[key]; exists {
+			s, isString := v.(string)
+			if !isString {
+				return "", "", false
+			}
+			provider = s
+		}
+	}
+	for _, key := range []string{"model_id", "ModelID"} {
+		if v, exists := fields[key]; exists {
+			s, isString := v.(string)
+			if !isString {
+				return "", "", false
+			}
+			modelID = s
+		}
+	}
+	return provider, modelID, true
+}
+
 // UpdateProviderModel 按字段更新模型并返回更新后的实体。
 //
-// 若本次改动包含上游身份字段 provider/model_id，同一事务内把自动路由实例的归属键
-// （auto_key）迁到新组合；新键已被占用只告警，不改名称与候选边。
+// 若本次改动包含上游身份字段 provider/model_id，同一事务内按
+// syncAutoServiceModelAfterRenameTx 的语义维护自动路由实例归属与候选边（见该函数注释）。
 func (s *Store) UpdateProviderModel(ctx context.Context, id uint, fields map[string]any) (*ProviderModel, error) {
 	var out ProviderModel
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		renamesIdentity := false
-		for _, key := range []string{"provider", "Provider", "model_id", "ModelID"} {
-			if _, ok := fields[key]; ok {
-				renamesIdentity = true
-				break
+	var err error
+	for attempt := 0; attempt < 10; attempt++ {
+		out = ProviderModel{}
+		err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			renamesIdentity := false
+			for _, key := range []string{"provider", "Provider", "model_id", "ModelID"} {
+				if _, ok := fields[key]; ok {
+					renamesIdentity = true
+					break
+				}
 			}
-		}
-		var before ProviderModel
-		if renamesIdentity {
-			if err := tx.First(&before, id).Error; err != nil {
+			var before ProviderModel
+			var predictedProvider, predictedModelID string
+			predictedIdentity := false
+			lockedPairs := map[[2]string]bool{}
+			if renamesIdentity {
+				// 先普通读旧身份用于定位旧组（不先锁行，避免与组创建/变体路径形成锁顺序反转）。
+				if err := tx.First(&before, id).Error; err != nil {
+					return err
+				}
+				// 锁定旧身份与（可预测的）新身份所在模型组，与组创建/变体写路径串行化；
+				// 两组按 (provider, model_id) 排序加锁，避免交叉重命名互相等待。
+				pairs := [][2]string{{before.Provider, before.ModelID}}
+				if np, nm, predictable := predictModelIdentity(before, fields); predictable &&
+					(np != before.Provider || nm != before.ModelID) {
+					pairs = append(pairs, [2]string{np, nm})
+				}
+				sort.Slice(pairs, func(i, j int) bool {
+					if pairs[i][0] != pairs[j][0] {
+						return pairs[i][0] < pairs[j][0]
+					}
+					return pairs[i][1] < pairs[j][1]
+				})
+				for _, pair := range pairs {
+					if lockedPairs[pair] {
+						continue
+					}
+					if err := lockProviderModelGroupTx(tx, pair[0], pair[1]); err != nil {
+						return err
+					}
+					lockedPairs[pair] = true
+				}
+				// 取得组锁后用当前读刷新旧身份（MySQL 可重复读快照可能早于并发已提交的重命名）。
+				if err := currentRead(tx).First(&before, id).Error; err != nil {
+					return err
+				}
+				if np, nm, predictable := predictModelIdentity(before, fields); predictable &&
+					(np != before.Provider || nm != before.ModelID) {
+					predictedProvider, predictedModelID, predictedIdentity = np, nm, true
+				}
+			}
+			if len(fields) > 0 {
+				if err := tx.Model(&ProviderModel{}).Where("id = ?", id).Updates(fields).Error; err != nil {
+					return fmt.Errorf("update provider model: %w", err)
+				}
+			}
+			if err := currentRead(tx).First(&out, id).Error; err != nil {
 				return err
 			}
-		}
-		if len(fields) > 0 {
-			if err := tx.Model(&ProviderModel{}).Where("id = ?", id).Updates(fields).Error; err != nil {
-				return fmt.Errorf("update provider model: %w", err)
+			if renamesIdentity {
+				if before.Provider != out.Provider || before.ModelID != out.ModelID {
+					newPairLocked := predictedIdentity &&
+						out.Provider == predictedProvider && out.ModelID == predictedModelID &&
+						lockedPairs[[2]string{out.Provider, out.ModelID}]
+					if !newPairLocked {
+						// 无法在更新前预测新身份时的兜底：更新后再锁目的地模型组。
+						if err := lockProviderModelGroupTx(tx, out.Provider, out.ModelID); err != nil {
+							return err
+						}
+					}
+				}
+				if err := syncAutoServiceModelAfterRenameTx(
+					tx, id, before.Provider, before.ModelID, out.Provider, out.ModelID,
+				); err != nil {
+					return err
+				}
 			}
+			return nil
+		})
+		if err == nil || !isSQLiteBusyError(err) || ctx.Err() != nil {
+			break
 		}
-		if err := tx.First(&out, id).Error; err != nil {
-			return err
-		}
-		if renamesIdentity {
-			if err := syncAutoServiceModelKeyTx(tx, before.Provider, before.ModelID, out.Provider, out.ModelID); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+		time.Sleep(20 * time.Millisecond)
+	}
 	if err != nil {
 		return nil, err
 	}
 	return &out, nil
 }
 
-// CountProviderModelTargets 返回引用该上游模型的全部关联边数量（含自动边）。
+// CountManualProviderModelTargets 返回引用该上游模型的手工候选边（auto_created=false）数量。
 //
-// 用于跨族（chat ↔ 决策）变更前的引用保护：只要还有任一边指向它，改动模型族会让
-// 候选协议不符。删除上游的引用保护不走这里，而是由 DeleteProviderModel 在同一事务内
-// 先清理自动边、再用剩余手工边返回 ProviderModelTargetRefsError。
-func (s *Store) CountProviderModelTargets(ctx context.Context, id uint) (int64, error) {
+// 用于跨族（chat ↔ 决策）变更前的引用保护：只有管理员手工建立的候选边表示「这个上游被
+// 明确当作该族的候选」；自动边由自动维护流程产生，会随模型族变更被数据面入口过滤，不应
+// 阻塞管理员改 model_type。删除上游的引用保护不走这里，而是由 DeleteProviderModel 在同一
+// 事务内先清理自动边、再用剩余手工边返回 ProviderModelTargetRefsError。
+func (s *Store) CountManualProviderModelTargets(ctx context.Context, id uint) (int64, error) {
 	var n int64
 	if err := s.db.WithContext(ctx).Model(&ServiceModelTarget{}).
-		Where("provider_model_id = ?", id).Count(&n).Error; err != nil {
-		return 0, fmt.Errorf("count provider model targets: %w", err)
+		Where("provider_model_id = ? AND auto_created = ?", id, false).Count(&n).Error; err != nil {
+		return 0, fmt.Errorf("count manual provider model targets: %w", err)
 	}
 	return n, nil
 }

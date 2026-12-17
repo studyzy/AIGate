@@ -25,6 +25,24 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+// lockProviderModelGroupTx 用无副作用 UPDATE 获取 (provider, model_id) 模型组的写锁：
+// MySQL 锁住匹配行（无匹配时锁扫描范围），SQLite 取库级写锁，从而串行化同组的创建/变体/重命名。
+func lockProviderModelGroupTx(tx *gorm.DB, provider, modelID string) error {
+	if err := tx.Exec("UPDATE provider_models SET id = id WHERE provider = ? AND model_id = ?", provider, modelID).Error; err != nil {
+		return fmt.Errorf("lock provider model group: %w", err)
+	}
+	return nil
+}
+
+// currentRead 在支持行锁的方言上把查询变为当前读（SELECT ... FOR UPDATE），
+// 避免 MySQL REPEATABLE READ 快照看不到并发事务已提交的行；SQLite 无行锁，保持普通读。
+func currentRead(tx *gorm.DB) *gorm.DB {
+	if tx.Dialector.Name() == "sqlite" {
+		return tx
+	}
+	return tx.Clauses(clause.Locking{Strength: "UPDATE"})
+}
+
 // ErrProviderModelVariantExists 表示同组已存在相同凭据的变体行。
 var ErrProviderModelVariantExists = errors.New("a variant with this credential already exists in the model group")
 
@@ -86,8 +104,8 @@ func (s *Store) CreateProviderModelGroup(ctx context.Context, rows []ProviderMod
 		err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			// 无副作用 UPDATE 获取组级写锁（MySQL 锁匹配范围 / SQLite 库写锁），
 			// 串行化同一 (provider, model_id) 的组创建。
-			if err := tx.Exec("UPDATE provider_models SET id = id WHERE provider = ? AND model_id = ?", provider, modelID).Error; err != nil {
-				return fmt.Errorf("lock provider model group: %w", err)
+			if err := lockProviderModelGroupTx(tx, provider, modelID); err != nil {
+				return err
 			}
 			var count int64
 			if err := tx.Model(&ProviderModel{}).
@@ -356,16 +374,13 @@ func (s *Store) AddProviderModelVariant(ctx context.Context, representativeID, c
 			}
 			// 对组内全部行做无副作用 UPDATE 获取组级写锁（MySQL 锁全部匹配行 / SQLite 库写锁），
 			// 串行化同组变体创建，避免不同行 ID 并发请求绕过重复凭据检查。
-			if err := tx.Exec("UPDATE provider_models SET id = id WHERE provider = ? AND model_id = ?", rep.Provider, rep.ModelID).Error; err != nil {
-				return fmt.Errorf("lock provider model group: %w", err)
+			if err := lockProviderModelGroupTx(tx, rep.Provider, rep.ModelID); err != nil {
+				return err
 			}
 			// 加锁后重新读取组内行（MySQL 用锁定读确保 current read，看到并发已提交的变体）。
-			groupQuery := tx.Where("provider = ? AND model_id = ?", rep.Provider, rep.ModelID).Order("id ASC")
-			if tx.Dialector.Name() != "sqlite" {
-				groupQuery = groupQuery.Clauses(clause.Locking{Strength: "UPDATE"})
-			}
 			var rows []ProviderModel
-			if err := groupQuery.Find(&rows).Error; err != nil {
+			if err := currentRead(tx.Where("provider = ? AND model_id = ?", rep.Provider, rep.ModelID).
+				Order("id ASC")).Find(&rows).Error; err != nil {
 				return fmt.Errorf("list provider model group: %w", err)
 			}
 			foundRep := false
@@ -444,8 +459,8 @@ func (s *Store) AddProviderModelVariant(ctx context.Context, representativeID, c
 				return fmt.Errorf("reload provider model variant: %w", err)
 			}
 			var groupRows []ProviderModel
-			if err := tx.Where("provider = ? AND model_id = ?", rep.Provider, rep.ModelID).
-				Order("id ASC").Find(&groupRows).Error; err != nil {
+			if err := currentRead(tx.Where("provider = ? AND model_id = ?", rep.Provider, rep.ModelID).
+				Order("id ASC")).Find(&groupRows).Error; err != nil {
 				return fmt.Errorf("reload provider model group for auto service model: %w", err)
 			}
 			if res, err := ensureAutoServiceModelsTx(tx, groupRows); err != nil {

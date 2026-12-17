@@ -16,6 +16,7 @@ package model_test
 import (
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"unicode/utf8"
 
@@ -617,5 +618,269 @@ func TestPreviewAutoEnsure(t *testing.T) {
 	targets, _ = store.ListServiceModelTargets(ctx, manual.ID)
 	if len(targets) != 0 {
 		t.Fatalf("manual service got targets: %+v", targets)
+	}
+}
+
+// autoTargetIDs 返回 service model 下全部自动候选边的上游 ID 集合。
+func autoTargetIDs(t *testing.T, store *model.Store, serviceModelID uint) map[uint]bool {
+	t.Helper()
+	targets, err := store.ListServiceModelTargets(testCtx(), serviceModelID)
+	if err != nil {
+		t.Fatalf("ListServiceModelTargets(%d): %v", serviceModelID, err)
+	}
+	out := make(map[uint]bool, len(targets))
+	for _, tg := range targets {
+		if !tg.AutoCreated {
+			t.Fatalf("target %+v should be auto_created", tg)
+		}
+		out[tg.ProviderModelID] = true
+	}
+	return out
+}
+
+func assertIDs(t *testing.T, label string, got map[uint]bool, want ...uint) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("%s = %v, want %v", label, got, want)
+	}
+	for _, id := range want {
+		if !got[id] {
+			t.Fatalf("%s = %v, want %v", label, got, want)
+		}
+	}
+}
+
+// TestRenameMultiVariantGroupKeepsOldAutoModelAndAttachesDestination 覆盖多行模型组重命名其中一行：
+// 旧组仍保留原自动实例并挂剩余行；重命名行脱旧实例自动边后挂到目的地自动实例。
+func TestRenameMultiVariantGroupKeepsOldAutoModelAndAttachesDestination(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+	rows := []model.ProviderModel{
+		{Provider: "old", ModelID: "m1", ModelName: "M", URL: "https://up/v1", CredentialID: 1,
+			ModelType: model.ModelTypeOpenAI, QuotaDay: -1, Enabled: true},
+		{Provider: "old", ModelID: "m1", ModelName: "M", URL: "https://up/v1", CredentialID: 2,
+			ModelType: model.ModelTypeOpenAI, QuotaDay: -1, Enabled: true},
+	}
+	if err := store.CreateProviderModelGroup(ctx, rows, nil); err != nil {
+		t.Fatalf("create old group: %v", err)
+	}
+	oldSvc, err := store.GetServiceModelByNameKey(ctx, "old-m1")
+	if err != nil {
+		t.Fatalf("get old auto service: %v", err)
+	}
+	if _, err := store.UpdateProviderModel(ctx, rows[0].ID,
+		map[string]any{"provider": "dest", "model_id": "m2"}); err != nil {
+		t.Fatalf("rename row: %v", err)
+	}
+
+	gotOld, err := store.GetServiceModel(ctx, oldSvc.ID)
+	if err != nil {
+		t.Fatalf("reload old auto service: %v", err)
+	}
+	if gotOld.Name != "old/m1" || gotOld.AutoKey == nil ||
+		*gotOld.AutoKey != model.AutoServiceModelKey("old", "m1") {
+		t.Fatalf("old auto service changed = %+v", gotOld)
+	}
+	assertIDs(t, "old auto targets", autoTargetIDs(t, store, oldSvc.ID), rows[1].ID)
+
+	destSvc, err := store.GetServiceModelByNameKey(ctx, "dest-m2")
+	if err != nil {
+		t.Fatalf("get destination auto service: %v", err)
+	}
+	if destSvc.AutoKey == nil || *destSvc.AutoKey != model.AutoServiceModelKey("dest", "m2") {
+		t.Fatalf("destination auto service = %+v", destSvc)
+	}
+	assertIDs(t, "destination auto targets", autoTargetIDs(t, store, destSvc.ID), rows[0].ID)
+
+	list, err := store.ListServiceModels(ctx)
+	if err != nil || len(list) != 2 {
+		t.Fatalf("service models = %+v err=%v, want 2", list, err)
+	}
+}
+
+// TestRenameLastRowMigratesAutoKeyAndAttachesExistingDestinationRows 覆盖最后一行重命名：
+// 旧实例 auto_key 迁到新组合（名称/实例/已有边保留），并为既有目的地行补挂自动边。
+func TestRenameLastRowMigratesAutoKeyAndAttachesExistingDestinationRows(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+	destRows := []*model.ProviderModel{
+		{Provider: "dest", ModelID: "m2", ModelName: "M", URL: "https://up/v1", CredentialID: 2,
+			ModelType: model.ModelTypeOpenAI, QuotaDay: -1, Enabled: true},
+		{Provider: "dest", ModelID: "m2", ModelName: "M", URL: "https://up/v1", CredentialID: 3,
+			ModelType: model.ModelTypeOpenAI, QuotaDay: -1, Enabled: true},
+	}
+	for _, row := range destRows {
+		if err := store.CreateProviderModel(ctx, row); err != nil {
+			t.Fatalf("create pre-existing destination row: %v", err)
+		}
+	}
+	rows := []model.ProviderModel{{Provider: "old", ModelID: "m1", ModelName: "M", URL: "https://up/v1",
+		CredentialID: 1, ModelType: model.ModelTypeOpenAI, QuotaDay: -1, Enabled: true}}
+	if err := store.CreateProviderModelGroup(ctx, rows, nil); err != nil {
+		t.Fatalf("create old group: %v", err)
+	}
+	oldSvc, _ := store.GetServiceModelByNameKey(ctx, "old-m1")
+
+	updated, err := store.UpdateProviderModel(ctx, rows[0].ID,
+		map[string]any{"provider": "dest", "model_id": "m2"})
+	if err != nil {
+		t.Fatalf("rename row: %v", err)
+	}
+	if updated.Provider != "dest" || updated.ModelID != "m2" {
+		t.Fatalf("updated row = %+v", updated)
+	}
+	got, err := store.GetServiceModel(ctx, oldSvc.ID)
+	if err != nil {
+		t.Fatalf("reload migrated auto service: %v", err)
+	}
+	if got.Name != "old/m1" || got.AutoKey == nil ||
+		*got.AutoKey != model.AutoServiceModelKey("dest", "m2") {
+		t.Fatalf("migrated auto service = %+v", got)
+	}
+	assertIDs(t, "migrated auto targets", autoTargetIDs(t, store, oldSvc.ID),
+		rows[0].ID, destRows[0].ID, destRows[1].ID)
+	list, err := store.ListServiceModels(ctx)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("service models = %+v err=%v, want 1 (migrated instance only)", list, err)
+	}
+}
+
+// TestRenameLastRowWithDestinationKeyClashAttachesDestinationAndRetainsOld 覆盖目的地 auto_key 已被占用：
+// 不覆盖目的地实例，旧实例保留旧 auto_key 与名称；本行脱旧实例自动边后挂到目的地自动实例。
+func TestRenameLastRowWithDestinationKeyClashAttachesDestinationAndRetainsOld(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+	destRows := []model.ProviderModel{{Provider: "dest", ModelID: "m2", ModelName: "M", URL: "https://up/v1",
+		CredentialID: 2, ModelType: model.ModelTypeOpenAI, QuotaDay: -1, Enabled: true}}
+	if err := store.CreateProviderModelGroup(ctx, destRows, nil); err != nil {
+		t.Fatalf("create destination group: %v", err)
+	}
+	destSvc, _ := store.GetServiceModelByNameKey(ctx, "dest-m2")
+	oldRows := []model.ProviderModel{{Provider: "old", ModelID: "m1", ModelName: "M", URL: "https://up/v1",
+		CredentialID: 1, ModelType: model.ModelTypeOpenAI, QuotaDay: -1, Enabled: true}}
+	if err := store.CreateProviderModelGroup(ctx, oldRows, nil); err != nil {
+		t.Fatalf("create old group: %v", err)
+	}
+	oldSvc, _ := store.GetServiceModelByNameKey(ctx, "old-m1")
+
+	if _, err := store.UpdateProviderModel(ctx, oldRows[0].ID,
+		map[string]any{"provider": "dest", "model_id": "m2"}); err != nil {
+		t.Fatalf("rename row: %v", err)
+	}
+	gotOld, err := store.GetServiceModel(ctx, oldSvc.ID)
+	if err != nil {
+		t.Fatalf("reload old auto service: %v", err)
+	}
+	if gotOld.Name != "old/m1" || gotOld.AutoKey == nil ||
+		*gotOld.AutoKey != model.AutoServiceModelKey("old", "m1") {
+		t.Fatalf("old auto service should be retained unmigrated: %+v", gotOld)
+	}
+	if ids := autoTargetIDs(t, store, oldSvc.ID); len(ids) != 0 {
+		t.Fatalf("old auto service should lose the renamed row edge, got %v", ids)
+	}
+	gotDest, err := store.GetServiceModel(ctx, destSvc.ID)
+	if err != nil {
+		t.Fatalf("reload destination auto service: %v", err)
+	}
+	if gotDest.AutoKey == nil || *gotDest.AutoKey != model.AutoServiceModelKey("dest", "m2") {
+		t.Fatalf("destination auto service rewritten = %+v", gotDest)
+	}
+	assertIDs(t, "destination auto targets", autoTargetIDs(t, store, destSvc.ID),
+		destRows[0].ID, oldRows[0].ID)
+	list, err := store.ListServiceModels(ctx)
+	if err != nil || len(list) != 2 {
+		t.Fatalf("service models = %+v err=%v, want 2", list, err)
+	}
+}
+
+// TestRenameWithoutOldAutoServiceModelOnlyEnsuresDestination 覆盖旧身份没有自动实例：
+// 只 ensure 目的地组（这里新建目的地自动实例并挂上组内全部行）。
+func TestRenameWithoutOldAutoServiceModelOnlyEnsuresDestination(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+	destRow := &model.ProviderModel{Provider: "dest", ModelID: "m2", ModelName: "M", URL: "https://up/v1",
+		CredentialID: 2, ModelType: model.ModelTypeOpenAI, QuotaDay: -1, Enabled: true}
+	if err := store.CreateProviderModel(ctx, destRow); err != nil {
+		t.Fatalf("create destination row: %v", err)
+	}
+	oldRow := &model.ProviderModel{Provider: "old", ModelID: "m1", ModelName: "M", URL: "https://up/v1",
+		CredentialID: 1, ModelType: model.ModelTypeOpenAI, QuotaDay: -1, Enabled: true}
+	if err := store.CreateProviderModel(ctx, oldRow); err != nil {
+		t.Fatalf("create old row: %v", err)
+	}
+
+	if _, err := store.UpdateProviderModel(ctx, oldRow.ID,
+		map[string]any{"provider": "dest", "model_id": "m2"}); err != nil {
+		t.Fatalf("rename row: %v", err)
+	}
+	destSvc, err := store.GetServiceModelByNameKey(ctx, "dest-m2")
+	if err != nil {
+		t.Fatalf("destination auto service not created: %v", err)
+	}
+	if destSvc.AutoKey == nil || *destSvc.AutoKey != model.AutoServiceModelKey("dest", "m2") {
+		t.Fatalf("destination auto service = %+v", destSvc)
+	}
+	assertIDs(t, "destination auto targets", autoTargetIDs(t, store, destSvc.ID),
+		oldRow.ID, destRow.ID)
+	if list, _ := store.ListServiceModels(ctx); len(list) != 1 {
+		t.Fatalf("service models = %+v, want 1", list)
+	}
+}
+
+// TestConcurrentCreateProviderModelWithAutoServiceModelSameGroup 覆盖同一 (provider, model_id)
+// 并发创建两行：组级写锁 + SQLite busy 重试后两行都挂到唯一自动实例的 auto_created 边上。
+// MySQL 上冲突回读使用锁定当前读（见 ensureAutoServiceModelsTx），唯一索引仍作最终仲裁。
+func TestConcurrentCreateProviderModelWithAutoServiceModelSameGroup(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+	const n = 2
+	models := make([]*model.ProviderModel, n)
+	for i := range models {
+		models[i] = &model.ProviderModel{
+			Provider: "conc", ModelID: "m", ModelName: "M", URL: "https://up/v1",
+			CredentialID: uint(i + 1), ModelType: model.ModelTypeOpenAI, QuotaDay: -1, Enabled: true,
+		}
+	}
+	var wg sync.WaitGroup
+	errs := make([]error, n)
+	start := make(chan struct{})
+	for i := range models {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			errs[i] = store.CreateProviderModelWithAutoServiceModel(ctx, models[i], nil)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent create %d: %v", i, err)
+		}
+	}
+	list, err := store.ListProviderModels(ctx)
+	if err != nil || len(list) != n {
+		t.Fatalf("provider models = %+v err=%v, want %d", list, err, n)
+	}
+	svc, err := store.GetServiceModelByNameKey(ctx, "conc-m")
+	if err != nil {
+		t.Fatalf("get auto service model: %v", err)
+	}
+	if svc.AutoKey == nil || *svc.AutoKey != model.AutoServiceModelKey("conc", "m") {
+		t.Fatalf("auto service model = %+v", svc)
+	}
+	services, err := store.ListServiceModels(ctx)
+	if err != nil || len(services) != 1 {
+		t.Fatalf("service models = %+v err=%v, want exactly 1", services, err)
+	}
+	ids := autoTargetIDs(t, store, svc.ID)
+	if len(ids) != n {
+		t.Fatalf("auto targets = %v, want %d rows attached", ids, n)
+	}
+	for _, m := range models {
+		if !ids[m.ID] {
+			t.Fatalf("provider model %d missing auto target edge: %v", m.ID, ids)
+		}
 	}
 }

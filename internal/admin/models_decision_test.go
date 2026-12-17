@@ -183,6 +183,44 @@ func TestUpdateModel_CrossFamilyRejectedWhenReferenced(t *testing.T) {
 	}
 }
 
+// 自动候选边（auto_created=true）不阻塞跨族改 model_type；只有管理员手工建立的候选边才阻塞。
+func TestUpdateModel_CrossFamilyAllowedWhenOnlyAutoEdgeExists(t *testing.T) {
+	withStrategies(t)
+	srv, store, token := newAdminServer(t)
+
+	upstreamID := createModel(t, srv, token, "jev-auto-only", model.ModelTypeOpenAI)
+	autoSvc, err := store.GetServiceModelByNameKey(context.Background(), "mock-jev-auto-only")
+	if err != nil || autoSvc.AutoKey == nil {
+		t.Fatalf("auto service model = %+v err=%v, want auto_key", autoSvc, err)
+	}
+
+	// 无手工边：自动边不阻塞。
+	status, body := doRequest(t, srv, http.MethodPut, "/admin/provider-models/"+itoa(upstreamID), token,
+		map[string]any{"model_type": "systemone"})
+	assertStatus(t, status, http.StatusOK, body)
+	if got := mustDecode[modelResp](t, body); got.ModelType != model.ModelTypeSystemOne {
+		t.Fatalf("model_type = %q, want systemone", got.ModelType)
+	}
+
+	// 加一条手工候选边后阻塞。
+	manualSvc := createServiceModel(t, srv, token, "Manual-Auto-Family", upstreamID)
+	status, body = doRequest(t, srv, http.MethodPut, "/admin/provider-models/"+itoa(upstreamID), token,
+		map[string]any{"model_type": "openai-completions"})
+	if status != http.StatusBadRequest {
+		t.Fatalf("status = %d body=%s, want 400 (manual edge blocks family change)", status, body)
+	}
+	if !strings.Contains(string(body), "detach") {
+		t.Fatalf("error should tell the admin to detach the target, got %s", body)
+	}
+
+	// 删除手工边（删除手工服务模型级联清理边）后放行；自动边始终在。
+	status, body = doRequest(t, srv, http.MethodDelete, "/admin/service-models/"+itoa(manualSvc.ID), token, nil)
+	assertStatus(t, status, http.StatusNoContent, body)
+	status, body = doRequest(t, srv, http.MethodPut, "/admin/provider-models/"+itoa(upstreamID), token,
+		map[string]any{"model_type": "openai-completions"})
+	assertStatus(t, status, http.StatusOK, body)
+}
+
 // 决策模型的探测发一道 noul 问句，回执是形式如 yes=0.97 的概率。
 func TestConnectivity_DecisionModel(t *testing.T) {
 	provider.SetAllowPrivateUpstreams(true)

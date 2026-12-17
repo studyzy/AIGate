@@ -273,14 +273,15 @@ func handleUpdateModel(store *model.Store, src *billing.StoreSource) http.Handle
 			httpx.WriteError(w, http.StatusBadRequest, msg)
 			return
 		}
-		// 跨族变更（chat ↔ 决策）且模型仍是某个下游名的候选时拒绝：改动会让该下游名在
-		// 数据面立刻因「候选协议不符」而失败。
+		// 跨族变更（chat ↔ 决策）且模型仍被手工候选边引用时拒绝：改动会让该下游名在
+		// 数据面立刻因「候选协议不符」而失败。自动候选边（auto_created=true）不阻塞：
+		// 自动边由自动维护流程产生、会随模型族变更被入口过滤，不代表管理员的手工意图。
 		//
-		// 判据用 CountProviderModelTargets（关联边）而不是密钥绑定数：密钥只绑定下游名，
+		// 判据用 CountManualProviderModelTargets（手工关联边）而不是密钥绑定数：密钥只绑定下游名，
 		// 从不直接引用上游，`/admin/keys` 的写路径根本不产生可计数的上游绑定行——
 		// 按密钥绑定数判断会让这道防御在生产上永远为 0（看起来有校验，实际不生效）。
 		if req.ModelType != nil && IsDecisionModelType(*req.ModelType) != IsDecisionModelType(before.ModelType) {
-			targets, err := store.CountProviderModelTargets(r.Context(), id)
+			targets, err := store.CountManualProviderModelTargets(r.Context(), id)
 			if err != nil {
 				writeInternalError(w, err)
 				return

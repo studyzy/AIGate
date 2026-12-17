@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"gorm.io/gorm"
@@ -118,9 +119,12 @@ func ensureAutoServiceModelsTx(tx *gorm.DB, rows []ProviderModel) (AutoEnsureRes
 			return out, fmt.Errorf("create auto service model: %w", res.Error)
 		}
 		if svc.ID == 0 || res.RowsAffected == 0 {
-			// 并发下可能被别的请求创建；回读 auto_key。
+			// 并发下可能被别的请求创建；回读 auto_key。MySQL REPEATABLE READ 下普通 First
+			// 可能仍使用事务快照而看不到已提交的竞争行，因此非 SQLite 用锁定当前读回读。
+			// 唯一索引（auto_key / name_key）仍是最终仲裁；name_key 被不同 auto_key 占用时
+			// 回读 auto_key 为空，按跳过处理。
 			var reloaded ServiceModel
-			if rerr := tx.Where("auto_key = ?", key).First(&reloaded).Error; rerr != nil {
+			if rerr := currentRead(tx.Where("auto_key = ?", key)).First(&reloaded).Error; rerr != nil {
 				if errors.Is(rerr, gorm.ErrRecordNotFound) {
 					out.Skipped = true // name_key 被并发占用
 					return out, nil
@@ -155,19 +159,31 @@ func ensureAutoServiceModelsTx(tx *gorm.DB, rows []ProviderModel) (AutoEnsureRes
 // EnsureAutoServiceModelForGroup 供导入等调用方按模型组 ensure（回查组内全部行后执行）。
 func (s *Store) EnsureAutoServiceModelForGroup(ctx context.Context, provider, modelID string) (AutoEnsureResult, error) {
 	var out AutoEnsureResult
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var rows []ProviderModel
-		if err := tx.Where("provider = ? AND model_id = ?", provider, modelID).
-			Order("id ASC").Find(&rows).Error; err != nil {
-			return fmt.Errorf("load provider model group: %w", err)
+	var err error
+	// 与组创建/变体写路径使用同一把组级写锁；SQLite WAL 下并发写冲突重试整个事务。
+	for attempt := 0; attempt < 10; attempt++ {
+		out = AutoEnsureResult{}
+		err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := lockProviderModelGroupTx(tx, provider, modelID); err != nil {
+				return err
+			}
+			var rows []ProviderModel
+			if err := currentRead(tx.Where("provider = ? AND model_id = ?", provider, modelID)).
+				Order("id ASC").Find(&rows).Error; err != nil {
+				return fmt.Errorf("load provider model group: %w", err)
+			}
+			if len(rows) == 0 {
+				return gorm.ErrRecordNotFound
+			}
+			var e error
+			out, e = ensureAutoServiceModelsTx(tx, rows)
+			return e
+		})
+		if err == nil || !isSQLiteBusyError(err) || ctx.Err() != nil {
+			break
 		}
-		if len(rows) == 0 {
-			return gorm.ErrRecordNotFound
-		}
-		var err error
-		out, err = ensureAutoServiceModelsTx(tx, rows)
-		return err
-	})
+		time.Sleep(20 * time.Millisecond)
+	}
 	return out, err
 }
 
@@ -278,56 +294,143 @@ func (e *ProviderModelTargetRefsError) Error() string {
 func (s *Store) CreateProviderModelWithAutoServiceModel(
 	ctx context.Context, m *ProviderModel, zeroPatch map[string]any,
 ) error {
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(m).Error; err != nil {
-			return fmt.Errorf("create provider model: %w", err)
-		}
-		if len(zeroPatch) > 0 {
-			if err := tx.Model(&ProviderModel{}).Where("id = ?", m.ID).Updates(zeroPatch).Error; err != nil {
-				return fmt.Errorf("patch provider model: %w", err)
+	var err error
+	// 与模型组/变体写路径使用同一把组级写锁，串行化同一 (provider, model_id) 的创建；
+	// SQLite WAL 下写冲突重试整个事务，重试后能看到获胜事务已提交的行与自动实例。
+	for attempt := 0; attempt < 10; attempt++ {
+		err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := lockProviderModelGroupTx(tx, m.Provider, m.ModelID); err != nil {
+				return err
 			}
-			if err := tx.First(m, m.ID).Error; err != nil {
-				return fmt.Errorf("reload provider model: %w", err)
+			if err := tx.Create(m).Error; err != nil {
+				return fmt.Errorf("create provider model: %w", err)
 			}
+			if len(zeroPatch) > 0 {
+				if err := tx.Model(&ProviderModel{}).Where("id = ?", m.ID).Updates(zeroPatch).Error; err != nil {
+					return fmt.Errorf("patch provider model: %w", err)
+				}
+				if err := currentRead(tx).First(m, m.ID).Error; err != nil {
+					return fmt.Errorf("reload provider model: %w", err)
+				}
+			}
+			res, err := ensureAutoServiceModelsTx(tx, []ProviderModel{*m})
+			if err != nil {
+				return err
+			}
+			if res.Skipped {
+				slog.Warn("auto service model skipped: name key already taken",
+					"provider", m.Provider, "model_id", m.ModelID)
+			}
+			return nil
+		})
+		if err == nil || !isSQLiteBusyError(err) || ctx.Err() != nil {
+			break
 		}
-		res, err := ensureAutoServiceModelsTx(tx, []ProviderModel{*m})
-		if err != nil {
-			return err
-		}
-		if res.Skipped {
-			slog.Warn("auto service model skipped: name key already taken",
-				"provider", m.Provider, "model_id", m.ModelID)
-		}
-		return nil
-	})
+		m.ID = 0
+		time.Sleep(20 * time.Millisecond)
+	}
+	return err
 }
 
-// syncAutoServiceModelKeyTx 在上游 provider/model_id 重命名时把自动路由实例的归属键迁到新组合。
-// 不改路由实例名、不迁移候选边；新 key 已被占用只告警。
-func syncAutoServiceModelKeyTx(tx *gorm.DB, oldProvider, oldModelID, newProvider, newModelID string) error {
-	oldKey := AutoServiceModelKey(oldProvider, oldModelID)
-	newKey := AutoServiceModelKey(newProvider, newModelID)
-	if oldKey == newKey {
-		return nil
-	}
-	var svc ServiceModel
-	if err := tx.Where("auto_key = ?", oldKey).First(&svc).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil
-		}
-		return fmt.Errorf("find auto service model for rename: %w", err)
-	}
-	var clash int64
-	if err := tx.Model(&ServiceModel{}).Where("auto_key = ? AND id <> ?", newKey, svc.ID).Count(&clash).Error; err != nil {
-		return fmt.Errorf("check auto service model key clash: %w", err)
-	}
-	if clash > 0 {
-		slog.Warn("auto service model key not migrated: new key already taken",
-			"service_model_id", svc.ID, "provider", newProvider, "model_id", newModelID)
-		return nil
-	}
-	if err := tx.Model(&ServiceModel{}).Where("id = ?", svc.ID).Update("auto_key", newKey).Error; err != nil {
-		return fmt.Errorf("sync auto service model key: %w", err)
+// deleteAutoTargetsForProviderModelTx 删除该上游行的全部 auto_created 候选边（手工边不动）。
+func deleteAutoTargetsForProviderModelTx(tx *gorm.DB, providerModelID uint) error {
+	if err := tx.Where("provider_model_id = ? AND auto_created = ?", providerModelID, true).
+		Delete(&ServiceModelTarget{}).Error; err != nil {
+		return fmt.Errorf("delete auto service model targets: %w", err)
 	}
 	return nil
+}
+
+// ensureAutoServiceModelGroupByKeyTx 读取指定模型组的全部行并 ensure 其自动路由实例与候选边。
+// 组内行用当前读加载，确保 MySQL 下能看到并发已提交的新行；ensure 自身处理名称冲突跳过。
+func ensureAutoServiceModelGroupByKeyTx(tx *gorm.DB, provider, modelID string) error {
+	var rows []ProviderModel
+	if err := currentRead(tx.Where("provider = ? AND model_id = ?", provider, modelID)).
+		Order("id ASC").Find(&rows).Error; err != nil {
+		return fmt.Errorf("load provider model group for auto service model: %w", err)
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	res, err := ensureAutoServiceModelsTx(tx, rows)
+	if err != nil {
+		return err
+	}
+	if res.Skipped {
+		slog.Warn("auto service model skipped: name key already taken",
+			"provider", provider, "model_id", modelID)
+	}
+	return nil
+}
+
+// syncAutoServiceModelAfterRenameTx 处理单行上游身份（provider/model_id）变更后的自动实例归属与候选边。
+//
+// 语义（与 docs/API.md / 设计 §3.3 一致）：
+//   - 旧身份仍有其他上游行：不迁移旧实例 auto_key；删除该行的自动边，再 ensure 新身份模型组，
+//     使该行挂到目的地自动实例（不存在则创建，名称冲突按既有规则跳过）；旧组保留原自动实例。
+//   - 该行是旧身份最后一行：旧实例存在且新 auto_key 未被占用时把 auto_key 迁到新组合（保留实例名与
+//     已有边），再 ensure 新身份模型组以给既有目的地行补挂自动边；新 key 已被其他自动实例占用时
+//     不覆盖、删除该行自动边、ensure 目的地组并告警保留旧实例；没有旧实例时只 ensure 目的地组。
+//
+// 手工边、路由实例名、策略、策略参数与能力声明一律不修改；除上述删除该行自动边外不搬运候选边。
+func syncAutoServiceModelAfterRenameTx(
+	tx *gorm.DB,
+	rowID uint,
+	oldProvider, oldModelID, newProvider, newModelID string,
+) error {
+	if oldProvider == newProvider && oldModelID == newModelID {
+		return nil
+	}
+	oldKey := AutoServiceModelKey(oldProvider, oldModelID)
+	newKey := AutoServiceModelKey(newProvider, newModelID)
+
+	// 旧身份是否仍有其他上游行：当前读避免 MySQL 可重复读快照看不到并发提交/删除。
+	var remaining int64
+	if err := currentRead(tx.Model(&ProviderModel{}).
+		Where("provider = ? AND model_id = ? AND id <> ?", oldProvider, oldModelID, rowID)).
+		Count(&remaining).Error; err != nil {
+		return fmt.Errorf("count remaining provider model group rows: %w", err)
+	}
+
+	var oldSvc ServiceModel
+	oldErr := currentRead(tx.Where("auto_key = ?", oldKey)).First(&oldSvc).Error
+	if oldErr != nil && !errors.Is(oldErr, gorm.ErrRecordNotFound) {
+		return fmt.Errorf("find auto service model for rename: %w", oldErr)
+	}
+	hasOldSvc := oldErr == nil
+
+	if remaining > 0 {
+		// 旧组还有其他行：旧实例归旧组；本行从旧实例（及任何自动边）摘下后挂到目的地。
+		if err := deleteAutoTargetsForProviderModelTx(tx, rowID); err != nil {
+			return err
+		}
+		return ensureAutoServiceModelGroupByKeyTx(tx, newProvider, newModelID)
+	}
+
+	// 本行是旧身份最后一行。
+	if !hasOldSvc {
+		return ensureAutoServiceModelGroupByKeyTx(tx, newProvider, newModelID)
+	}
+
+	var destinationSvc ServiceModel
+	clashErr := currentRead(tx.Where("auto_key = ? AND id <> ?", newKey, oldSvc.ID)).
+		First(&destinationSvc).Error
+	switch {
+	case clashErr == nil:
+		// 新 key 已被其他自动实例占用：不覆盖，旧实例保留；本行改挂目的地实例。
+		slog.Warn("auto service model key not migrated: new key already taken",
+			"service_model_id", oldSvc.ID, "provider", newProvider, "model_id", newModelID)
+		if err := deleteAutoTargetsForProviderModelTx(tx, rowID); err != nil {
+			return err
+		}
+		return ensureAutoServiceModelGroupByKeyTx(tx, newProvider, newModelID)
+	case !errors.Is(clashErr, gorm.ErrRecordNotFound):
+		return fmt.Errorf("check auto service model key clash: %w", clashErr)
+	}
+
+	// 迁移旧实例 auto_key 到新组合（沿用同一实例 ID、名称与已有边），再 ensure 目的地组补齐自动边。
+	if err := tx.Model(&ServiceModel{}).Where("id = ?", oldSvc.ID).Update("auto_key", newKey).Error; err != nil {
+		return fmt.Errorf("sync auto service model key: %w", err)
+	}
+	return ensureAutoServiceModelGroupByKeyTx(tx, newProvider, newModelID)
 }

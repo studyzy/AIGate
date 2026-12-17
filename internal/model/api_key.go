@@ -109,9 +109,6 @@ type Resolved struct {
 	ContextWindow int
 	// MaxOutputTokens 模型单次输出上限（0 表示未配置）。
 	MaxOutputTokens int
-	// EstimatedInputTokens 是本次请求的输入 token 估算（与路由策略看到的 RequestShape 同口径），
-	// 由解析链在选定目标后写入，供后续限额判断复用。
-	EstimatedInputTokens int
 	// Compat 模型级兼容选项（零值表示不做适配）。
 	Compat CompatOptions
 	// Candidates 是本次请求的候选集（按 (priority, provider_model_id) 排序），
