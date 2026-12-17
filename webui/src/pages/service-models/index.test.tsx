@@ -103,6 +103,9 @@ const STRATEGIES: RouterStrategy[] = [
 
 let TARGETS: ServiceModelTarget[] = [];
 let UPSTREAMS: ProviderModel[] = [];
+// TARGETS_PENDING 时 /targets 永不 resolve（模拟加载中）；TARGETS_ERROR 时 GET /targets 拒绝（模拟失败）。
+let TARGETS_PENDING = false;
+let TARGETS_ERROR = false;
 let PREVIEW_RESULT: ServiceModelPreview = {
   service_model_id: 5,
   strategy: "decision",
@@ -137,6 +140,8 @@ vi.mock("@/lib/api", () => ({
       return Promise.resolve({ credentials: [{ id: 1, name: "cred-one" }] });
     }
     if (url === "/admin/service-models/5/targets" && !init?.method) {
+      if (TARGETS_ERROR) return Promise.reject(new Error("targets exploded"));
+      if (TARGETS_PENDING) return new Promise(() => {});
       return Promise.resolve({ targets: TARGETS });
     }
     if (url === "/admin/service-models/5/preview" && init?.method === "POST") {
@@ -206,6 +211,8 @@ describe("service model page", () => {
     setLang("en");
     SERVICE_MODELS = [SERVICE_MODEL];
     UPSTREAMS = [UPSTREAM, DECISION_UPSTREAM];
+    TARGETS_PENDING = false;
+    TARGETS_ERROR = false;
     TARGETS = [
       {
         id: 21,
@@ -865,6 +872,69 @@ describe("service model page", () => {
     expect(within(diagram).getByText("上游候选")).toBeTruthy();
     expect(within(diagram).getByText("路由策略")).toBeTruthy();
     expect(within(diagram).getByText("下游模型")).toBeTruthy();
+  });
+
+  it("shows a loading placeholder while candidate upstreams load", async () => {
+    TARGETS_PENDING = true;
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Preview" }));
+    const dialog = await screen.findByRole("dialog", { name: "Preview routing" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Run preview" }));
+
+    const diagram = await within(dialog).findByTestId("service-model-preview-diagram");
+    // 候选边还没回来：上游层显示加载占位，而不是空白或提前渲染 0 张卡。
+    expect(within(diagram).getByTestId("preview-upstream-loading").textContent).toContain(
+      "Loading candidate upstreams",
+    );
+    expect(within(diagram).queryByTestId("preview-upstream-9")).toBeNull();
+  });
+
+  it("surfaces a candidate upstream loading error", async () => {
+    TARGETS_ERROR = true;
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Preview" }));
+    const dialog = await screen.findByRole("dialog", { name: "Preview routing" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Run preview" }));
+
+    const diagram = await within(dialog).findByTestId("service-model-preview-diagram");
+    // 候选边加载失败：错误文案可见，且不是静默空白。
+    await waitFor(() =>
+      expect(within(diagram).getByTestId("preview-upstream-error").textContent).toContain(
+        "Failed to load candidate upstreams",
+      ),
+    );
+    expect(within(diagram).queryByTestId("preview-upstream-9")).toBeNull();
+  });
+
+  it("renders the result strategy and does not mix params from a different saved strategy", async () => {
+    // 保存的是 simple-shuffle 且带 weights，但预览结果命中的是 decision：
+    // 策略层以 result.strategy 为准，参数不能用 simple-shuffle 的 weights。
+    SERVICE_MODELS = [
+      {
+        ...SERVICE_MODEL,
+        routing_strategy: "simple-shuffle",
+        routing_strategy_args: '{"weights":{"9":3},"default_weight":2}',
+      },
+    ];
+    PREVIEW_RESULT = {
+      service_model_id: 5,
+      strategy: "decision",
+      provider_model_id: 9,
+      model_id: "gpt-4o-2024",
+      model_name: "GPT-4o snapshot",
+      cause: "decision_pick",
+    };
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Preview" }));
+    const dialog = await screen.findByRole("dialog", { name: "Preview routing" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Run preview" }));
+
+    const strategy = await within(dialog).findByTestId("preview-strategy");
+    expect(strategy.textContent).toContain("Decision model routing");
+    expect(strategy.textContent).not.toContain("Weighted shuffle");
+    // 不同策略的参数不混入：simple-shuffle 的 weights 不应出现在 decision 策略卡里。
+    expect(strategy.textContent).not.toContain('{"9":3}');
+    expect(strategy.textContent).toContain("No parameters");
   });
 
   it("localizes strategy names, descriptions and field labels in Chinese", async () => {

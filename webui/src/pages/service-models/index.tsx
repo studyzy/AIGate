@@ -2011,6 +2011,8 @@ function PreviewDrawer({
                 result={result}
                 strategies={strategies}
                 targets={targets.data?.targets ?? []}
+                targetsLoading={targets.isLoading}
+                targetsError={targets.isError}
                 catalog={catalog}
               />
             ) : null}
@@ -2033,17 +2035,24 @@ function PreviewDiagram({
   result,
   strategies,
   targets,
+  targetsLoading,
+  targetsError,
   catalog,
 }: {
   model: ServiceModel;
   result: ServiceModelPreview;
   strategies: RouterStrategy[];
   targets: ServiceModelTarget[];
+  targetsLoading: boolean;
+  targetsError: boolean;
   catalog: ReturnType<typeof useUpstreamCatalog>;
 }) {
   const { t } = useI18n();
+  // 策略层以 result.strategy 为准：预览结果才是这次请求真实命中的策略。
+  // 仅当保存的策略与结果一致时才展示保存的参数；否则该策略的参数不适用（不拿别的策略的参数混进来）。
   const strategy = strategies.find((s) => s.name === result.strategy);
-  const args = parseConfig(model.routing_strategy_args);
+  const args =
+    result.strategy === model.routing_strategy ? parseConfig(model.routing_strategy_args) : {};
 
   // 候选上游按 provider_model_id 去重，保留第一条边的顺序（与路由优先级一致）。
   // 边里的 upstream_id 可能是 up（上游模型）或 down（下游模型）行：down 行只展示其展示名。
@@ -2076,25 +2085,40 @@ function PreviewDiagram({
 
   return (
     <div className="mt-3 space-y-2" data-testid="service-model-preview-diagram">
-      {/* 上游候选层：候选边里出现的每个上游一张卡，全部平等。 */}
+      {/* 上游候选层：候选边里出现的每个上游一张卡，全部平等。
+          候选边异步加载：加载中/失败/为空都要有明确占位，不能留一块空白。 */}
       <div>
         <div className="mb-1 text-xs font-medium uppercase tracking-wide text-slate-500">
           {t("serviceModels.preview.upstream")}
         </div>
-        <div className="flex flex-wrap gap-2">
-          {candidates.map((upstream) => (
-            <div
-              key={upstream.id}
-              className="rounded-lg border border-line bg-surface px-3 py-2 text-sm"
-              data-testid={"preview-upstream-" + upstream.id}
-            >
-              <div className="font-medium text-slate-800">{upstream.name}</div>
-              <div className="text-xs text-slate-500">
-                {upstream.credential ? upstream.credential + " · " : ""}#{upstream.id}
+        {targetsLoading ? (
+          <p className="text-xs text-slate-500" data-testid="preview-upstream-loading">
+            {t("serviceModels.preview.upstreamLoading")}
+          </p>
+        ) : targetsError ? (
+          <p className="text-xs text-red-600" data-testid="preview-upstream-error">
+            {t("serviceModels.preview.upstreamError")}
+          </p>
+        ) : candidates.length === 0 ? (
+          <p className="text-xs text-slate-500" data-testid="preview-upstream-empty">
+            {t("serviceModels.preview.upstreamEmpty")}
+          </p>
+        ) : (
+          <div className="flex flex-wrap gap-2">
+            {candidates.map((upstream) => (
+              <div
+                key={upstream.id}
+                className="rounded-lg border border-line bg-surface px-3 py-2 text-sm"
+                data-testid={"preview-upstream-" + upstream.id}
+              >
+                <div className="font-medium text-slate-800">{upstream.name}</div>
+                <div className="text-xs text-slate-500">
+                  {upstream.credential ? upstream.credential + " · " : ""}#{upstream.id}
+                </div>
               </div>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* 中间层：路由策略名 + 参数。 */}
