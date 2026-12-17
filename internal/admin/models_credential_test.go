@@ -279,7 +279,7 @@ func TestModelCredential_DecryptFailureFailsRequest(t *testing.T) {
 }
 
 // TestCreateModel_StoresNoAPIKey 覆盖模型行不再保存任何上游密钥（BYOK 与模型自带 key 均已删除）：
-// provider_models 上根本没有密钥列，上游密钥只经 credential_id 引用。
+// ai_model 上根本没有密钥列，上游密钥只经 credential_id 引用。
 func TestCreateModel_StoresNoAPIKey(t *testing.T) {
 	srv, _, dsn, adminToken := credServer(t)
 	withTestMasterKey(t, testMasterKey)

@@ -97,6 +97,7 @@ func withPreviewer(t *testing.T) {
 type serviceModelResp struct {
 	ID                  uint     `json:"id"`
 	Kind                string   `json:"kind"`
+	ProtocolType        string   `json:"protocol_type"`
 	Name                string   `json:"name"`
 	NameKey             string   `json:"name_key"`
 	DisplayName         string   `json:"display_name"`
@@ -746,7 +747,7 @@ func TestDeleteServiceModelCascades(t *testing.T) {
 	}
 	for _, id := range boundIDs {
 		if id == svc.ID {
-			t.Errorf("api_key_service_models still references the deleted service model %d: %v", svc.ID, boundIDs)
+			t.Errorf("api_key binding rows still reference the deleted service model %d: %v", svc.ID, boundIDs)
 		}
 	}
 	// 再用 HTTP 视图确认密钥行本身还在（只是没有可见模型）。
@@ -890,12 +891,19 @@ func TestServiceModelResponseHasKindDown(t *testing.T) {
 	if got.Kind != "down" {
 		t.Errorf("kind = %q, want down", got.Kind)
 	}
+	if got.ProtocolType != "" {
+		t.Errorf("service model response protocol_type = %q, want empty for down rows", got.ProtocolType)
+	}
 
 	status, body = doRequest(t, srv, http.MethodGet, "/admin/service-models", adminToken, nil)
 	assertStatus(t, status, http.StatusOK, body)
 	list := mustDecode[serviceModelListResp](t, body)
 	if len(list.ServiceModels) != 1 || list.ServiceModels[0].Kind != "down" {
 		t.Errorf("list service_models = %+v, want one item with kind down", list.ServiceModels)
+	}
+	if len(list.ServiceModels) == 1 && list.ServiceModels[0].ProtocolType != "" {
+		t.Errorf("list service_models protocol_type = %q, want empty for down rows",
+			list.ServiceModels[0].ProtocolType)
 	}
 }
 

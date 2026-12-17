@@ -379,7 +379,7 @@ func TestGuardrailCRUDRoundTrip(t *testing.T) {
 func TestGuardrailBindingsReplaceAndCleanup(t *testing.T) {
 	srv, store, token, _ := newGuardrailServer(t)
 	created := createGuardrail(t, srv, token, keywordBody("bind-me"))
-	// scope=model 的 target_id 是下游 service_models.id（裁决 37），
+	// scope=model 的 target_id 是 ai_model 的 down 行 id（裁决 37），
 	// 不是 /admin/provider-models 建出的上游模型 ID。
 	svc := &model.AIModel{ModelType: model.AIModelKindDown, Name: "bound-downstream", Enabled: true}
 	if err := store.CreateServiceModel(context.Background(), svc); err != nil {

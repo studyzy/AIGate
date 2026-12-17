@@ -683,11 +683,7 @@ func resolveCompatOptions(raw *json.RawMessage) (string, bool, error) {
 // writeLookupError 统一处理「查找/更新目标」错误：不存在或种类不符 → 404，其余 → 500。
 // 种类不符按 404 处理：down 行不在 /admin/provider-models 视图里，与不存在等价。
 func writeLookupError(w http.ResponseWriter, err error, name string) {
-	if model.IsNotFound(err) {
-		httpx.WriteError(w, http.StatusNotFound, name+" not found")
-		return
-	}
-	if errors.Is(err, model.ErrNotUpstreamModel) {
+	if model.IsNotFound(err) || errors.Is(err, model.ErrNotUpstreamModel) {
 		httpx.WriteError(w, http.StatusNotFound, name+" not found")
 		return
 	}
