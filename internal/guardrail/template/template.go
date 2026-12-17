@@ -80,6 +80,31 @@ func load() ([]policyTemplate, error) {
 	return loaded, loadErr
 }
 
+// loadTranslations 按语言读取并缓存展示字段覆盖（模板 id → 译文）；无覆盖语言返回空 map。
+func loadTranslations(lang string) (map[string]templateTranslation, error) {
+	translationsMu.Lock()
+	defer translationsMu.Unlock()
+	if cached, ok := translations[lang]; ok {
+		return cached, nil
+	}
+	raw, ok, err := preset.PolicyTemplatesLocalized(lang)
+	if err != nil {
+		return nil, err
+	}
+	byID := map[string]templateTranslation{}
+	if ok {
+		var list []templateTranslation
+		if err := json.Unmarshal(raw, &list); err != nil {
+			return nil, fmt.Errorf("parse policy template translations for %s: %w", lang, err)
+		}
+		for _, tr := range list {
+			byID[tr.ID] = tr
+		}
+	}
+	translations[lang] = byID
+	return byID, nil
+}
+
 // policyTemplate 是一个预置策略模板（policy_templates.json 顶层数组的一项）。
 type policyTemplate struct {
 	ID                   string          `json:"id"`
@@ -102,6 +127,27 @@ type Parameter struct {
 	Required    bool   `json:"required"`
 	Placeholder string `json:"placeholder"`
 }
+
+// templateTranslation 是某语言模板卡片展示字段的覆盖；不含护栏定义。
+type templateTranslation struct {
+	ID          string                 `json:"id"`
+	Title       string                 `json:"title"`
+	Description string                 `json:"description"`
+	Complexity  string                 `json:"complexity"`
+	Tags        []string               `json:"tags"`
+	Parameters  []parameterTranslation `json:"parameters"`
+}
+
+type parameterTranslation struct {
+	Name        string `json:"name"`
+	Label       string `json:"label"`
+	Placeholder string `json:"placeholder"`
+}
+
+var (
+	translationsMu sync.Mutex
+	translations   = map[string]map[string]templateTranslation{}
+)
 
 // enrichmentSpec 是模板顶层的 llm_enrichment 块；result_key 全仓无消费者，仅随数据保留。
 type enrichmentSpec struct {
@@ -200,24 +246,63 @@ type InstantiateResult struct {
 	Skipped []SkippedDef `json:"skipped"`
 }
 
-// List 返回全部模板的展示信息，顺序与内嵌数据一致；数据加载失败时返回 nil。
+// List 返回全部模板在 lang 下的展示信息，顺序与内嵌数据一致；数据加载失败时返回 nil。
+//
+// 没有该语言的覆盖文件（或 lang 为空、en、未知值）时字段保持英文；覆盖只作用于展示字段。
 //
 // Available 为 false 表示模板含不支持的定义（mcp_security），实例化会跳过它。
-func List() []TemplateSummary {
+func List(lang string) []TemplateSummary {
 	templates, err := load()
+	if err != nil {
+		return nil
+	}
+	trs, err := loadTranslations(lang)
 	if err != nil {
 		return nil
 	}
 	out := make([]TemplateSummary, 0, len(templates))
 	for _, t := range templates {
-		out = append(out, TemplateSummary{
-			ID: t.ID, Title: t.Title, Description: t.Description, Complexity: t.Complexity,
-			Tags: append([]string(nil), t.Tags...), DefinitionCount: len(t.GuardrailDefinitions),
-			RequiresParameters: len(t.Parameters) > 0, Parameters: append([]Parameter(nil), t.Parameters...),
-			EstimatedLatencyMS: t.EstimatedLatencyMS, Available: templateAvailable(t),
-		})
+		out = append(out, summarize(t, trs[t.ID]))
 	}
 	return out
+}
+
+// summarize 把英文模板与该语言的展示字段覆盖合成摘要；覆盖字段为空时保留英文。
+func summarize(t policyTemplate, tr templateTranslation) TemplateSummary {
+	title, description, complexity := t.Title, t.Description, t.Complexity
+	if tr.Title != "" {
+		title = tr.Title
+	}
+	if tr.Description != "" {
+		description = tr.Description
+	}
+	if tr.Complexity != "" {
+		complexity = tr.Complexity
+	}
+	tags := append([]string(nil), t.Tags...)
+	if len(tr.Tags) > 0 {
+		tags = append([]string(nil), tr.Tags...)
+	}
+	params := append([]Parameter(nil), t.Parameters...)
+	for i := range params {
+		for _, pt := range tr.Parameters {
+			if pt.Name != params[i].Name {
+				continue
+			}
+			if pt.Label != "" {
+				params[i].Label = pt.Label
+			}
+			if pt.Placeholder != "" {
+				params[i].Placeholder = pt.Placeholder
+			}
+		}
+	}
+	return TemplateSummary{
+		ID: t.ID, Title: title, Description: description, Complexity: complexity,
+		Tags: tags, DefinitionCount: len(t.GuardrailDefinitions),
+		RequiresParameters: len(t.Parameters) > 0, Parameters: params,
+		EstimatedLatencyMS: t.EstimatedLatencyMS, Available: templateAvailable(t),
+	}
 }
 
 func templateAvailable(t policyTemplate) bool {

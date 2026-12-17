@@ -23,9 +23,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
+	"unicode"
 
 	"aigate/internal/guardrail"
 	"aigate/internal/guardrail/preset"
@@ -499,7 +501,7 @@ func TestTemplateFieldMappingKeys(t *testing.T) {
 }
 
 func TestListSummaries(t *testing.T) {
-	items := List()
+	items := List("")
 	if len(items) != 16 {
 		t.Fatalf("List() = %d, want 16", len(items))
 	}
@@ -523,6 +525,122 @@ func TestListSummaries(t *testing.T) {
 	}
 	if unavailable != 1 || parameterized != 2 {
 		t.Errorf("unavailable = %d, parameterized = %d", unavailable, parameterized)
+	}
+}
+
+func containsHan(s string) bool {
+	for _, r := range s {
+		if unicode.Is(unicode.Han, r) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestListLocalized(t *testing.T) {
+	en := List("")
+	zh := List("zh-CN")
+	if len(en) != 16 || len(zh) != 16 {
+		t.Fatalf("List lengths: en=%d zh=%d, want 16", len(en), len(zh))
+	}
+	enByID := map[string]TemplateSummary{}
+	for _, it := range en {
+		enByID[it.ID] = it
+	}
+	for _, it := range zh {
+		base, ok := enByID[it.ID]
+		if !ok {
+			t.Fatalf("中文列表出现未知模板 %q", it.ID)
+		}
+		if !containsHan(it.Title) || !containsHan(it.Description) || !containsHan(it.Complexity) {
+			t.Errorf("%s 中文字段缺失: %+v", it.ID, it)
+		}
+		if len(it.Tags) != len(base.Tags) {
+			t.Errorf("%s tags = %d, want %d", it.ID, len(it.Tags), len(base.Tags))
+		}
+		for _, tag := range it.Tags {
+			if !containsHan(tag) {
+				t.Errorf("%s 标签未翻译: %q", it.ID, tag)
+			}
+		}
+		if it.RequiresParameters {
+			if len(it.Parameters) != 1 || it.Parameters[0].Name != "brand_name" {
+				t.Errorf("%s parameters = %+v", it.ID, it.Parameters)
+			}
+			if !containsHan(it.Parameters[0].Label) || !containsHan(it.Parameters[0].Placeholder) {
+				t.Errorf("%s 参数文案未翻译: %+v", it.ID, it.Parameters[0])
+			}
+		}
+	}
+	// 中文覆盖不能污染英文缓存。
+	if after := List(""); !reflect.DeepEqual(after, en) {
+		t.Error(`List("") changed after List("zh-CN")`)
+	}
+}
+
+func TestListLanguageFallback(t *testing.T) {
+	en := List("")
+	for _, lang := range []string{"en", "fr", "zh"} {
+		if got := List(lang); !reflect.DeepEqual(got, en) {
+			t.Errorf("List(%q) 应回退英文", lang)
+		}
+	}
+}
+
+func TestSummarizeFallsBackToEnglish(t *testing.T) {
+	templates, err := load()
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	var base policyTemplate
+	for _, tm := range templates {
+		if tm.ID == "aviation-operations-security" {
+			base = tm
+			break
+		}
+	}
+	if base.ID == "" {
+		t.Fatal("missing aviation-operations-security")
+	}
+	// 只给标题译文：其余字段与参数标签/占位符都应保留英文。
+	got := summarize(base, templateTranslation{Title: "中文标题"})
+	if got.Title != "中文标题" {
+		t.Errorf("Title = %q", got.Title)
+	}
+	if got.Description != base.Description || got.Complexity != base.Complexity ||
+		!reflect.DeepEqual(got.Tags, base.Tags) {
+		t.Errorf("非译文字段被覆盖: %+v", got)
+	}
+	if len(got.Parameters) != 1 || got.Parameters[0].Label != base.Parameters[0].Label ||
+		got.Parameters[0].Placeholder != base.Parameters[0].Placeholder {
+		t.Errorf("参数空译文未回退英文: %+v", got.Parameters)
+	}
+	// 只给参数标签译文：占位符仍回退英文。
+	got2 := summarize(base, templateTranslation{Parameters: []parameterTranslation{
+		{Name: "brand_name", Label: "中文标签"},
+	}})
+	if got2.Parameters[0].Label != "中文标签" ||
+		got2.Parameters[0].Placeholder != base.Parameters[0].Placeholder {
+		t.Errorf("参数译文覆盖不对: %+v", got2.Parameters)
+	}
+}
+
+func TestTemplateTranslationIDs(t *testing.T) {
+	templates, err := load()
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	trs, err := loadTranslations("zh-CN")
+	if err != nil {
+		t.Fatalf("loadTranslations: %v", err)
+	}
+	if len(trs) != len(templates) {
+		t.Fatalf("中文覆盖条目 = %d, want %d", len(trs), len(templates))
+	}
+	for _, tm := range templates {
+		if _, ok := trs[tm.ID]; !ok {
+			t.Errorf("中文覆盖缺少模板 %q", tm.ID)
+		}
 	}
 }
 

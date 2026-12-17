@@ -25,6 +25,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"aigate/internal/admin"
 	"aigate/internal/billing"
@@ -886,10 +887,14 @@ var _ = httpx.ErrorBody{}
 // ---------------------------------------------------------------------------
 
 type templateSummaryItem struct {
-	ID                 string `json:"id"`
-	DefinitionCount    int    `json:"definition_count"`
-	RequiresParameters bool   `json:"requires_parameters"`
-	Available          bool   `json:"available"`
+	ID                 string   `json:"id"`
+	Title              string   `json:"title"`
+	Description        string   `json:"description"`
+	Complexity         string   `json:"complexity"`
+	Tags               []string `json:"tags"`
+	DefinitionCount    int      `json:"definition_count"`
+	RequiresParameters bool     `json:"requires_parameters"`
+	Available          bool     `json:"available"`
 }
 
 type templateSkippedItem struct {
@@ -901,6 +906,66 @@ type templateInstantiateResp struct {
 	Created []string              `json:"created"`
 	Skipped []templateSkippedItem `json:"skipped"`
 	Note    string                `json:"note"`
+}
+
+func containsHan(s string) bool {
+	for _, r := range s {
+		if unicode.Is(unicode.Han, r) {
+			return true
+		}
+	}
+	return false
+}
+
+// TestGuardrailTemplateListLang 证明 lang=zh-CN 返回中文卡片字段，其他值回退英文。
+func TestGuardrailTemplateListLang(t *testing.T) {
+	srv, _, token, _ := newGuardrailServer(t)
+
+	status, raw := doRequest(t, srv, http.MethodGet, "/admin/guardrails/templates?lang=zh-CN", token, nil)
+	assertStatus(t, status, http.StatusOK, raw)
+	zh := mustDecode[struct {
+		Items []templateSummaryItem `json:"items"`
+	}](t, raw)
+	if len(zh.Items) != 16 {
+		t.Fatalf("zh templates = %d, want 16", len(zh.Items))
+	}
+	for _, it := range zh.Items {
+		if !containsHan(it.Title) || !containsHan(it.Description) || !containsHan(it.Complexity) {
+			t.Errorf("%s 未按 zh-CN 返回中文字段: %+v", it.ID, it)
+		}
+		for _, tag := range it.Tags {
+			if !containsHan(tag) {
+				t.Errorf("%s 标签未中文化: %q", it.ID, tag)
+			}
+		}
+	}
+
+	for _, path := range []string{
+		"/admin/guardrails/templates",
+		"/admin/guardrails/templates?lang=en",
+		"/admin/guardrails/templates?lang=fr",
+	} {
+		status, raw = doRequest(t, srv, http.MethodGet, path, token, nil)
+		assertStatus(t, status, http.StatusOK, raw)
+		en := mustDecode[struct {
+			Items []templateSummaryItem `json:"items"`
+		}](t, raw)
+		for _, it := range en.Items {
+			if it.ID == "baseline-pii-protection" && it.Title != "Baseline PII Protection" {
+				t.Errorf("%s baseline title = %q, want English", path, it.Title)
+			}
+		}
+	}
+
+	// 用中文查询模板列表后实例化仍按英文模板的定义执行。
+	status, raw = doRequest(t, srv, http.MethodPost,
+		"/admin/guardrails/templates/baseline-pii-protection/instantiate", token,
+		map[string]any{"name_prefix": "lang-"})
+	assertStatus(t, status, http.StatusOK, raw)
+	inst := mustDecode[templateInstantiateResp](t, raw)
+	if len(inst.Created) != 3 || len(inst.Skipped) != 0 {
+		t.Fatalf("created=%v skipped=%v", inst.Created, inst.Skipped)
+	}
 }
 
 // TestGuardrailTemplateRoutesRegistered 证明两个模板路由真的注册了且不被

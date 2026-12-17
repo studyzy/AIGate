@@ -2847,7 +2847,9 @@ curl -X POST http://127.0.0.1:8080/admin/guardrails \
 {"items": [ /* 模板摘要：id、title、description、complexity、tags、定义条数、参数、是否可用 */ ]}
 ```
 
-列出 16 个内嵌策略模板。状态码：`401`、`403`、`503`（内嵌模板数据加载失败）。
+列出 16 个内嵌策略模板。可选查询参数 `lang` 选择模板卡片展示字段（`title`、`description`、
+`complexity`、`tags` 与参数 `label`/`placeholder`）的语言：`zh-CN` 返回内嵌中文覆盖后的值；
+`en`、缺省或未知值返回英文；缺译字段回退英文。状态码：`401`、`403`、`503`（内嵌模板数据加载失败）。
 
 #### POST /admin/guardrails/templates/{id}/instantiate
 

@@ -3287,6 +3287,8 @@ paths:
       summary: 列出策略模板
       security:
         - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/GuardrailTemplateLang'
       responses:
         '200':
           description: 16 个内嵌模板的摘要（含是否需要参数与是否可用）
@@ -4156,6 +4158,13 @@ components:
       in: path
       required: true
       description: 内嵌策略模板 ID（字符串，非自增护栏 ID）；未知模板返回 404。
+      schema:
+        type: string
+    GuardrailTemplateLang:
+      name: lang
+      in: query
+      required: false
+      description: 模板卡片展示字段的语言（title/description/complexity/tags 与参数 label/placeholder）；zh-CN 返回中文，其他值回退英文。
       schema:
         type: string
     GuardrailRunRequestID:

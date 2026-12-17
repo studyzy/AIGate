@@ -919,10 +919,10 @@ type templateInstantiateRequest struct {
 	NamePrefix string            `json:"name_prefix"`
 }
 
-// handleGuardrailTemplates 列出 16 个内嵌模板的展示信息与可用性。
+// handleGuardrailTemplates 列出 16 个内嵌模板的展示信息与可用性；lang 选择展示字段语言。
 func handleGuardrailTemplates() http.HandlerFunc {
-	return func(w http.ResponseWriter, _ *http.Request) {
-		items := template.List()
+	return func(w http.ResponseWriter, r *http.Request) {
+		items := template.List(r.URL.Query().Get("lang"))
 		if items == nil {
 			// 内嵌数据不可解析时不能用 200 {"items":null} 假装「没有模板」。
 			slog.Error("guardrail policy templates are unavailable")

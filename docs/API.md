@@ -3028,8 +3028,11 @@ built-in action (9 presets carry one).
               definition count, parameters, availability */ ]}
 ```
 
-Lists the 16 embedded policy templates. Statuses: `401`, `403`, `503` (embedded template data
-could not be loaded).
+Lists the 16 embedded policy templates. The optional `lang` query parameter selects the language
+of the card display fields (`title`, `description`, `complexity`, `tags`, and parameter
+`label`/`placeholder`): `zh-CN` serves Chinese from the embedded Chinese overlay; any other value
+(including `en`, absent, or unknown) serves English. Missing translations fall back to English.
+Statuses: `401`, `403`, `503` (embedded template data could not be loaded).
 
 #### POST /admin/guardrails/templates/{id}/instantiate
 

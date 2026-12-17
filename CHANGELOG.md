@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Localized guardrail policy template cards.** `GET /admin/guardrails/templates` accepts an
+  optional `lang` query parameter: `zh-CN` returns the card display fields (`title`, `description`,
+  `complexity`, `tags`, and parameter `label`/`placeholder`) from the embedded
+  `policy_templates_zh.json` overlay; `en`, absent, or unknown values return English. Missing ids
+  or fields fall back to English. The WebUI template list now requests the current interface
+  language and refetches on language switch. English template definitions and instantiation are
+  unchanged.
 - **Auto-created service models.** Every `(provider, model_id)` group now gets an automatically
   maintained service model: default name `<provider>/<model_id>` (truncated by rune and suffixed
   with `-` plus the first 12 hex characters of `auto_key` when the name or normalised key would
