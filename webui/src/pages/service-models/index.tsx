@@ -22,6 +22,12 @@ import { Badge, Button, EmptyState, ErrorText, Field, Input, PageHeader, Select,
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import { parseTokenCount } from "@/lib/tokens";
+import {
+  strategyDescription,
+  strategyFieldDescription,
+  strategyFieldTitle,
+  strategyTitle,
+} from "./strategyI18n";
 
 // SCOPES 与后端 model.ValidRouterScope 对齐；顺序即匹配优先级（具体 → 宽泛）。
 const SCOPES: RouterScope[] = ["key", "user", "group", "global"];
@@ -229,7 +235,9 @@ export function ServiceModelPage() {
       key: "strategy",
       header: t("serviceModels.strategy"),
       render: (m) => (
-        <span className="rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-700">{m.routing_strategy}</span>
+        <span className="rounded bg-slate-100 px-2 py-0.5 text-xs text-slate-700">
+          {strategyTitle(t, m.routing_strategy)}
+        </span>
       ),
     },
     {
@@ -474,7 +482,11 @@ function ServiceModelDrawer({
         {missingRequired.length > 0 ? (
           <p className="text-xs text-amber-600" data-testid="service-model-required-hint">
             {t("serviceModels.requiredFields", {
-              fields: missingRequired.map((field) => field.title).join(", "),
+              fields: missingRequired
+                .map((field) =>
+                  strategyFieldTitle(t, activeStrategy?.name ?? form.routing_strategy, field),
+                )
+                .join(", "),
             })}
           </p>
         ) : null}
@@ -514,7 +526,14 @@ function ServiceModelDrawer({
           {t("serviceModels.enabled")}
         </label>
 
-        <Field label={t("serviceModels.strategy")} hint={activeStrategy?.description}>
+        <Field
+          label={t("serviceModels.strategy")}
+          hint={
+            activeStrategy
+              ? strategyDescription(t, activeStrategy.name, activeStrategy.description)
+              : undefined
+          }
+        >
           <Select
             value={form.routing_strategy}
             data-testid="service-model-strategy"
@@ -522,7 +541,7 @@ function ServiceModelDrawer({
           >
             {strategies.map((s) => (
               <option key={s.name} value={s.name}>
-                {s.title || s.name}
+                {strategyTitle(t, s.name, s.title || s.name)}
               </option>
             ))}
           </Select>
@@ -534,6 +553,7 @@ function ServiceModelDrawer({
             {(activeStrategy?.fields ?? []).map((field) => (
               <StrategyFieldInput
                 key={field.key}
+                strategyName={activeStrategy?.name ?? form.routing_strategy}
                 field={field}
                 value={config[field.key]}
                 onChange={(v) => setConfig((c) => ({ ...c, [field.key]: v }))}
@@ -637,28 +657,32 @@ function CapabilityFields({
 
 /** StrategyFieldInput 按字段类型渲染控件（当前支持 string/int/bool/enum/model/json）。 */
 function StrategyFieldInput({
+  strategyName,
   field,
   value,
   onChange,
 }: {
+  strategyName: string;
   field: RouterStrategyField;
   value: unknown;
   onChange: (v: unknown) => void;
 }) {
   const { t } = useI18n();
+  const title = strategyFieldTitle(t, strategyName, field);
+  const description = strategyFieldDescription(t, strategyName, field);
 
   if (field.type === "bool") {
     return (
       <label className="flex items-center gap-2 text-sm text-slate-700">
         <input type="checkbox" checked={Boolean(value)} onChange={(e) => onChange(e.target.checked)} />
-        <span>{field.title}</span>
+        <span>{title}</span>
       </label>
     );
   }
 
   if (field.type === "enum") {
     return (
-      <Field label={field.title} hint={field.description}>
+      <Field label={title} hint={description}>
         <Select value={String(value ?? "")} onChange={(e) => onChange(e.target.value)}>
           {(field.enum ?? []).map((o) => (
             <option key={o} value={o}>
@@ -672,7 +696,7 @@ function StrategyFieldInput({
 
   if (field.type === "int") {
     return (
-      <Field label={field.title} hint={field.description}>
+      <Field label={title} hint={description}>
         <Input
           type="number"
           min={field.min}
@@ -688,7 +712,7 @@ function StrategyFieldInput({
   if (field.type === "json") {
     // json 字段保存策略的复合配置（如 simple-shuffle 的 weights），用文本域承接原始 JSON。
     return (
-      <Field label={field.title} hint={field.description}>
+      <Field label={title} hint={description}>
         <textarea
           className="h-28 w-full rounded-md border border-line-strong px-3 py-2 font-mono text-xs outline-none focus-visible:border-blue-500 focus-visible:ring-2 focus-visible:ring-blue-500/40"
           value={String(value ?? "")}
@@ -702,7 +726,7 @@ function StrategyFieldInput({
   if (field.type === "model") {
     // model 类型指上游 provider model ID（决策模型是站点级直连，不经下游名）。
     return (
-      <Field label={field.title} hint={field.description}>
+      <Field label={title} hint={description}>
         <Input
           type="number"
           min={1}
@@ -716,7 +740,7 @@ function StrategyFieldInput({
   }
 
   return (
-    <Field label={field.title} hint={field.description}>
+    <Field label={title} hint={description}>
       <Input
         value={String(value ?? "")}
         onChange={(e) => onChange(e.target.value)}
@@ -1191,7 +1215,7 @@ function PreviewDrawer({ model, onClose }: { model: ServiceModel | null; onClose
             <div className="text-slate-500">{t("serviceModels.previewResult")}</div>
             <div className="mt-1 font-medium text-slate-800">{result.model_name || result.model_id}</div>
             <div className="mt-2 flex flex-wrap gap-2 text-xs">
-              <span className="rounded bg-slate-200 px-2 py-0.5">{result.strategy}</span>
+              <span className="rounded bg-slate-200 px-2 py-0.5">{strategyTitle(t, result.strategy)}</span>
               <span className="rounded bg-slate-200 px-2 py-0.5">{result.cause}</span>
               <span className="rounded bg-slate-200 px-2 py-0.5">#{result.provider_model_id}</span>
               {result.model_id ? <Badge>{result.model_id}</Badge> : null}

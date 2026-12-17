@@ -451,4 +451,32 @@ describe("service model page", () => {
     expect(putCalls(21)).toHaveLength(0);
     await waitFor(() => expect(scopeID.value).toBe("7"));
   });
+
+  it("localizes strategy names, descriptions and field labels in Chinese", async () => {
+    setLang("zh-CN");
+    renderPage();
+
+    // 列表中的策略标签也走 i18n，而不是直接显示路由策略名。
+    expect(await screen.findByText("决策模型路由")).toBeTruthy();
+
+    const button = await screen.findByRole("button", { name: "新建模型服务" });
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(button);
+    const dialog = await screen.findByRole("dialog", { name: "新建模型服务" });
+
+    const select = within(dialog).getByTestId("service-model-strategy") as HTMLSelectElement;
+    expect(select.selectedOptions[0]?.textContent).toBe("加权随机");
+    expect(
+      within(dialog).getByText("按本路由实例配置的权重随机选择候选（routing_strategy_args.weights）。"),
+    ).toBeTruthy();
+    expect(within(dialog).getByText("权重")).toBeTruthy();
+    expect(within(dialog).getByText("默认权重")).toBeTruthy();
+
+    fireEvent.change(select, { target: { value: "decision" } });
+    expect(within(dialog).getByText("决策模型")).toBeTruthy();
+    expect(
+      within(dialog).getByText("由决策模型判断哪个候选最便宜且仍能处理该请求。"),
+    ).toBeTruthy();
+    expect(within(dialog).getByTestId("service-model-required-hint").textContent).toContain("决策模型");
+  });
 });
