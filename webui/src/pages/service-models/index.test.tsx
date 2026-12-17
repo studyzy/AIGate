@@ -102,6 +102,9 @@ vi.mock("@/lib/api", () => ({
     if (url === "/admin/service-models" && !init?.method) {
       return Promise.resolve({ service_models: SERVICE_MODELS });
     }
+    if (url === "/admin/service-models" && init?.method === "POST") {
+      return Promise.resolve({ id: 77 });
+    }
     if (url === "/admin/service-models/strategies") return Promise.resolve({ strategies: STRATEGIES });
     if (url === "/admin/provider-models") return Promise.resolve({ models: UPSTREAMS });
     if (url === "/admin/credentials") {
@@ -113,6 +116,14 @@ vi.mock("@/lib/api", () => ({
     return Promise.resolve({});
   }),
 }));
+
+/** callBodies 取所有命中 path/method 的请求体。 */
+function callBodies(path: string, method: string): Record<string, unknown>[] {
+  return vi
+    .mocked(api)
+    .mock.calls.filter(([p, init]) => String(p) === path && init?.method === method)
+    .map(([, init]) => JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+}
 
 function renderPage() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -127,13 +138,7 @@ function renderPage() {
 
 /** putCalls 返回对某条候选边的全部 PUT 请求体。 */
 function putCalls(targetID: number): Record<string, unknown>[] {
-  return vi
-    .mocked(api)
-    .mock.calls.filter(
-      ([path, init]) =>
-        String(path) === "/admin/service-models/5/targets/" + targetID && init?.method === "PUT",
-    )
-    .map(([, init]) => JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+  return callBodies("/admin/service-models/5/targets/" + targetID, "PUT");
 }
 
 /**
@@ -148,9 +153,9 @@ async function openNewDrawer() {
   return screen.findByRole("dialog", { name: "New model service" });
 }
 
-async function openTargets() {
-  fireEvent.click(await screen.findByRole("button", { name: "Upstreams" }));
-  return screen.findByRole("dialog", { name: /Candidate upstreams/ });
+async function openRouting() {
+  fireEvent.click(await screen.findByRole("button", { name: "Routing settings" }));
+  return screen.findByRole("dialog", { name: /Routing settings/ });
 }
 
 describe("service model page", () => {
@@ -160,7 +165,6 @@ describe("service model page", () => {
 
   beforeEach(() => {
     setLang("en");
-    vi.mocked(api).mockClear();
     SERVICE_MODELS = [SERVICE_MODEL];
     UPSTREAMS = [UPSTREAM];
     TARGETS = [
@@ -177,6 +181,45 @@ describe("service model page", () => {
         updated_at: "",
       },
     ];
+    vi.mocked(api).mockClear();
+  });
+
+  it("offers routing settings, preview, edit and delete in that order", async () => {
+    renderPage();
+    await screen.findByText("GPT-4o");
+    const buttons = screen
+      .getAllByRole("button")
+      .map((b) => b.textContent?.trim())
+      .filter((name): name is string => !!name);
+    const order = ["Routing settings", "Preview", "Edit", "Delete"].map((name) => buttons.indexOf(name));
+    expect(order.every((idx) => idx >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+  });
+
+  it("shows only basic info and capabilities in the edit drawer", async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit model service" });
+
+    expect(within(dialog).getByTestId("service-model-name")).toBeTruthy();
+    expect(within(dialog).getByTestId("service-model-display-name")).toBeTruthy();
+    expect(within(dialog).getByTestId("service-model-capabilities")).toBeTruthy();
+    expect(within(dialog).queryByTestId("service-model-strategy")).toBeNull();
+    expect(within(dialog).queryByTestId("service-model-required-hint")).toBeNull();
+    expect(within(dialog).queryByTestId(/^strategy-field-/)).toBeNull();
+    expect(within(dialog).queryByTestId("new-target-add")).toBeNull();
+
+    fireEvent.change(within(dialog).getByTestId("service-model-name"), { target: { value: "renamed" } });
+    fireEvent.click(within(dialog).getByTestId("service-model-save"));
+    await waitFor(() => {
+      const puts = callBodies("/admin/service-models/5", "PUT");
+      expect(puts).toHaveLength(1);
+      const body = puts[0] as Record<string, unknown>;
+      expect(body.name).toBe("renamed");
+      // 编辑抽屉只管模型自身信息与能力：不能携带策略字段覆盖路由配置。
+      expect(body).not.toHaveProperty("routing_strategy");
+      expect(body).not.toHaveProperty("routing_strategy_args");
+    });
   });
 
   it("blocks saving until every required strategy field is filled", async () => {
@@ -212,13 +255,12 @@ describe("service model page", () => {
     fireEvent.click(within(dialog).getByTestId("service-model-save"));
 
     await waitFor(() => {
-      const call = vi
-        .mocked(api)
-        .mock.calls.find(([path, init]) => path === "/admin/service-models" && init?.method === "POST");
-      expect(call).toBeTruthy();
-      const body = JSON.parse(String(call?.[1]?.body)) as { context_window: number; max_output_tokens: number };
-      expect(body.context_window).toBe(128000);
-      expect(body.max_output_tokens).toBe(8000);
+      const body = callBodies("/admin/service-models", "POST")[0] as
+        | { context_window: number; max_output_tokens: number }
+        | undefined;
+      expect(body).toBeTruthy();
+      expect(body?.context_window).toBe(128000);
+      expect(body?.max_output_tokens).toBe(8000);
     });
   });
 
@@ -255,16 +297,42 @@ describe("service model page", () => {
     fireEvent.click(within(dialog).getByTestId("service-model-save"));
 
     await waitFor(() => {
-      const call = vi
-        .mocked(api)
-        .mock.calls.find(([path, init]) => path === "/admin/service-models" && init?.method === "POST");
-      expect(call).toBeTruthy();
-      const body = JSON.parse(String(call?.[1]?.body)) as {
-        routing_strategy: string;
-        routing_strategy_args: string;
-      };
-      expect(body.routing_strategy).toBe("simple-shuffle");
-      expect(JSON.parse(body.routing_strategy_args)).toEqual({ weights: { "12": 3 }, default_weight: 2 });
+      const body = callBodies("/admin/service-models", "POST")[0] as
+        | { routing_strategy: string; routing_strategy_args: string }
+        | undefined;
+      expect(body).toBeTruthy();
+      expect(body?.routing_strategy).toBe("simple-shuffle");
+      expect(JSON.parse(body?.routing_strategy_args ?? "{}")).toEqual({ weights: { "12": 3 }, default_weight: 2 });
+    });
+  });
+
+  it("saves routing strategy and args from the routing drawer", async () => {
+    SERVICE_MODELS = [
+      {
+        ...SERVICE_MODEL,
+        routing_strategy: "simple-shuffle",
+        routing_strategy_args: '{"weights":{"12":3},"default_weight":2}',
+      },
+    ];
+    renderPage();
+    const dialog = await openRouting();
+
+    fireEvent.change(within(dialog).getByTestId("service-model-strategy"), { target: { value: "decision" } });
+    // decision_model_id 必填：缺它时 Save 必须挡住。
+    const save = within(dialog).getByTestId("service-model-save") as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    expect(within(dialog).getByTestId("service-model-required-hint").textContent).toContain("Decision model");
+
+    fireEvent.change(within(dialog).getByTestId("strategy-field-decision_model_id"), { target: { value: "9" } });
+    await waitFor(() => expect(save.disabled).toBe(false));
+    fireEvent.click(save);
+
+    await waitFor(() => {
+      const puts = callBodies("/admin/service-models/5", "PUT");
+      expect(puts).toHaveLength(1);
+      const body = puts[0] as { routing_strategy: string; routing_strategy_args: string };
+      expect(body.routing_strategy).toBe("decision");
+      expect(JSON.parse(body.routing_strategy_args)).toMatchObject({ decision_model_id: 9 });
     });
   });
 
@@ -277,8 +345,7 @@ describe("service model page", () => {
       },
     ];
     renderPage();
-    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-    const dialog = await screen.findByRole("dialog", { name: "Edit model service" });
+    const dialog = await openRouting();
 
     const weights = within(dialog).getByTestId("strategy-field-weights") as HTMLTextAreaElement;
     expect(weights.value).toBe('{"12":3}');
@@ -289,11 +356,10 @@ describe("service model page", () => {
     fireEvent.click(within(dialog).getByTestId("service-model-save"));
 
     await waitFor(() => {
-      const call = vi
-        .mocked(api)
-        .mock.calls.find(([path, init]) => path === "/admin/service-models/5" && init?.method === "PUT");
-      expect(call).toBeTruthy();
-      const body = JSON.parse(String(call?.[1]?.body)) as { routing_strategy_args: string };
+      const puts = callBodies("/admin/service-models/5", "PUT");
+      expect(puts).toHaveLength(1);
+      const body = puts[0] as { routing_strategy: string; routing_strategy_args: string };
+      expect(body.routing_strategy).toBe("simple-shuffle");
       expect(JSON.parse(body.routing_strategy_args)).toEqual({ weights: { "12": 5 }, default_weight: 3 });
     });
   });
@@ -310,17 +376,13 @@ describe("service model page", () => {
       await waitFor(() => {
         expect(within(dialog).getByText("Strategy arguments must be a valid JSON object")).toBeTruthy();
       });
-      expect(
-        vi
-          .mocked(api)
-          .mock.calls.filter(([path, init]) => path === "/admin/service-models" && init?.method === "POST"),
-      ).toHaveLength(0);
+      expect(callBodies("/admin/service-models", "POST")).toHaveLength(0);
     },
   );
 
   it("shows the credential name on upstream candidates and target rows", async () => {
     renderPage();
-    const dialog = await openTargets();
+    const dialog = await openRouting();
     const select = (await within(dialog).findByTestId("new-target-provider")) as HTMLSelectElement;
     await waitFor(() => {
       expect(select.querySelector('option[value="9"]')?.textContent).toBe("GPT-4o snapshot · cred-one (#9)");
@@ -335,14 +397,11 @@ describe("service model page", () => {
   it("marks auto-created targets and creates targets without a weight", async () => {
     TARGETS = [{ ...TARGETS[0], id: 24, auto_created: true }];
     renderPage();
-    const dialog = await openTargets();
+    const dialog = await openRouting();
 
     await waitFor(() => {
       expect(within(dialog).getByTestId("target-auto-24").textContent).toBe("Auto");
     });
-    // 目标边没有权重输入或列：权重只存在于下游模型的 routing_strategy_args。
-    expect(within(dialog).queryByText(/weight/i)).toBeNull();
-    expect(dialog.querySelector('[data-testid*="weight"]')).toBeNull();
 
     const select = (await within(dialog).findByTestId("new-target-provider")) as HTMLSelectElement;
     await waitFor(() => expect(select.querySelector('option[value="9"]')).toBeTruthy());
@@ -350,21 +409,16 @@ describe("service model page", () => {
     fireEvent.click(within(dialog).getByTestId("new-target-add"));
 
     await waitFor(() => {
-      const calls = vi
-        .mocked(api)
-        .mock.calls.filter(
-          ([path, init]) => String(path) === "/admin/service-models/5/targets" && init?.method === "POST",
-        );
+      const calls = callBodies("/admin/service-models/5/targets", "POST");
       expect(calls).toHaveLength(1);
-      const body = JSON.parse(String(calls[0][1]?.body)) as Record<string, unknown>;
-      expect(body).toEqual({ provider_model_id: 9, scope: "global", scope_id: 0, priority: 0, enabled: true });
-      expect(body).not.toHaveProperty("weight");
+      expect(calls[0]).toEqual({ provider_model_id: 9, scope: "global", scope_id: 0, priority: 0, enabled: true });
+      expect(calls[0]).not.toHaveProperty("weight");
     });
   });
 
   it("does not badge a manually created target", async () => {
     renderPage();
-    const dialog = await openTargets();
+    const dialog = await openRouting();
     await within(dialog).findByTestId("target-provider-9");
     expect(within(dialog).queryByTestId("target-auto-21")).toBeNull();
   });
@@ -373,7 +427,7 @@ describe("service model page", () => {
     UPSTREAMS = [{ ...UPSTREAM, id: 10, model_name: "Local model", credential_id: 0 }];
     TARGETS = [{ ...TARGETS[0], id: 22, provider_model_id: 10 }];
     renderPage();
-    const dialog = await openTargets();
+    const dialog = await openRouting();
     const select = (await within(dialog).findByTestId("new-target-provider")) as HTMLSelectElement;
     await waitFor(() => {
       expect(select.querySelector('option[value="10"]')?.textContent).toBe(
@@ -391,7 +445,7 @@ describe("service model page", () => {
     UPSTREAMS = [{ ...UPSTREAM, id: 11, model_name: "Unknown cred model", credential_id: 99 }];
     TARGETS = [{ ...TARGETS[0], id: 23, provider_model_id: 11 }];
     renderPage();
-    const dialog = await openTargets();
+    const dialog = await openRouting();
     const select = (await within(dialog).findByTestId("new-target-provider")) as HTMLSelectElement;
     await waitFor(() => {
       expect(select.querySelector('option[value="11"]')?.textContent).toBe("Unknown cred model (#11)");
@@ -405,7 +459,7 @@ describe("service model page", () => {
 
   it("does not narrow a global edge until a scope id is supplied", async () => {
     renderPage();
-    const dialog = await openTargets();
+    const dialog = await openRouting();
     const scope = (await within(dialog).findByTestId("target-scope-21")) as HTMLSelectElement;
     expect(scope.value).toBe("global");
     // global 边的 scope_id 输入留空（不是 0）。
@@ -426,7 +480,7 @@ describe("service model page", () => {
 
   it("writes a numeric field only once when editing ends", async () => {
     renderPage();
-    const dialog = await openTargets();
+    const dialog = await openRouting();
     const priority = (await within(dialog).findByTestId("target-priority-21")) as HTMLInputElement;
 
     // 逐键输入 "12" 不得产生两次 PUT。
@@ -441,7 +495,7 @@ describe("service model page", () => {
   it("does not PUT when the scope id box is cleared", async () => {
     TARGETS = [{ ...TARGETS[0], scope: "key", scope_id: 7 }];
     renderPage();
-    const dialog = await openTargets();
+    const dialog = await openRouting();
     const scopeID = (await within(dialog).findByTestId("target-scope-id-21")) as HTMLInputElement;
     expect(scopeID.value).toBe("7");
 
@@ -450,6 +504,81 @@ describe("service model page", () => {
     fireEvent.blur(scopeID);
     expect(putCalls(21)).toHaveLength(0);
     await waitFor(() => expect(scopeID.value).toBe("7"));
+  });
+
+  it("posts the service model first, then each candidate edge draft in order", async () => {
+    renderPage();
+    const dialog = await openNewDrawer();
+    fireEvent.change(within(dialog).getByTestId("service-model-name"), { target: { value: "svc-edges" } });
+
+    // 新建抽屉里的候选边上内存草稿：加两条，分别配作用域与优先级。
+    const select = (await within(dialog).findByTestId("new-target-provider")) as HTMLSelectElement;
+    await waitFor(() => expect(select.querySelector('option[value="9"]')).toBeTruthy());
+    fireEvent.change(select, { target: { value: "9" } });
+    fireEvent.change(within(dialog).getByTestId("new-target-scope"), { target: { value: "key" } });
+    fireEvent.change(within(dialog).getByTestId("new-target-scope-id"), { target: { value: "7" } });
+    fireEvent.change(within(dialog).getByTestId("new-target-priority"), { target: { value: "5" } });
+    fireEvent.click(within(dialog).getByTestId("new-target-add"));
+    expect(callBodies("/admin/service-models/77/targets", "POST")).toHaveLength(0);
+
+    // 第一条草稿进入列表（testid 与路由抽屉里的行区分）。
+    await waitFor(() => expect(within(dialog).getByTestId("new-target-row-0")).toBeTruthy());
+
+    fireEvent.change(select, { target: { value: "9" } });
+    fireEvent.change(within(dialog).getByTestId("new-target-priority"), { target: { value: "1" } });
+    fireEvent.click(within(dialog).getByTestId("new-target-add"));
+    await waitFor(() => expect(within(dialog).getByTestId("new-target-row-1")).toBeTruthy());
+
+    fireEvent.click(within(dialog).getByTestId("service-model-save"));
+
+    await waitFor(() => {
+      const posted = callBodies("/admin/service-models", "POST");
+      expect(posted).toHaveLength(1);
+      const targets = callBodies("/admin/service-models/77/targets", "POST");
+      expect(targets).toEqual([
+        { provider_model_id: 9, scope: "key", scope_id: 7, priority: 5, enabled: true },
+        { provider_model_id: 9, scope: "global", scope_id: 0, priority: 1, enabled: true },
+      ]);
+    });
+    // 创建服务在前，逐条建边在后。
+    const order = vi
+      .mocked(api)
+      .mock.calls.map(([p, init]) => `${init?.method ?? "GET"} ${String(p)}`)
+      .filter((entry) => entry.endsWith("/admin/service-models") || entry.includes("/targets"));
+    expect(order.indexOf("POST /admin/service-models")).toBeLessThan(
+      order.indexOf("POST /admin/service-models/77/targets"),
+    );
+  });
+
+  it("stops creating edge drafts when a target POST fails and keeps the drawer open", async () => {
+    const mocked = vi.mocked(api);
+    const original = mocked.getMockImplementation();
+    mocked.mockImplementation(((path: string, init?: { method?: string; body?: string }) => {
+      if (String(path) === "/admin/service-models/77/targets" && init?.method === "POST") {
+        return Promise.reject(new Error("target exploded"));
+      }
+      return original?.(path, init);
+    }) as never);
+    try {
+      renderPage();
+      const dialog = await openNewDrawer();
+      fireEvent.change(within(dialog).getByTestId("service-model-name"), { target: { value: "svc-fail" } });
+      const select = (await within(dialog).findByTestId("new-target-provider")) as HTMLSelectElement;
+      await waitFor(() => expect(select.querySelector('option[value="9"]')).toBeTruthy());
+      fireEvent.change(select, { target: { value: "9" } });
+      fireEvent.click(within(dialog).getByTestId("new-target-add"));
+      await waitFor(() => expect(within(dialog).getByTestId("new-target-row-0")).toBeTruthy());
+      fireEvent.click(within(dialog).getByTestId("service-model-save"));
+
+      await waitFor(() => expect(within(dialog).getByText("target exploded")).toBeTruthy());
+      // 抽屉不关：用户可重试建边；服务本身已创建，后续保存不应再 POST 服务。
+      expect(screen.getByRole("dialog", { name: "New model service" })).toBeTruthy();
+      await waitFor(() => {
+        expect(callBodies("/admin/service-models/77/targets", "POST")).toHaveLength(1);
+      });
+    } finally {
+      mocked.mockImplementation(original as never);
+    }
   });
 
   it("localizes strategy names, descriptions and field labels in Chinese", async () => {
@@ -478,5 +607,13 @@ describe("service model page", () => {
       within(dialog).getByText("由决策模型判断哪个候选最便宜且仍能处理该请求。"),
     ).toBeTruthy();
     expect(within(dialog).getByTestId("service-model-required-hint").textContent).toContain("决策模型");
+  });
+
+  it("uses the routing settings title in Chinese", async () => {
+    setLang("zh-CN");
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "路由设置" }));
+    const dialog = await screen.findByRole("dialog", { name: /路由设置 · gpt-4o/ });
+    expect(within(dialog).getByTestId("service-model-strategy")).toBeTruthy();
   });
 });

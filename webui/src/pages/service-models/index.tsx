@@ -23,6 +23,7 @@ import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import { parseTokenCount } from "@/lib/tokens";
 import {
+  type Translate,
   strategyDescription,
   strategyFieldDescription,
   strategyFieldTitle,
@@ -164,10 +165,11 @@ function formFrom(model: ServiceModel): ServiceModelInput {
 }
 
 /**
- * ServiceModelPage 是「模型服务」页：下游对外名清单 + 新建/编辑抽屉 + 候选边 + 预览。
+ * ServiceModelPage 是「模型服务」页：下游对外名清单 + 新建/路由设置/编辑/预览抽屉。
  *
- * 下游名（service_models）是调用方唯一看到的模型名，其路由策略与候选上游都在这里配置；
- * 表单不硬编码任何策略：策略与字段由 GET /admin/service-models/strategies 下发。
+ * 行操作按语义拆开：路由设置整合策略、参数与候选边；编辑只管模型自身信息与能力；
+ * 新建一次配齐全部内容。表单不硬编码任何策略：策略与字段由
+ * GET /admin/service-models/strategies 下发。
  */
 export function ServiceModelPage() {
   const { t } = useI18n();
@@ -176,7 +178,7 @@ export function ServiceModelPage() {
   const [editing, setEditing] = useState<ServiceModel | null>(null);
   const [creating, setCreating] = useState(false);
   const [deleting, setDeleting] = useState<ServiceModel | null>(null);
-  const [targeting, setTargeting] = useState<ServiceModel | null>(null);
+  const [routing, setRouting] = useState<ServiceModel | null>(null);
   const [previewing, setPreviewing] = useState<ServiceModel | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -276,16 +278,21 @@ export function ServiceModelPage() {
       className: "text-right",
       render: (m) => (
         <div className="flex justify-end gap-1">
-          <Button variant="ghost" onClick={() => setTargeting(m)} data-testid={"service-model-targets-" + m.id}>
+          <Button variant="ghost" onClick={() => setRouting(m)} data-testid={"service-model-routing-" + m.id}>
             {t("serviceModels.targets")}
           </Button>
-          <Button variant="ghost" onClick={() => setPreviewing(m)}>
+          <Button variant="ghost" onClick={() => setPreviewing(m)} data-testid={"service-model-preview-" + m.id}>
             {t("serviceModels.preview")}
           </Button>
-          <Button variant="ghost" onClick={() => setEditing(m)}>
+          <Button variant="ghost" onClick={() => setEditing(m)} data-testid={"service-model-edit-" + m.id}>
             {t("common.edit")}
           </Button>
-          <Button variant="ghost" className="text-red-600" onClick={() => setDeleting(m)}>
+          <Button
+            variant="ghost"
+            className="text-red-600"
+            onClick={() => setDeleting(m)}
+            data-testid={"service-model-delete-" + m.id}
+          >
             {t("common.delete")}
           </Button>
         </div>
@@ -327,23 +334,39 @@ export function ServiceModelPage() {
         />
       )}
 
-      {creating || editing ? (
-        <ServiceModelDrawer
-          model={editing}
+      {creating ? (
+        <NewServiceDrawer
           strategies={strategies}
-          onClose={() => {
-            setCreating(false);
-            setEditing(null);
-          }}
+          onClose={() => setCreating(false)}
           onSaved={async () => {
             await client.invalidateQueries({ queryKey: ["service-models"] });
             setCreating(false);
+          }}
+        />
+      ) : null}
+
+      {editing ? (
+        <EditDrawer
+          model={editing}
+          onClose={() => setEditing(null)}
+          onSaved={async () => {
+            await client.invalidateQueries({ queryKey: ["service-models"] });
             setEditing(null);
           }}
         />
       ) : null}
 
-      {targeting ? <TargetsDrawer model={targeting} onClose={() => setTargeting(null)} /> : null}
+      {routing ? (
+        <RoutingDrawer
+          key={routing.id}
+          model={routing}
+          strategies={strategies}
+          onClose={() => setRouting(null)}
+          onSaved={async () => {
+            await client.invalidateQueries({ queryKey: ["service-models"] });
+          }}
+        />
+      ) : null}
 
       <PreviewDrawer model={previewing} onClose={() => setPreviewing(null)} />
 
@@ -360,33 +383,9 @@ export function ServiceModelPage() {
   );
 }
 
-/** ServiceModelDrawer 新建或编辑一个下游名；策略字段由策略 schema 决定。 */
-function ServiceModelDrawer({
-  model,
-  strategies,
-  onClose,
-  onSaved,
-}: {
-  model: ServiceModel | null;
-  strategies: RouterStrategy[];
-  onClose: () => void;
-  onSaved: () => Promise<void>;
-}) {
+/** useCapabilityInputs 承载能力声明的两个 token 上限草稿与本地校验。 */
+function useCapabilityInputs(model: ServiceModel | null) {
   const { t } = useI18n();
-  const toast = useToast();
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [form, setForm] = useState<ServiceModelInput>(() =>
-    model ? formFrom(model) : emptyForm(strategies),
-  );
-  const [config, setConfig] = useState<Record<string, unknown>>(() =>
-    model
-      ? formConfig(
-          model.routing_strategy_args,
-          strategies.find((s) => s.name === model.routing_strategy),
-        )
-      : defaultConfig(defaultStrategy(strategies)),
-  );
   // 两个 token 上限用字符串草稿承接：受控输入不能直接回写解析结果，
   // 否则输入 "128K" 会在敲到 "K" 之前就被改写成 "128"，简写根本打不进去。
   const [tokenDraft, setTokenDraft] = useState({
@@ -396,29 +395,94 @@ function ServiceModelDrawer({
   const [tokenError, setTokenError] = useState<string | null>(null);
 
   /** setTokens 更新草稿并在可解析时同步到表单；非法值只报错、保留草稿原文。 */
-  function setTokens(field: "contextWindow" | "maxOutputTokens", raw: string) {
+  function setTokens(field: "contextWindow" | "maxOutputTokens", raw: string): number | null {
     setTokenDraft((draft) => ({ ...draft, [field]: raw }));
     const parsed = parseTokenCount(raw);
     if (parsed === null) {
       setTokenError(t("model.positiveIntegerRequired"));
-      return;
+      return null;
     }
     setTokenError(null);
-    set(field === "contextWindow" ? "context_window" : "max_output_tokens", parsed);
+    return parsed;
   }
 
-  const activeStrategy = strategies.find((s) => s.name === form.routing_strategy);
-  const set = <K extends keyof ServiceModelInput>(key: K, value: ServiceModelInput[K]) =>
-    setForm((f) => ({ ...f, [key]: value }));
+  return { tokenDraft, tokenError, setTokens };
+}
 
-  /**
-   * missingRequired 收集策略描述表里标了 required 但仍是空值的字段。
-   *
-   * 不能只按「名字非空」放行：decision 策略的 decision_model_id 是必填且默认 0，
-   * 让用户能点 Save 只会换来一次必然的 400。判空口径与 StrategyFieldInput 的控件一致：
-   * bool 恒有值，int/model 按 0 视为未填，string/enum 按空串视为未填。
-   */
-  const missingRequired = (activeStrategy?.fields ?? []).filter((field) => {
+/**
+ * StrategyEditor 渲染策略下拉 + 按策略 schema 动态生成的参数表单。
+ *
+ * 新建抽屉与路由设置抽屉共用一个块；策略字段来自 Describe().Fields，不写死策略。
+ */
+function StrategyEditor({
+  strategies,
+  strategyName,
+  config,
+  onStrategyChange,
+  onConfigChange,
+}: {
+  strategies: RouterStrategy[];
+  strategyName: string;
+  config: Record<string, unknown>;
+  onStrategyChange: (name: string) => void;
+  onConfigChange: (next: Record<string, unknown>) => void;
+}) {
+  const { t } = useI18n();
+  const activeStrategy = strategies.find((s) => s.name === strategyName);
+
+  return (
+    <>
+      <Field
+        label={t("serviceModels.strategy")}
+        hint={
+          activeStrategy
+            ? strategyDescription(t, activeStrategy.name, activeStrategy.description)
+            : undefined
+        }
+      >
+        <Select
+          value={strategyName}
+          data-testid="service-model-strategy"
+          onChange={(e) => onStrategyChange(e.target.value)}
+        >
+          {strategies.map((s) => (
+            <option key={s.name} value={s.name}>
+              {strategyTitle(t, s.name, s.title || s.name)}
+            </option>
+          ))}
+        </Select>
+      </Field>
+
+      <div className="border-t border-line pt-4">
+        <div className="mb-2 text-sm font-medium text-slate-700">{t("serviceModels.strategyConfig")}</div>
+        <div className="space-y-3">
+          {(activeStrategy?.fields ?? []).map((field) => (
+            <StrategyFieldInput
+              key={field.key}
+              strategyName={activeStrategy?.name ?? strategyName}
+              field={field}
+              value={config[field.key]}
+              onChange={(v) => onConfigChange({ ...config, [field.key]: v })}
+            />
+          ))}
+        </div>
+      </div>
+    </>
+  );
+}
+
+/**
+ * missingStrategyFields 收集策略描述表里标了 required 但仍是空值的字段。
+ *
+ * 不能只按「名字非空」放行：decision 策略的 decision_model_id 是必填且默认 0，
+ * 让用户能点 Save 只会换来一次必然的 400。判空口径与 StrategyFieldInput 的控件一致：
+ * bool 恒有值，int/model 按 0 视为未填，string/enum 按空串视为未填。
+ */
+function missingStrategyFields(
+  strategy: RouterStrategy | undefined,
+  config: Record<string, unknown>,
+): RouterStrategyField[] {
+  return (strategy?.fields ?? []).filter((field) => {
     if (!field.required) return false;
     const raw = config[field.key];
     if (field.type === "bool") return false;
@@ -427,31 +491,70 @@ function ServiceModelDrawer({
     }
     return String(raw ?? "").trim() === "";
   });
-  const canSave = form.name.trim() !== "" && missingRequired.length === 0 && tokenError === null;
+}
 
-  function switchStrategy(name: string) {
-    const s = strategies.find((x) => x.name === name);
-    set("routing_strategy", name);
-    setConfig(defaultConfig(s));
-  }
+/** RequiredStrategyHint 提示缺失的必填策略字段（新建/路由设置抽屉共用）。 */
+function RequiredStrategyHint({
+  strategy,
+  missing,
+}: {
+  strategy: RouterStrategy | undefined;
+  missing: RouterStrategyField[];
+}) {
+  const { t } = useI18n();
+  if (missing.length === 0) return null;
+  return (
+    <p className="text-xs text-amber-600" data-testid="service-model-required-hint">
+      {t("serviceModels.requiredFields", {
+        fields: missing.map((field) => strategyFieldTitle(t, strategy?.name ?? "", field)).join(", "),
+      })}
+    </p>
+  );
+}
+
+/**
+ * EditDrawer 只渲染模型自身信息与能力声明。
+ *
+ * 策略与候选上游由路由设置抽屉管理；这里不发 routing_strategy*，一次改名不会
+ * 把路由配置悄悄覆盖掉。name_key 只读派生，不随 PUT 回传。
+ */
+function EditDrawer({
+  model,
+  onClose,
+  onSaved,
+}: {
+  model: ServiceModel;
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+}) {
+  const { t } = useI18n();
+  const toast = useToast();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [form, setForm] = useState<ServiceModelInput>(() => formFrom(model));
+  const { tokenDraft, tokenError, setTokens } = useCapabilityInputs(model);
+
+  const set = <K extends keyof ServiceModelInput>(key: K, value: ServiceModelInput[K]) =>
+    setForm((f) => ({ ...f, [key]: value }));
+
+  const canSave = form.name.trim() !== "" && tokenError === null;
 
   async function save() {
-    let args: Record<string, unknown>;
-    try {
-      args = strategyArgs(activeStrategy, config);
-    } catch {
-      setError(t("serviceModels.strategyJsonInvalid"));
-      return;
-    }
     setSaving(true);
     setError(null);
     try {
-      const body: ServiceModelInput = { ...form, routing_strategy_args: JSON.stringify(args) };
-      if (model) {
-        await api("/admin/service-models/" + model.id, { method: "PUT", body: JSON.stringify(body) });
-      } else {
-        await api("/admin/service-models", { method: "POST", body: JSON.stringify(body) });
-      }
+      // PUT 是局部更新：明确不带 routing_strategy* 与只读 name_key。
+      const body = {
+        name: form.name,
+        display_name: form.display_name,
+        description: form.description,
+        enabled: form.enabled,
+        context_window: form.context_window,
+        max_output_tokens: form.max_output_tokens,
+        supports_image: form.supports_image,
+        effort_levels: form.effort_levels,
+      };
+      await api("/admin/service-models/" + model.id, { method: "PUT", body: JSON.stringify(body) });
       toast(t("common.saved"), "success");
       await onSaved();
     } catch (err) {
@@ -464,7 +567,7 @@ function ServiceModelDrawer({
   return (
     <Drawer
       open
-      title={model ? t("serviceModels.editTitle") : t("serviceModels.newTitle")}
+      title={t("serviceModels.editTitle")}
       onClose={onClose}
       footer={
         <div className="flex justify-end gap-2">
@@ -479,17 +582,6 @@ function ServiceModelDrawer({
     >
       <div className="space-y-4">
         {error ? <div className="rounded bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div> : null}
-        {missingRequired.length > 0 ? (
-          <p className="text-xs text-amber-600" data-testid="service-model-required-hint">
-            {t("serviceModels.requiredFields", {
-              fields: missingRequired
-                .map((field) =>
-                  strategyFieldTitle(t, activeStrategy?.name ?? form.routing_strategy, field),
-                )
-                .join(", "),
-            })}
-          </p>
-        ) : null}
 
         <Field label={t("serviceModels.name")} hint={t("serviceModels.nameHint")}>
           <Input
@@ -498,11 +590,9 @@ function ServiceModelDrawer({
             data-testid="service-model-name"
           />
         </Field>
-        {model ? (
-          <p className="-mt-2 text-xs text-slate-500">
-            {t("serviceModels.nameKey")}: <span className="font-mono">{model.name_key}</span>
-          </p>
-        ) : null}
+        <p className="-mt-2 text-xs text-slate-500">
+          {t("serviceModels.nameKey")}: <span className="font-mono">{model.name_key}</span>
+        </p>
 
         <Field label={t("serviceModels.displayName")} hint={t("serviceModels.displayNameHint")}>
           <Input
@@ -526,40 +616,351 @@ function ServiceModelDrawer({
           {t("serviceModels.enabled")}
         </label>
 
-        <Field
-          label={t("serviceModels.strategy")}
-          hint={
-            activeStrategy
-              ? strategyDescription(t, activeStrategy.name, activeStrategy.description)
-              : undefined
-          }
-        >
+        <div className="border-t border-line pt-4" data-testid="service-model-capabilities">
+          <div className="mb-2 text-sm font-medium text-slate-700">{t("serviceModels.capabilities")}</div>
+          <CapabilityFields
+            contextWindow={tokenDraft.contextWindow}
+            maxOutputTokens={tokenDraft.maxOutputTokens}
+            onTokens={(field, raw) => {
+              const parsed = setTokens(field, raw);
+              if (parsed !== null) {
+                set(field === "contextWindow" ? "context_window" : "max_output_tokens", parsed);
+              }
+            }}
+            error={tokenError}
+            supportsImage={form.supports_image ?? false}
+            onSupportsImage={(next) => set("supports_image", next)}
+            effortLevels={form.effort_levels ?? []}
+            onEffortLevels={(next) => set("effort_levels", next)}
+          />
+        </div>
+      </div>
+    </Drawer>
+  );
+}
+
+/** TargetRowDraft 是候选边表单行：字符串承接草稿，保存时再校验并转数字。 */
+type TargetRowDraft = {
+  provider_model_id: number;
+  scope: RouterScope;
+  scope_id: string;
+  priority: string;
+};
+
+/** TargetDraft 是校验通过、待提交的候选边。 */
+type TargetDraft = {
+  provider_model_id: number;
+  scope: RouterScope;
+  scope_id: number;
+  priority: number;
+};
+
+const emptyTargetRow: TargetRowDraft = { provider_model_id: 0, scope: "global", scope_id: "", priority: "0" };
+
+/** draftToTarget 按路由设置抽屉的同一口径校验一行草稿；非法时返回错误文案。 */
+function draftToTarget(row: TargetRowDraft, t: Translate): TargetDraft | string {
+  if (row.provider_model_id <= 0) return t("serviceModels.targetRequired");
+  // 作用域与 scope_id 必须成对合法：非 global 需要正整数 ID。
+  const scopeID = row.scope === "global" ? 0 : parseScopeID(row.scope_id);
+  if (scopeID === null) return t("serviceModels.scopeIdRequired");
+  const priority = parsePriority(row.priority);
+  if (priority === null) return t("model.positiveIntegerRequired");
+  return { provider_model_id: row.provider_model_id, scope: row.scope, scope_id: scopeID, priority };
+}
+
+/**
+ * TargetDraftEditor 是新建抽屉里的候选边区：内存草稿列表 + 新增区。
+ *
+ * 不即时写库——边要等服务创建成功拿到 id 后才能逐条 POST。新增区沿用路由设置
+ * 抽屉的 testid 与校验，保存时把每条草稿转成 TargetDraft。
+ */
+function TargetDraftEditor({
+  drafts,
+  onChange,
+}: {
+  drafts: TargetDraft[];
+  onChange: (next: TargetDraft[]) => void;
+}) {
+  const { t } = useI18n();
+  const [adding, setAdding] = useState<TargetRowDraft>(emptyTargetRow);
+  const [error, setError] = useState("");
+
+  const providers = useQuery({
+    queryKey: ["provider-models"],
+    queryFn: () => api<{ models: ProviderModel[] }>("/admin/provider-models"),
+  });
+  const credentials = useQuery({
+    queryKey: ["credentials"],
+    queryFn: () => api<{ credentials: Credential[] }>("/admin/credentials"),
+  });
+  const credentialName = useMemo(() => {
+    const map = new Map<number, string>();
+    (credentials.data?.credentials ?? []).forEach((c) => map.set(c.id, c.name));
+    return map;
+  }, [credentials.data]);
+  const providerNames = useMemo(() => {
+    const map = new Map<number, string>();
+    (providers.data?.models ?? []).forEach((m) => map.set(m.id, m.model_name || m.model_id));
+    return map;
+  }, [providers.data]);
+  const providerCredentialName = useMemo(() => {
+    const map = new Map<number, string>();
+    (providers.data?.models ?? []).forEach((m) => {
+      map.set(m.id, m.credential_id > 0 ? credentialName.get(m.credential_id) ?? "" : t("provider.noCredential"));
+    });
+    return map;
+  }, [providers.data, credentialName, t]);
+
+  function add() {
+    const parsed = draftToTarget(adding, t);
+    if (typeof parsed === "string") {
+      setError(parsed);
+      return;
+    }
+    setError("");
+    onChange([...drafts, parsed]);
+    setAdding(emptyTargetRow);
+  }
+
+  return (
+    <div className="space-y-3">
+      <p className="text-xs text-slate-500">{t("serviceModels.routingHint")}</p>
+      {drafts.length === 0 ? (
+        <p className="text-xs text-slate-500">{t("serviceModels.targetsEmpty")}</p>
+      ) : (
+        <div className="space-y-1">
+          {drafts.map((draft, index) => (
+            <div
+              key={index}
+              className="flex items-center justify-between gap-2 rounded border border-line px-2 py-1 text-sm"
+              data-testid={"new-target-row-" + index}
+            >
+              <span className="min-w-0 truncate">
+                {(providerNames.get(draft.provider_model_id) ?? "—") +
+                  (providerCredentialName.get(draft.provider_model_id)
+                    ? " · " + providerCredentialName.get(draft.provider_model_id)
+                    : "") +
+                  " · " +
+                  t(SCOPE_LABEL[draft.scope]) +
+                  (draft.scope === "global" ? "" : " #" + draft.scope_id) +
+                  " · " +
+                  draft.priority}
+              </span>
+              <Button
+                variant="ghost"
+                className="text-red-600"
+                onClick={() => onChange(drafts.filter((_, i) => i !== index))}
+                data-testid={"new-target-remove-" + index}
+              >
+                {t("common.delete")}
+              </Button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="space-y-2 rounded-lg border border-line p-3">
+        <div className="text-sm font-medium text-slate-700">{t("serviceModels.addTarget")}</div>
+        <Field label={t("serviceModels.target")}>
           <Select
-            value={form.routing_strategy}
-            data-testid="service-model-strategy"
-            onChange={(e) => switchStrategy(e.target.value)}
+            value={adding.provider_model_id}
+            data-testid="new-target-provider"
+            onChange={(e) => setAdding({ ...adding, provider_model_id: Number(e.target.value) })}
           >
-            {strategies.map((s) => (
-              <option key={s.name} value={s.name}>
-                {strategyTitle(t, s.name, s.title || s.name)}
-              </option>
-            ))}
+            <option value={0}>{t("common.select")}</option>
+            {(providers.data?.models ?? []).map((m) => {
+              const cred = providerCredentialName.get(m.id) ?? "";
+              return (
+                <option key={m.id} value={m.id}>
+                  {(m.model_name || m.model_id) + (cred ? " · " + cred : "") + " (#" + m.id + ")"}
+                </option>
+              );
+            })}
           </Select>
         </Field>
+        <div className="grid grid-cols-2 gap-2">
+          <Field label={t("scope.label")}>
+            <Select
+              value={adding.scope}
+              data-testid="new-target-scope"
+              onChange={(e) => setAdding({ ...adding, scope: e.target.value as RouterScope })}
+            >
+              {SCOPES.map((scope) => (
+                <option key={scope} value={scope}>
+                  {t(SCOPE_LABEL[scope])}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field label={t("scope.id")}>
+            <Input
+              type="number"
+              min={1}
+              value={adding.scope_id}
+              disabled={adding.scope === "global"}
+              data-testid="new-target-scope-id"
+              onChange={(e) => setAdding({ ...adding, scope_id: e.target.value })}
+            />
+          </Field>
+        </div>
+        <Field label={t("scope.priority")} hint={t("scope.priorityHint")}>
+          <Input
+            type="number"
+            value={adding.priority}
+            data-testid="new-target-priority"
+            onChange={(e) => setAdding({ ...adding, priority: e.target.value })}
+          />
+        </Field>
+        {error ? <ErrorText>{error}</ErrorText> : null}
+        <Button onClick={add} data-testid="new-target-add">
+          {t("serviceModels.addTarget")}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * NewServiceDrawer 新建一个下游名：一个表单配齐基础信息、策略与参数、候选边与能力声明。
+ *
+ * 候选边是内存草稿：保存时先 POST 创建下游名拿到 id，再按顺序 POST 每条候选边；
+ * 某条边失败就停下报错（服务本身已建好，后续保存不再重复 POST 服务）。
+ */
+function NewServiceDrawer({
+  strategies,
+  onClose,
+  onSaved,
+}: {
+  strategies: RouterStrategy[];
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+}) {
+  const { t } = useI18n();
+  const toast = useToast();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [form, setForm] = useState<ServiceModelInput>(() => emptyForm(strategies));
+  const [config, setConfig] = useState<Record<string, unknown>>(() => defaultConfig(defaultStrategy(strategies)));
+  const [drafts, setDrafts] = useState<TargetDraft[]>([]);
+  const { tokenDraft, tokenError, setTokens } = useCapabilityInputs(null);
+  // 建服务成功后记下 id：候选边重试时不再重复 POST 服务本身。
+  const [createdID, setCreatedID] = useState<number | null>(null);
+
+  const activeStrategy = strategies.find((s) => s.name === form.routing_strategy);
+  const set = <K extends keyof ServiceModelInput>(key: K, value: ServiceModelInput[K]) =>
+    setForm((f) => ({ ...f, [key]: value }));
+
+  const missingRequired = missingStrategyFields(activeStrategy, config);
+  const canSave = form.name.trim() !== "" && missingRequired.length === 0 && tokenError === null;
+
+  function switchStrategy(name: string) {
+    set("routing_strategy", name);
+    setConfig(defaultConfig(strategies.find((x) => x.name === name)));
+  }
+
+  async function save() {
+    let args: Record<string, unknown>;
+    try {
+      args = strategyArgs(activeStrategy, config);
+    } catch {
+      setError(t("serviceModels.strategyJsonInvalid"));
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      let id = createdID;
+      if (id === null) {
+        const body: ServiceModelInput = { ...form, routing_strategy_args: JSON.stringify(args) };
+        const created = await api<{ id: number }>("/admin/service-models", {
+          method: "POST",
+          body: JSON.stringify(body),
+        });
+        id = created.id;
+        setCreatedID(id);
+      }
+      for (const draft of drafts) {
+        await api("/admin/service-models/" + id + "/targets", {
+          method: "POST",
+          body: JSON.stringify({
+            provider_model_id: draft.provider_model_id,
+            scope: draft.scope,
+            scope_id: draft.scope_id,
+            priority: draft.priority,
+            enabled: true,
+          }),
+        });
+      }
+      toast(t("common.saved"), "success");
+      await onSaved();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Drawer
+      open
+      title={t("serviceModels.newTitle")}
+      onClose={onClose}
+      footer={
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" onClick={onClose} disabled={saving}>
+            {t("common.cancel")}
+          </Button>
+          <Button onClick={() => void save()} disabled={saving || !canSave} data-testid="service-model-save">
+            {t("common.save")}
+          </Button>
+        </div>
+      }
+    >
+      <div className="space-y-4">
+        {error ? <div className="rounded bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div> : null}
+        <RequiredStrategyHint strategy={activeStrategy} missing={missingRequired} />
+
+        <Field label={t("serviceModels.name")} hint={t("serviceModels.nameHint")}>
+          <Input
+            value={form.name}
+            onChange={(e) => set("name", e.target.value)}
+            data-testid="service-model-name"
+          />
+        </Field>
+
+        <Field label={t("serviceModels.displayName")} hint={t("serviceModels.displayNameHint")}>
+          <Input
+            value={form.display_name ?? ""}
+            onChange={(e) => set("display_name", e.target.value)}
+            data-testid="service-model-display-name"
+          />
+        </Field>
+
+        <Field label={t("serviceModels.description")}>
+          <Input value={form.description ?? ""} onChange={(e) => set("description", e.target.value)} />
+        </Field>
+
+        <label className="flex items-center gap-2 text-sm text-slate-700">
+          <input
+            type="checkbox"
+            checked={form.enabled ?? true}
+            onChange={(e) => set("enabled", e.target.checked)}
+            data-testid="service-model-form-enabled"
+          />
+          {t("serviceModels.enabled")}
+        </label>
+
+        <StrategyEditor
+          strategies={strategies}
+          strategyName={form.routing_strategy}
+          config={config}
+          onStrategyChange={switchStrategy}
+          onConfigChange={setConfig}
+        />
 
         <div className="border-t border-line pt-4">
-          <div className="mb-2 text-sm font-medium text-slate-700">{t("serviceModels.strategyConfig")}</div>
-          <div className="space-y-3">
-            {(activeStrategy?.fields ?? []).map((field) => (
-              <StrategyFieldInput
-                key={field.key}
-                strategyName={activeStrategy?.name ?? form.routing_strategy}
-                field={field}
-                value={config[field.key]}
-                onChange={(v) => setConfig((c) => ({ ...c, [field.key]: v }))}
-              />
-            ))}
-          </div>
+          <div className="mb-2 text-sm font-medium text-slate-700">{t("serviceModels.candidates")}</div>
+          <TargetDraftEditor drafts={drafts} onChange={setDrafts} />
         </div>
 
         <div className="border-t border-line pt-4">
@@ -567,7 +968,12 @@ function ServiceModelDrawer({
           <CapabilityFields
             contextWindow={tokenDraft.contextWindow}
             maxOutputTokens={tokenDraft.maxOutputTokens}
-            onTokens={setTokens}
+            onTokens={(field, raw) => {
+              const parsed = setTokens(field, raw);
+              if (parsed !== null) {
+                set(field === "contextWindow" ? "context_window" : "max_output_tokens", parsed);
+              }
+            }}
             error={tokenError}
             supportsImage={form.supports_image ?? false}
             onSupportsImage={(next) => set("supports_image", next)}
@@ -750,11 +1156,36 @@ function StrategyFieldInput({
   );
 }
 
-/** TargetsDrawer 管理这个下游名的候选上游关联边（作用域 + 优先级 + 启停）。 */
-function TargetsDrawer({ model, onClose }: { model: ServiceModel; onClose: () => void }) {
+/**
+ * RoutingDrawer（路由设置）管理这个下游名的路由配置：策略下拉 + 参数表单 +
+ * 候选上游关联边（作用域 / 优先级 / 启停）。
+ *
+ * 策略与参数由底部「保存」提交 PUT /admin/service-models/{id}；候选边仍是即时
+ * 增删改（与之前 TargetsDrawer 行为一致）。
+ */
+function RoutingDrawer({
+  model,
+  strategies,
+  onClose,
+  onSaved,
+}: {
+  model: ServiceModel;
+  strategies: RouterStrategy[];
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+}) {
   const { t } = useI18n();
   const toast = useToast();
   const client = useQueryClient();
+  const [saving, setSaving] = useState(false);
+  const [strategyError, setStrategyError] = useState<string | null>(null);
+  const [strategyName, setStrategyName] = useState(model.routing_strategy);
+  const [config, setConfig] = useState<Record<string, unknown>>(() =>
+    formConfig(
+      model.routing_strategy_args,
+      strategies.find((s) => s.name === model.routing_strategy),
+    ),
+  );
   // 新建边也用字符串承接 scope_id / priority：空格与 "128K" 式误输入不该变成 0。
   const [adding, setAdding] = useState<{
     provider_model_id: number;
@@ -802,6 +1233,39 @@ function TargetsDrawer({ model, onClose }: { model: ServiceModel; onClose: () =>
   async function refresh() {
     await client.invalidateQueries({ queryKey: ["service-model-targets", model.id] });
     await client.invalidateQueries({ queryKey: ["service-models"] });
+  }
+
+  const activeStrategy = strategies.find((s) => s.name === strategyName);
+  const missingRequired = missingStrategyFields(activeStrategy, config);
+  const canSaveStrategy = missingRequired.length === 0;
+
+  function switchStrategy(name: string) {
+    setStrategyName(name);
+    setConfig(defaultConfig(strategies.find((x) => x.name === name)));
+  }
+
+  async function saveStrategy() {
+    let args: Record<string, unknown>;
+    try {
+      args = strategyArgs(activeStrategy, config);
+    } catch {
+      setStrategyError(t("serviceModels.strategyJsonInvalid"));
+      return;
+    }
+    setSaving(true);
+    setStrategyError(null);
+    try {
+      await api("/admin/service-models/" + model.id, {
+        method: "PUT",
+        body: JSON.stringify({ routing_strategy: strategyName, routing_strategy_args: JSON.stringify(args) }),
+      });
+      toast(t("common.saved"), "success");
+      await onSaved();
+    } catch (err) {
+      setStrategyError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
   }
 
   async function add() {
@@ -1049,29 +1513,53 @@ function TargetsDrawer({ model, onClose }: { model: ServiceModel; onClose: () =>
   return (
     <Drawer
       open
-      title={t("serviceModels.targetsTitle", { name: model.name })}
+      title={t("serviceModels.routingTitle", { name: model.name })}
       onClose={onClose}
       footer={
-        <Button variant="secondary" onClick={onClose}>
-          {t("common.close")}
-        </Button>
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" onClick={onClose} disabled={saving}>
+            {t("common.close")}
+          </Button>
+          <Button
+            onClick={() => void saveStrategy()}
+            disabled={saving || !canSaveStrategy}
+            data-testid="service-model-save"
+          >
+            {t("common.save")}
+          </Button>
+        </div>
       }
     >
       <div className="space-y-4">
-        <p className="text-xs text-slate-500">{t("serviceModels.targetsHint")}</p>
+        {strategyError ? (
+          <div className="rounded bg-red-50 px-3 py-2 text-sm text-red-700">{strategyError}</div>
+        ) : null}
+        <RequiredStrategyHint strategy={activeStrategy} missing={missingRequired} />
 
-        {targets.isError ? (
-          <QueryError error={targets.error} onRetry={() => void targets.refetch()} />
-        ) : targets.isLoading ? (
-          <Spinner label={t("common.loading")} />
-        ) : (
-          <Table
-            columns={columns}
-            rows={targets.data?.targets ?? []}
-            rowKey={(row) => row.id}
-            empty={<EmptyState title={t("serviceModels.targetsEmpty")} />}
-          />
-        )}
+        <StrategyEditor
+          strategies={strategies}
+          strategyName={strategyName}
+          config={config}
+          onStrategyChange={switchStrategy}
+          onConfigChange={setConfig}
+        />
+
+        <div className="border-t border-line pt-4">
+          <p className="text-xs text-slate-500">{t("serviceModels.routingHint")}</p>
+
+          {targets.isError ? (
+            <QueryError error={targets.error} onRetry={() => void targets.refetch()} />
+          ) : targets.isLoading ? (
+            <Spinner label={t("common.loading")} />
+          ) : (
+            <Table
+              columns={columns}
+              rows={targets.data?.targets ?? []}
+              rowKey={(row) => row.id}
+              empty={<EmptyState title={t("serviceModels.targetsEmpty")} />}
+            />
+          )}
+        </div>
 
         <div className="space-y-2 rounded-lg border border-line p-3">
           <div className="text-sm font-medium text-slate-700">{t("serviceModels.addTarget")}</div>
