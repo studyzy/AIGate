@@ -36,7 +36,7 @@ func leastBusyCandidates(ids ...uint) []model.Candidate {
 	return out
 }
 
-// filterByUpstreamLimits 的口径与限流层一致：RPM 用量 +1、TPM 用量 +估算输入，
+// filterByUpstreamLimits 的口径与限流层一致：RPM 用量 +1、TPM 用量 +TPM 预留量，
 // 超过候选项限额才剔除；Limit=0 表示不限；全部超限返回空切片。
 func TestFilterByUpstreamLimits(t *testing.T) {
 	t.Run("removes candidates over RPM or TPM limits", func(t *testing.T) {
@@ -58,7 +58,7 @@ func TestFilterByUpstreamLimits(t *testing.T) {
 		}
 	})
 
-	t.Run("estimated input tokens scale the TPM check", func(t *testing.T) {
+	t.Run("TPM reserve tokens scale the TPM check", func(t *testing.T) {
 		candidates := []model.Candidate{{ProviderModelID: 1, TPMLimit: 10}}
 		atLimit := map[uint]CandidateRuntime{1: {TPM: 5}}
 		// 5+5=10 不超限（边界保留）。
@@ -195,7 +195,7 @@ func TestLeastBusySelect(t *testing.T) {
 				{ProviderModelID: 2, TPMLimit: 10},
 				{ProviderModelID: 3},
 			},
-			Request: RequestShape{EstimatedInputTokens: 5},
+			Request: RequestShape{TPMReserveTokens: 5},
 			Runtime: map[uint]CandidateRuntime{
 				1: {Inflight: 0, RPM: 5}, // 最闲但 RPM 5+1>5，必须剔除
 				2: {Inflight: 1, TPM: 5}, // TPM 5+5=10 恰在限额内，保留
@@ -214,8 +214,8 @@ func TestLeastBusySelect(t *testing.T) {
 			t.Fatalf("detail inflight = %v, want 1", got)
 		}
 
-		// 估算输入升到 6：TPM 5+6=11>10，候选 2 也被剔除，只剩候选 3。
-		in.Request.EstimatedInputTokens = 6
+		// TPM 预留量升到 6：TPM 5+6=11>10，候选 2 也被剔除，只剩候选 3。
+		in.Request.TPMReserveTokens = 6
 		in.Runtime = map[uint]CandidateRuntime{
 			1: {Inflight: 0, RPM: 5},
 			2: {Inflight: 1, TPM: 5},
@@ -234,7 +234,7 @@ func TestLeastBusySelect(t *testing.T) {
 				{ProviderModelID: 1, RPMLimit: 1},
 				{ProviderModelID: 2, TPMLimit: 10},
 			},
-			Request: RequestShape{EstimatedInputTokens: 10},
+			Request: RequestShape{TPMReserveTokens: 10},
 			Runtime: map[uint]CandidateRuntime{
 				1: {RPM: 1},
 				2: {TPM: 10},

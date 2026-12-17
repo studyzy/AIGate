@@ -14,7 +14,7 @@
 package proxy
 
 // 本文件钉住策略层的运行态接入：fetchRuntime 的按需快照合并、selectCandidate 的冷却过滤
-// 与 RouteInput 透传、请求形态的流式/输入估算，以及 Preview 的 Runtime/RandIntn 注入。
+// 与 RouteInput 透传、请求形态的流式/TPM 预留，以及 Preview 的 Runtime/RandIntn 注入。
 // 5 个新策略尚未实现：按预检裁决只用 decision 与测试内的 RuntimeAware 桩，不引用具体新策略。
 
 import (
@@ -456,7 +456,7 @@ func TestRandIntn(t *testing.T) {
 	}
 }
 
-// requestShape 填 Streaming 与 EstimatedInputTokens，并安全处理非 bool 的 stream。
+// requestShape 填 Streaming 与 TPMReserveTokens（输入估算 + 输出预留），并安全处理非 bool 的 stream。
 func TestRequestShapeStreaming(t *testing.T) {
 	msg := []any{map[string]any{"role": "user", "content": "please explain runtime routing"}}
 	body := map[string]any{"stream": true, "messages": msg}
@@ -464,11 +464,11 @@ func TestRequestShapeStreaming(t *testing.T) {
 	if !shape.Streaming {
 		t.Fatal("Streaming = false, want true for stream=true")
 	}
-	if shape.EstimatedInputTokens <= 0 {
-		t.Fatalf("EstimatedInputTokens = %d, want > 0", shape.EstimatedInputTokens)
+	if want := int(reserveTokens(body)); shape.TPMReserveTokens != want {
+		t.Fatalf("TPMReserveTokens = %d, want %d (input estimate + output reserve)", shape.TPMReserveTokens, want)
 	}
-	if want := estimateInputTokens(body); shape.EstimatedInputTokens != want {
-		t.Fatalf("EstimatedInputTokens = %d, want %d (same estimate as output budget)", shape.EstimatedInputTokens, want)
+	if shape.TPMReserveTokens <= estimateInputTokens(body) {
+		t.Fatalf("TPMReserveTokens = %d, want > estimated input %d", shape.TPMReserveTokens, estimateInputTokens(body))
 	}
 
 	cases := []struct {
@@ -486,8 +486,8 @@ func TestRequestShapeStreaming(t *testing.T) {
 			if got.Streaming != tc.want {
 				t.Fatalf("Streaming = %v, want %v", got.Streaming, tc.want)
 			}
-			if got.EstimatedInputTokens <= 0 {
-				t.Fatalf("EstimatedInputTokens = %d, want > 0", got.EstimatedInputTokens)
+			if got.TPMReserveTokens <= 0 {
+				t.Fatalf("TPMReserveTokens = %d, want > 0", got.TPMReserveTokens)
 			}
 		})
 	}
@@ -557,6 +557,18 @@ func TestPreviewRuntime(t *testing.T) {
 		strategiesMu.Unlock()
 	})
 	store, svcID, keyID, pmID := newPreviewFixture(t, previewTestStrategy.Name())
+	// 预览没有准入/限流上下文：密钥与密钥模型上限按 0 处理，只有候选上游 TPM 上限参与封顶。
+	// 把密钥与密钥模型上限设得更小，验证预览预留量仍由候选上限决定。
+	if _, err := store.UpdateProviderModel(context.Background(), pmID, map[string]any{"tpm_limit": 500}); err != nil {
+		t.Fatalf("set candidate tpm limit: %v", err)
+	}
+	if _, err := store.UpdateAPIKey(context.Background(), keyID, map[string]any{"tpm_limit": 10}); err != nil {
+		t.Fatalf("set key tpm limit: %v", err)
+	}
+	if err := store.ReplaceAPIKeyModelRateLimits(context.Background(), keyID,
+		[]model.APIKeyModelRateLimit{{ServiceModelID: svcID, TPMLimit: 20}}); err != nil {
+		t.Fatalf("set key model tpm limit: %v", err)
+	}
 
 	metrics := &stubMetrics{states: map[uint]routemetrics.State{
 		pmID: {Inflight: 4, TTFT: []int64{50}, Total: []int64{120}},
@@ -578,10 +590,12 @@ func TestPreviewRuntime(t *testing.T) {
 	t.Cleanup(func() { previewRandIntn = oldRand })
 	previewTestStrategy.reset()
 
-	out, err := h.Preview(context.Background(), svcID, keyID, map[string]any{
-		"stream":   true,
-		"messages": []any{map[string]any{"role": "user", "content": "hello preview"}},
-	})
+	previewBody := map[string]any{
+		"stream":     true,
+		"messages":   []any{map[string]any{"role": "user", "content": "hello preview"}},
+		"max_tokens": float64(4096),
+	}
+	out, err := h.Preview(context.Background(), svcID, keyID, previewBody)
 	if err != nil {
 		t.Fatalf("Preview: %v", err)
 	}
@@ -612,8 +626,9 @@ func TestPreviewRuntime(t *testing.T) {
 	if !in.Request.Streaming {
 		t.Fatal("strategy Request.Streaming = false, want true")
 	}
-	if in.Request.EstimatedInputTokens <= 0 {
-		t.Fatalf("strategy Request.EstimatedInputTokens = %d, want > 0", in.Request.EstimatedInputTokens)
+	if want := int(reserveTokens(previewBody, 500)); in.Request.TPMReserveTokens != want {
+		t.Fatalf("strategy Request.TPMReserveTokens = %d, want %d (candidate limit only, key/key-model limits 0)",
+			in.Request.TPMReserveTokens, want)
 	}
 	if metrics.callCount() != 1 || usage.callCount() != 1 {
 		t.Fatalf("preview snapshots = metrics %d usage %d, want 1 each",

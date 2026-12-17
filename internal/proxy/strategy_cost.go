@@ -61,7 +61,7 @@ func (costBasedStrategy) Select(
 	if len(in.Candidates) == 1 {
 		return RouteResult{ProviderModelID: in.Candidates[0].ProviderModelID, Cause: string(causeSingleCandidate)}, nil
 	}
-	eligible := filterByUpstreamLimits(in.Candidates, in.Runtime, in.Request.EstimatedInputTokens)
+	eligible := filterByUpstreamLimits(in.Candidates, in.Runtime, in.Request.TPMReserveTokens)
 	if len(eligible) == 0 {
 		return RouteResult{}, errNoCandidateWithinLimits
 	}

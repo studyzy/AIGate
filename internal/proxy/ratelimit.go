@@ -294,6 +294,48 @@ func reserveTokens(reqBody map[string]any, tpmLimits ...int) int64 {
 	return reserved
 }
 
+// lookupKeyModelRateLimit 读取密钥 × 下游模型的限流行；读取失败按「该模型未配置限流」处理，
+// 只告警不阻断请求。准入阶段与路由策略 TPM 预留计算共用同一口径。
+func (h *Handler) lookupKeyModelRateLimit(ctx context.Context, keyID, serviceModelID uint) *model.APIKeyModelRateLimit {
+	row, err := h.store.GetAPIKeyModelRateLimit(ctx, keyID, serviceModelID)
+	if err != nil {
+		slog.Warn("lookup key model rate limit failed",
+			"error", err, "key_id", keyID, "service_model_id", serviceModelID)
+		return nil
+	}
+	return row
+}
+
+// reserveTokenLimits 汇集 TPM 预留量参考的上限：密钥整体、密钥模型限流、选中上游与全部候选上游。
+// selectedTPM 由调用方显式传入；路由预过滤阶段尚无选中项时传 0（选中候选的上限已包含在
+// candidates 中），保证与准入阶段使用同一组上限。
+func reserveTokenLimits(
+	keyTPM, selectedTPM int, row *model.APIKeyModelRateLimit, candidates []model.Candidate,
+) []int {
+	limits := make([]int, 0, 4+len(candidates))
+	limits = append(limits, keyTPM, selectedTPM)
+	if row != nil {
+		limits = append(limits, row.TPMLimit)
+	}
+	for _, c := range candidates {
+		limits = append(limits, c.TPMLimit)
+	}
+	return limits
+}
+
+// routingTPMReserve 计算路由策略 TPM 预过滤使用的预留量，口径与准入阶段完全一致：
+// 输入估算 + 输出预留，以密钥整体 TPM、密钥模型限流 TPM 与全部候选上游 TPM 的最小正上限封顶。
+func (h *Handler) routingTPMReserve(
+	ctx context.Context,
+	key *model.APIKey,
+	serviceModelID uint,
+	candidates []model.Candidate,
+	reqBody map[string]any,
+) int64 {
+	row := h.lookupKeyModelRateLimit(ctx, key.ID, serviceModelID)
+	return reserveTokens(reqBody, reserveTokenLimits(key.TPMLimit, 0, row, candidates)...)
+}
+
 // rateLimitMessage 按命中的 scope 类别与维度生成对外英文文案。
 func rateLimitMessage(class string, kind ratelimit.Kind) string {
 	switch class {
@@ -340,22 +382,11 @@ func (h *Handler) admitKeyRateLimit(
 	if h.rateLimiter == nil {
 		return st, true
 	}
-	row, err := h.store.GetAPIKeyModelRateLimit(r.Context(), key.ID, resolved.ServiceModelID)
-	if err != nil {
-		// 按模型配置读取失败视为「该模型未配置限流」，不阻断请求。
-		slog.Warn("lookup key model rate limit failed",
-			"error", err, "key_id", key.ID, "service_model_id", resolved.ServiceModelID)
-		row = nil
-	}
+	// 按模型配置读取失败视为「该模型未配置限流」，不阻断请求。
+	row := h.lookupKeyModelRateLimit(r.Context(), key.ID, resolved.ServiceModelID)
 	// 预留量取本次请求可触达的全部 TPM 上限最小值（密钥、密钥模型、选中上游、候选上游）。
-	limits := []int{key.TPMLimit, resolved.TPMLimit}
-	if row != nil {
-		limits = append(limits, row.TPMLimit)
-	}
-	for _, c := range resolved.Candidates {
-		limits = append(limits, c.TPMLimit)
-	}
-	st.setReserved(reserveTokens(reqBody, limits...))
+	st.setReserved(reserveTokens(reqBody,
+		reserveTokenLimits(key.TPMLimit, resolved.TPMLimit, row, resolved.Candidates)...))
 	scopes := keyScopes(key, row, resolved.ServiceModelID)
 	if len(scopes) == 0 {
 		return st, true

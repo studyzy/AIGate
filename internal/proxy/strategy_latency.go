@@ -178,7 +178,7 @@ func (latencyStrategy) Select(
 	_ context.Context, raw json.RawMessage, in RouteInput, _ StrategyDeps,
 ) (RouteResult, error) {
 	cfg := parseLatencyConfig(raw)
-	eligible := filterByUpstreamLimits(in.Candidates, in.Runtime, in.Request.EstimatedInputTokens)
+	eligible := filterByUpstreamLimits(in.Candidates, in.Runtime, in.Request.TPMReserveTokens)
 	if len(eligible) == 0 {
 		return RouteResult{}, errNoCandidateWithinLimits
 	}

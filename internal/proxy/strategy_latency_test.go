@@ -401,7 +401,7 @@ func TestLatencySelect(t *testing.T) {
 				{ProviderModelID: 3, TPMLimit: 10},
 				{ProviderModelID: 4, TPMLimit: 10},
 			},
-			Request: RequestShape{Streaming: true, EstimatedInputTokens: 6},
+			Request: RequestShape{Streaming: true, TPMReserveTokens: 6},
 			Runtime: map[uint]CandidateRuntime{
 				1: {RPM: 5, TTFT: []int64{1}},  // RPM 5+1>5：剔除（最低延迟也不能选）
 				2: {TTFT: []int64{30}},         // 保留
@@ -421,8 +421,8 @@ func TestLatencySelect(t *testing.T) {
 			t.Fatalf("avg_latency_ms = %v, want 30", got)
 		}
 
-		// 估算输入升到 8：候选 3 的 TPM 3+8=11>10 也超限，只剩候选 2。
-		in.Request.EstimatedInputTokens = 8
+		// TPM 预留量升到 8：候选 3 的 TPM 3+8=11>10 也超限，只剩候选 2。
+		in.Request.TPMReserveTokens = 8
 		in.RandIntn = func(int) int {
 			t.Fatal("RandIntn must not be called with one eligible candidate")
 			return 0
@@ -439,7 +439,7 @@ func TestLatencySelect(t *testing.T) {
 				{ProviderModelID: 1, RPMLimit: 1},
 				{ProviderModelID: 2, TPMLimit: 10},
 			},
-			Request: RequestShape{EstimatedInputTokens: 10},
+			Request: RequestShape{TPMReserveTokens: 10},
 			Runtime: map[uint]CandidateRuntime{
 				1: {RPM: 1, Total: []int64{1}},
 				2: {TPM: 10, Total: []int64{2}},

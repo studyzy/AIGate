@@ -51,8 +51,10 @@ type RequestShape struct {
 	HasComplexShape bool
 	// Streaming 表示请求要求流式响应（stream=true）。
 	Streaming bool
-	// EstimatedInputTokens 是估算输入 token 数，用于策略的限额过滤。
-	EstimatedInputTokens int
+	// TPMReserveTokens 是本次请求在 TPM 限额判定里的预留 token 数：与限流准入/强制
+	// 完全同一口径（输入估算 + 输出预留，以密钥/密钥模型/候选上游的最小正 TPM 上限封顶，
+	// 至少 1）。策略的 TPM 预过滤用它与 Runtime.TPM 比较：used + TPMReserveTokens > limit。
+	TPMReserveTokens int
 }
 
 // CandidateRuntime 是策略可见的运行态快照：合并 routemetrics（inflight/延迟/冷却）

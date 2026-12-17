@@ -29,12 +29,13 @@ import (
 var errNoCandidateWithinLimits = errors.New("no candidate within upstream rate limits")
 
 // runtimeLimitExceeded 报告候选是否已超过上游 RPM/TPM 限额（Limit=0 表示不限）。
-// 判据与限流层的 used + inc > limit 一致：RPM 本次请求加 1，TPM 本次请求加估算输入 token。
-func runtimeLimitExceeded(c model.Candidate, rt CandidateRuntime, estInput int) bool {
+// 判据与限流层的 used + inc > limit 一致：RPM 本次请求加 1，TPM 本次请求加限流准入
+// 实际使用的预留量（输入估算 + 输出预留，按最小生效 TPM 上限封顶，见 reserveTokens）。
+func runtimeLimitExceeded(c model.Candidate, rt CandidateRuntime, tpmReserve int) bool {
 	if c.RPMLimit > 0 && rt.RPM+1 > int64(c.RPMLimit) {
 		return true
 	}
-	if c.TPMLimit > 0 && rt.TPM+int64(estInput) > int64(c.TPMLimit) {
+	if c.TPMLimit > 0 && rt.TPM+int64(tpmReserve) > int64(c.TPMLimit) {
 		return true
 	}
 	return false
@@ -42,11 +43,11 @@ func runtimeLimitExceeded(c model.Candidate, rt CandidateRuntime, estInput int) 
 
 // filterByUpstreamLimits 过滤掉已超上游限额的候选，保持输入顺序。
 func filterByUpstreamLimits(
-	candidates []model.Candidate, runtime map[uint]CandidateRuntime, estInput int,
+	candidates []model.Candidate, runtime map[uint]CandidateRuntime, tpmReserve int,
 ) []model.Candidate {
 	out := make([]model.Candidate, 0, len(candidates))
 	for _, c := range candidates {
-		if runtimeLimitExceeded(c, runtime[c.ProviderModelID], estInput) {
+		if runtimeLimitExceeded(c, runtime[c.ProviderModelID], tpmReserve) {
 			continue
 		}
 		out = append(out, c)

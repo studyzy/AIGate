@@ -235,7 +235,7 @@ func TestCostBasedSelect(t *testing.T) {
 				{ProviderModelID: 3},
 				{ProviderModelID: 4, TPMLimit: 10},
 			},
-			Request: RequestShape{EstimatedInputTokens: 5},
+			Request: RequestShape{TPMReserveTokens: 5},
 			Runtime: map[uint]CandidateRuntime{
 				1: {RPM: 5}, // RPM 5+1=6>5：剔除，即使最便宜也不取价
 				2: {TPM: 6}, // TPM 6+5=11>10：剔除
@@ -287,7 +287,7 @@ func TestCostBasedSelect(t *testing.T) {
 				{ProviderModelID: 1, RPMLimit: 1},
 				{ProviderModelID: 2, TPMLimit: 10},
 			},
-			Request: RequestShape{EstimatedInputTokens: 5},
+			Request: RequestShape{TPMReserveTokens: 5},
 			Runtime: map[uint]CandidateRuntime{
 				1: {RPM: 1},
 				2: {TPM: 6},

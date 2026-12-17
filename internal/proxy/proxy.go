@@ -643,6 +643,11 @@ func (h *Handler) resolveAndCheckQuota(
 		return nil, false
 	}
 	shape := requestShape(reqBody)
+	// 运行态策略的 TPM 预过滤必须与准入/强制使用同一预留量：这里用实际的密钥、密钥模型
+	// 限流与全部候选 TPM 上限计算（只有 RuntimeAware 策略会读取 Request.TPMReserveTokens）。
+	if strategyUsesRuntime(strategy) {
+		shape.TPMReserveTokens = int(h.routingTPMReserve(ctx, key, svc.ID, candidates, reqBody))
+	}
 	chosen, result := selectCandidate(ctx, strategy, jsonRaw(svc.RoutingStrategyArgs), RouteInput{
 		ServiceModel: svc,
 		Candidates:   candidates,
@@ -686,7 +691,6 @@ func (h *Handler) resolveAndCheckQuota(
 	res.ServiceModelID = svc.ID
 	res.ServiceModelName = svc.Name
 	res.Candidates = candidates
-	res.EstimatedInputTokens = shape.EstimatedInputTokens
 
 	slog.Debug("service model routing decision",
 		"key_id", key.ID, "service_model_id", svc.ID, "provider_model_id", res.ProviderModelID,

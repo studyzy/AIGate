@@ -57,7 +57,7 @@ func TestSimpleShuffleWeightsFromRoutingInstanceArgs(t *testing.T) {
 			t.Run(fmt.Sprintf("pick=%d", tc.pick), func(t *testing.T) {
 				in := RouteInput{
 					Candidates: shuffleCandidates(1, 2, 3),
-					Request:    RequestShape{EstimatedInputTokens: 10},
+					Request:    RequestShape{TPMReserveTokens: 10},
 					RandIntn: func(n int) int {
 						if n != 10 {
 							t.Fatalf("total weight = %d, want 10 (1+3+default 6)", n)
@@ -175,7 +175,7 @@ func TestSimpleShuffleSingleCandidateShortCircuits(t *testing.T) {
 				{ProviderModelID: 2},
 				{ProviderModelID: 3, TPMLimit: 10},
 			},
-			Request: RequestShape{EstimatedInputTokens: 10},
+			Request: RequestShape{TPMReserveTokens: 10},
 			Runtime: map[uint]CandidateRuntime{
 				1: {RPM: 5},
 				3: {TPM: 10},
@@ -199,7 +199,7 @@ func TestSimpleShuffleFiltersUpstreamLimitsBeforeWeighting(t *testing.T) {
 				{ProviderModelID: 2},
 				{ProviderModelID: 3},
 			},
-			Request: RequestShape{EstimatedInputTokens: 10},
+			Request: RequestShape{TPMReserveTokens: 10},
 			Runtime: map[uint]CandidateRuntime{1: {RPM: 5}},
 			RandIntn: func(n int) int {
 				if n != 2 {
@@ -223,7 +223,7 @@ func TestSimpleShuffleFiltersUpstreamLimitsBeforeWeighting(t *testing.T) {
 		// RPM 4+1=5、TPM 5+5=10 均不超限：两个候选都保留，权重各 1，随机总数 2。
 		in := RouteInput{
 			Candidates: candidates,
-			Request:    RequestShape{EstimatedInputTokens: 5},
+			Request:    RequestShape{TPMReserveTokens: 5},
 			Runtime:    map[uint]CandidateRuntime{1: {RPM: 4, TPM: 5}},
 			RandIntn: func(n int) int {
 				if n != 2 {
@@ -250,7 +250,7 @@ func TestSimpleShuffleFiltersUpstreamLimitsBeforeWeighting(t *testing.T) {
 
 		// TPM 5+6=11>10：同样剔除候选 1。
 		in.Runtime = map[uint]CandidateRuntime{1: {RPM: 4, TPM: 5}}
-		in.Request.EstimatedInputTokens = 6
+		in.Request.TPMReserveTokens = 6
 		res, err = s.Select(context.Background(), json.RawMessage(`{}`), in, StrategyDeps{})
 		if err != nil || res.ProviderModelID != 2 || res.Cause != "single_candidate" {
 			t.Fatalf("TPM over limit result=%+v err=%v, want id=2 cause=single_candidate", res, err)
@@ -260,7 +260,7 @@ func TestSimpleShuffleFiltersUpstreamLimitsBeforeWeighting(t *testing.T) {
 	t.Run("zero limits mean unlimited", func(t *testing.T) {
 		in := RouteInput{
 			Candidates: []model.Candidate{{ProviderModelID: 1}, {ProviderModelID: 2}},
-			Request:    RequestShape{EstimatedInputTokens: 10},
+			Request:    RequestShape{TPMReserveTokens: 10},
 			Runtime:    map[uint]CandidateRuntime{1: {RPM: 1 << 30, TPM: 1 << 40}},
 			RandIntn: func(n int) int {
 				if n != 2 {
@@ -281,7 +281,7 @@ func TestSimpleShuffleFiltersUpstreamLimitsBeforeWeighting(t *testing.T) {
 				{ProviderModelID: 1, RPMLimit: 1},
 				{ProviderModelID: 2, TPMLimit: 100},
 			},
-			Request: RequestShape{EstimatedInputTokens: 10},
+			Request: RequestShape{TPMReserveTokens: 10},
 			Runtime: map[uint]CandidateRuntime{
 				1: {RPM: 1},
 				2: {TPM: 100},

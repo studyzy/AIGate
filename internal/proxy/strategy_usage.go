@@ -59,7 +59,7 @@ func (usageBasedStrategy) ValidateConfig(_ context.Context, raw string) (json.Ra
 func (usageBasedStrategy) Select(
 	_ context.Context, _ json.RawMessage, in RouteInput, _ StrategyDeps,
 ) (RouteResult, error) {
-	eligible := filterByUpstreamLimits(in.Candidates, in.Runtime, in.Request.EstimatedInputTokens)
+	eligible := filterByUpstreamLimits(in.Candidates, in.Runtime, in.Request.TPMReserveTokens)
 	if len(eligible) == 0 {
 		return RouteResult{}, errNoCandidateWithinLimits
 	}

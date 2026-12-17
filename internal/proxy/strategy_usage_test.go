@@ -14,7 +14,7 @@
 package proxy
 
 // 本文件用同包白盒测试钉住 usage-based 策略：
-// 超限过滤（RPM/TPM 边界、估算输入影响 TPM 边界）、按 Runtime[id].TPM 取最低并列随机、
+// 超限过滤（RPM/TPM 边界、TPM 预留量影响边界）、按 Runtime[id].TPM 取最低并列随机、
 // RPM 只参与过滤不参与选择、单候选短路、全部超限/空候选错误、缺失 Runtime 按 0 TPM、
 // 空配置校验（含字面量 null）、冷却交给 selectCandidate、Describe 字段与 RuntimeAware 标记。
 
@@ -194,7 +194,7 @@ func TestUsageBasedSelect(t *testing.T) {
 				{ProviderModelID: 4, TPMLimit: 10},
 				{ProviderModelID: 5, RPMLimit: 5},
 			},
-			Request: RequestShape{EstimatedInputTokens: 5},
+			Request: RequestShape{TPMReserveTokens: 5},
 			Runtime: map[uint]CandidateRuntime{
 				1: {TPM: 0, RPM: 5}, // RPM 5+1=6>5：剔除（TPM 最低也不能选）
 				2: {TPM: 4, RPM: 0}, // TPM 4+5=9<=10：保留
@@ -219,13 +219,13 @@ func TestUsageBasedSelect(t *testing.T) {
 		}
 	})
 
-	t.Run("estimated input tokens shift the TPM filter boundary", func(t *testing.T) {
+	t.Run("TPM reserve tokens shift the TPM filter boundary", func(t *testing.T) {
 		in := RouteInput{
 			Candidates: []model.Candidate{
 				{ProviderModelID: 1, TPMLimit: 10},
 				{ProviderModelID: 2},
 			},
-			Request: RequestShape{EstimatedInputTokens: 5},
+			Request: RequestShape{TPMReserveTokens: 5},
 			Runtime: map[uint]CandidateRuntime{
 				1: {TPM: 5},
 				2: {TPM: 6},
@@ -240,8 +240,8 @@ func TestUsageBasedSelect(t *testing.T) {
 			t.Fatalf("at boundary: detail tpm = %v, want int64(5)", got)
 		}
 
-		// 估算输入升到 6：候选 1 的 5+6=11>10 超限，只剩候选 2。
-		in.Request.EstimatedInputTokens = 6
+		// TPM 预留量升到 6：候选 1 的 5+6=11>10 超限，只剩候选 2。
+		in.Request.TPMReserveTokens = 6
 		in.RandIntn = func(int) int {
 			t.Fatal("RandIntn must not be called with one eligible candidate")
 			return 0
@@ -314,7 +314,7 @@ func TestUsageBasedSelect(t *testing.T) {
 				{ProviderModelID: 1, RPMLimit: 1},
 				{ProviderModelID: 2, TPMLimit: 10},
 			},
-			Request: RequestShape{EstimatedInputTokens: 1},
+			Request: RequestShape{TPMReserveTokens: 1},
 			Runtime: map[uint]CandidateRuntime{
 				1: {RPM: 1},
 				2: {TPM: 10},

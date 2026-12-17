@@ -362,14 +362,14 @@ func requestShape(reqBody map[string]any) RequestShape {
 	}
 	streaming, _ := reqBody["stream"].(bool)
 	return RequestShape{
-		SystemPrompt:         systemPromptText(reqBody),
-		LastUser:             lastUser,
-		TotalChars:           total,
-		MessageCount:         msgCount,
-		HasTools:             hasTools(reqBody),
-		HasComplexShape:      hasComplexShape(reqBody),
-		Streaming:            streaming,
-		EstimatedInputTokens: estimateInputTokens(reqBody),
+		SystemPrompt:     systemPromptText(reqBody),
+		LastUser:         lastUser,
+		TotalChars:       total,
+		MessageCount:     msgCount,
+		HasTools:         hasTools(reqBody),
+		HasComplexShape:  hasComplexShape(reqBody),
+		Streaming:        streaming,
+		TPMReserveTokens: int(reserveTokens(reqBody)),
 	}
 }
 

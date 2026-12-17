@@ -186,7 +186,7 @@ func (shuffleStrategy) Select(
 		return RouteResult{}, errNoCandidateWithinLimits
 	}
 	cfg := parseShuffleConfig(raw)
-	eligible := filterByUpstreamLimits(in.Candidates, in.Runtime, in.Request.EstimatedInputTokens)
+	eligible := filterByUpstreamLimits(in.Candidates, in.Runtime, in.Request.TPMReserveTokens)
 	if len(eligible) == 0 {
 		return RouteResult{}, errNoCandidateWithinLimits
 	}
