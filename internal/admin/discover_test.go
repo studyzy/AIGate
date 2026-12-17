@@ -208,6 +208,47 @@ func TestDiscoverModels_ModelInfo(t *testing.T) {
 	}
 }
 
+// TestDiscoverModels_Mode 覆盖 LiteLLM 形状的 mode 随 model_info 下发：
+// chat/embedding/decisions 原样保留，evaluation 归一为 decisions，未知 mode 不出现在响应里。
+func TestDiscoverModels_Mode(t *testing.T) {
+	allowPrivateUpstreamsForTest(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[` +
+			`{"id":"deepseek-flash","mode":"chat","max_input_tokens":524288},` +
+			`{"id":"Qwen3-Embedding-8B","mode":"embedding"},` +
+			`{"id":"laya-rl-agent","mode":"decisions"},` +
+			`{"id":"eval","mode":"evaluation"},` +
+			`{"id":"auto-router"},` +
+			`{"id":"weird","mode":"weird"}]}`))
+	}))
+	t.Cleanup(upstream.Close)
+
+	srv, _, adminToken := newAdminServer(t)
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/provider-models/discover", adminToken, map[string]any{
+		"model_type": "openai-completions",
+		"url":        upstream.URL + "/v1",
+		"api_key":    "sk-inline",
+	})
+	assertStatus(t, status, http.StatusOK, body)
+	got := mustDecode[discoverResp](t, body)
+	if !got.OK || len(got.Models) != 6 {
+		t.Fatalf("unexpected result: %+v", got)
+	}
+	assertModelInfoAligned(t, got)
+	want := []any{"chat", "embedding", "decisions", "decisions", nil, nil}
+	for i, mode := range want {
+		if got.ModelInfo[i]["mode"] != mode {
+			t.Fatalf("model_info[%d].mode = %v, want %v", i, got.ModelInfo[i]["mode"], mode)
+		}
+	}
+	for _, i := range []int{4, 5} {
+		if _, present := got.ModelInfo[i]["mode"]; present {
+			t.Fatalf("model_info[%d] should omit mode, got %+v", i, got.ModelInfo[i])
+		}
+	}
+}
+
 // TestDiscoverModels_ModelInfoOmittedForOldShape 覆盖老形状下 model_info 只带 id。
 func TestDiscoverModels_ModelInfoOmittedForOldShape(t *testing.T) {
 	allowPrivateUpstreamsForTest(t)

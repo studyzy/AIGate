@@ -183,6 +183,36 @@ func (s *Store) ListAIModelTargets(ctx context.Context, routerID uint) ([]AIMode
 	return rows, nil
 }
 
+// ServiceModelProtocols 批量返回每个下游服务模型（down 行）候选上游的 protocol_type 列表
+// （去重，键为下游模型 ID，值为协议名）。
+//
+// 只沿 ai_model_targets 的一条边取 up 行的 protocol_type：down 候选（递归路由）不承载协议族，
+// 不计入；没有候选边或候选全部为 down 行的下游模型对应空切片（调用方按 chat 兜底）。
+// 一次查询完成，不按行 N+1。
+func (s *Store) ServiceModelProtocols(ctx context.Context, serviceModelIDs []uint) (map[uint][]string, error) {
+	out := make(map[uint][]string, len(serviceModelIDs))
+	if len(serviceModelIDs) == 0 {
+		return out, nil
+	}
+	type row struct {
+		RouterID     uint
+		ProtocolType string
+	}
+	var rows []row
+	if err := s.db.WithContext(ctx).
+		Table("ai_model_targets").
+		Joins("JOIN ai_model ON ai_model.id = ai_model_targets.upstream_id").
+		Where("ai_model_targets.router_id IN ? AND ai_model.model_type = ?", serviceModelIDs, AIModelKindUp).
+		Distinct("ai_model_targets.router_id", "ai_model.protocol_type").
+		Scan(&rows).Error; err != nil {
+		return nil, fmt.Errorf("list service model protocols: %w", err)
+	}
+	for _, r := range rows {
+		out[r.RouterID] = append(out[r.RouterID], r.ProtocolType)
+	}
+	return out, nil
+}
+
 // matchTargetsSelect 是 MatchTargets 的候选字段投影：
 // down 行的 protocol_type 为空串，不能让候选 ModelType 变空；用 CASE 只在 up 行取协议值。
 const matchTargetsSelect = "ai_model_targets.priority AS priority, ai_model_targets.scope AS scope," +
