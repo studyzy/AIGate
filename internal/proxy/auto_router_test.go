@@ -74,13 +74,13 @@ func serviceConfig(decisionModelID uint) map[string]any {
 }
 
 // mustCreateRoutedService 入库一个启用下游名并写入策略配置。
-func (a *autoEnv) mustCreateRoutedService(t *testing.T, name string, cfg map[string]any) *model.ServiceModel {
+func (a *autoEnv) mustCreateRoutedService(t *testing.T, name string, cfg map[string]any) *model.AIModel {
 	t.Helper()
 	b, err := json.Marshal(cfg)
 	if err != nil {
 		t.Fatalf("marshal service config: %v", err)
 	}
-	svc := &model.ServiceModel{
+	svc := &model.AIModel{
 		Name:                name,
 		Enabled:             true,
 		RoutingStrategy:     "decision",
@@ -93,13 +93,13 @@ func (a *autoEnv) mustCreateRoutedService(t *testing.T, name string, cfg map[str
 }
 
 // mustCreateService 按默认配置建下游名（决策模型 ID 由调用方给出）。
-func (a *autoEnv) mustCreateService(t *testing.T, name string, decisionModelID uint) *model.ServiceModel {
+func (a *autoEnv) mustCreateService(t *testing.T, name string, decisionModelID uint) *model.AIModel {
 	t.Helper()
 	return a.mustCreateRoutedService(t, name, serviceConfig(decisionModelID))
 }
 
 // updateServiceConfig 改一份下游策略配置（合并到现有 JSON）。
-func (a *autoEnv) updateServiceConfig(t *testing.T, svc *model.ServiceModel, patch map[string]any) {
+func (a *autoEnv) updateServiceConfig(t *testing.T, svc *model.AIModel, patch map[string]any) {
 	t.Helper()
 	var cfg map[string]any
 	if err := json.Unmarshal([]byte(svc.RoutingStrategyArgs), &cfg); err != nil {
@@ -120,7 +120,7 @@ func (a *autoEnv) updateServiceConfig(t *testing.T, svc *model.ServiceModel, pat
 }
 
 // addTarget 给下游名追加一条 global 边。
-func (a *autoEnv) addTarget(t *testing.T, svc *model.ServiceModel, providerModelID uint, priority int) {
+func (a *autoEnv) addTarget(t *testing.T, svc *model.AIModel, providerModelID uint, priority int) {
 	t.Helper()
 	mustAddTarget(t, a.store, svc.ID, providerModelID, priority)
 }
@@ -134,14 +134,14 @@ func (a *autoEnv) bindKey(t *testing.T, ids ...uint) (*model.APIKey, string) {
 }
 
 // mustCreateDecisionModel 入库一个决策协议模型（指向决策上游）。
-func (a *autoEnv) mustCreateDecisionModel(t *testing.T, modelID string) *model.ProviderModel {
+func (a *autoEnv) mustCreateDecisionModel(t *testing.T, modelID string) *model.AIModel {
 	t.Helper()
-	m := &model.ProviderModel{
+	m := &model.AIModel{
 		Provider:          "mock-decider",
 		ModelID:           modelID,
 		ModelName:         "name-" + modelID,
 		URL:               a.decision.URL + "/v1",
-		ModelType:         model.ModelTypeDecisions,
+		ProtocolType:      model.ModelTypeDecisions,
 		CustomHTTPHeaders: "",
 		QuotaDay:          -1,
 		Enabled:           true,
@@ -150,7 +150,7 @@ func (a *autoEnv) mustCreateDecisionModel(t *testing.T, modelID string) *model.P
 }
 
 // mustCreateChatModel 入库一个 chat 模型（指向同一个 mock 上游）。
-func (a *autoEnv) mustCreateChatModel(t *testing.T, modelID string) *model.ProviderModel {
+func (a *autoEnv) mustCreateChatModel(t *testing.T, modelID string) *model.AIModel {
 	t.Helper()
 	return mustCreateProviderModel(t, a.store, newProviderModel(modelID, a.upstream.URL+"/v1"))
 }

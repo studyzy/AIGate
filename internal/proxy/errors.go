@@ -25,6 +25,8 @@ const (
 	msgModelNotAllowed     = "model not allowed for this key"
 	msgNoUsableTarget      = "no available upstream model for this model"
 	msgRoutingConfig       = "routing strategy is not available"
+	msgRoutingLoop         = "routing loop detected"
+	msgRoutingDepth        = "routing depth limit exceeded"
 	msgInternalError       = "internal server error"
 	msgStreamNotSupported  = "streaming not supported by server"
 	msgUpstreamConnect     = "failed to connect to LLM backend"

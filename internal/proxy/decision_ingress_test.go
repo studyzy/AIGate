@@ -38,7 +38,7 @@ func newDecisionEnv(t *testing.T, modelType string, respond func(w http.Response
 	t.Helper()
 	e := newEnv(t, respond)
 	m := newProviderModel("up-decision", e.upstream.URL+"/v1")
-	m.ModelType = modelType
+	m.ProtocolType = modelType
 	m.BillingMode = model.BillingModeInputOnly
 	mustCreateProviderModel(t, e.store, m)
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
@@ -131,7 +131,7 @@ func TestDecisionIngress_NonDecisionModel(t *testing.T) {
 func TestDecisionIngress_QuotaExceeded(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, decisionSystemOneReply))
 	m := newProviderModel("up-decision", e.upstream.URL+"/v1")
-	m.ModelType = model.ModelTypeSystemOne
+	m.ProtocolType = model.ModelTypeSystemOne
 	m.BillingMode = model.BillingModeInputOnly
 	m.QuotaDay = 100
 	mustCreateProviderModel(t, e.store, m)
@@ -201,7 +201,7 @@ func TestDecisionIngress_DecisionsToSystemOne(t *testing.T) {
 func TestChatRejectsDecisionModel(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, `{}`))
 	m := newProviderModel("up-decision", e.upstream.URL+"/v1")
-	m.ModelType = model.ModelTypeSystemOne
+	m.ProtocolType = model.ModelTypeSystemOne
 	mustCreateProviderModel(t, e.store, m)
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
@@ -218,7 +218,7 @@ func TestChatRejectsDecisionModel(t *testing.T) {
 func TestMessagesRejectsDecisionModel(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, `{}`))
 	m := newProviderModel("up-decision", e.upstream.URL+"/v1")
-	m.ModelType = model.ModelTypeDecisions
+	m.ProtocolType = model.ModelTypeDecisions
 	mustCreateProviderModel(t, e.store, m)
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
@@ -236,7 +236,7 @@ func TestMessagesRejectsDecisionModel(t *testing.T) {
 func TestResponsesRejectsDecisionModel(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, `{}`))
 	m := newProviderModel("up-decision", e.upstream.URL+"/v1")
-	m.ModelType = model.ModelTypeSystemOne
+	m.ProtocolType = model.ModelTypeSystemOne
 	mustCreateProviderModel(t, e.store, m)
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 
@@ -277,7 +277,7 @@ func TestDecisionIngress_InputOnlyUsage(t *testing.T) {
 func TestDecisionIngress_PerTokenUsage(t *testing.T) {
 	e := newEnv(t, respondConstantJSON(http.StatusOK, decisionSystemOneReply))
 	m := newProviderModel("up-decision", e.upstream.URL+"/v1")
-	m.ModelType = model.ModelTypeSystemOne
+	m.ProtocolType = model.ModelTypeSystemOne
 	m.BillingMode = model.BillingModePerToken
 	mustCreateProviderModel(t, e.store, m)
 	_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))

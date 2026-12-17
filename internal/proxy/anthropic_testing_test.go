@@ -80,9 +80,9 @@ var anthropicSSEChunks = []string{
 // ---------------------------------------------------------------------------
 
 // newAnthropicProviderModel 构造一个 Anthropic 型（anthropic-messages）上游模型配置（未入库）。
-func newAnthropicProviderModel(modelID, upstreamURL string) *model.ProviderModel {
+func newAnthropicProviderModel(modelID, upstreamURL string) *model.AIModel {
 	m := newProviderModel(modelID, upstreamURL)
-	m.ModelType = model.ModelTypeAnthropic
+	m.ProtocolType = model.ModelTypeAnthropic
 	return m
 }
 

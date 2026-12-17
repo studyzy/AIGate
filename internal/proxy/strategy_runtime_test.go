@@ -326,7 +326,7 @@ func TestSelectCandidate(t *testing.T) {
 	t.Run("filters cooled-down candidates", func(t *testing.T) {
 		strategy := &recordingStrategy{}
 		chosen, result := selectCandidate(context.Background(), strategy, json.RawMessage("{}"), RouteInput{
-			ServiceModel: &model.ServiceModel{ID: 7},
+			ServiceModel: &model.AIModel{ID: 7},
 			Candidates:   runtimeCandidates(),
 			Runtime: map[uint]CandidateRuntime{
 				2: {Cooldown: true},
@@ -346,7 +346,7 @@ func TestSelectCandidate(t *testing.T) {
 	t.Run("all cooled keeps all candidates fail-open", func(t *testing.T) {
 		strategy := &recordingStrategy{}
 		chosen, _ := selectCandidate(context.Background(), strategy, json.RawMessage("{}"), RouteInput{
-			ServiceModel: &model.ServiceModel{ID: 7},
+			ServiceModel: &model.AIModel{ID: 7},
 			Candidates:   runtimeCandidates(),
 			Runtime: map[uint]CandidateRuntime{
 				2: {Cooldown: true},
@@ -376,7 +376,7 @@ func TestSelectCandidate(t *testing.T) {
 			return n - 1
 		}
 		chosen, result := selectCandidate(context.Background(), strategy, json.RawMessage("{}"), RouteInput{
-			ServiceModel: &model.ServiceModel{ID: 7},
+			ServiceModel: &model.AIModel{ID: 7},
 			Candidates:   runtimeCandidates(),
 			Runtime:      runtime,
 			Now:          now,
@@ -412,7 +412,7 @@ func TestSelectCandidate(t *testing.T) {
 	t.Run("nil runtime does not filter candidates", func(t *testing.T) {
 		strategy := &recordingStrategy{}
 		chosen, _ := selectCandidate(context.Background(), strategy, json.RawMessage("{}"), RouteInput{
-			ServiceModel: &model.ServiceModel{ID: 7},
+			ServiceModel: &model.AIModel{ID: 7},
 			Candidates:   runtimeCandidates(),
 			Now:          now,
 		}, StrategyDeps{})
@@ -506,19 +506,20 @@ func newPreviewFixture(t *testing.T, strategyName string) (*model.Store, uint, u
 	t.Cleanup(func() { _ = store.Close() })
 
 	ctx := context.Background()
-	pm := &model.ProviderModel{
-		Provider:  "mock-provider",
-		ModelID:   "up-a",
-		ModelName: "name-up-a",
-		URL:       "http://127.0.0.1:1",
-		ModelType: model.ModelTypeOpenAI,
-		QuotaDay:  -1,
-		Enabled:   true,
+	pm := &model.AIModel{
+		Provider:     "mock-provider",
+		ModelID:      "up-a",
+		ModelName:    "name-up-a",
+		URL:          "http://127.0.0.1:1",
+		ModelType:    model.AIModelKindUp,
+		ProtocolType: model.ModelTypeOpenAI,
+		QuotaDay:     -1,
+		Enabled:      true,
 	}
 	if err := store.CreateProviderModel(ctx, pm); err != nil {
 		t.Fatalf("create provider model: %v", err)
 	}
-	svc := &model.ServiceModel{
+	svc := &model.AIModel{
 		Name:                "runtime-preview",
 		Enabled:             true,
 		RoutingStrategy:     strategyName,
@@ -527,13 +528,13 @@ func newPreviewFixture(t *testing.T, strategyName string) (*model.Store, uint, u
 	if err := store.CreateServiceModel(ctx, svc); err != nil {
 		t.Fatalf("create service model: %v", err)
 	}
-	target := &model.ServiceModelTarget{
-		ServiceModelID:  svc.ID,
-		ProviderModelID: pm.ID,
-		Scope:           model.RouterScopeGlobal,
-		Enabled:         true,
+	target := &model.AIModelTarget{
+		RouterID:   svc.ID,
+		UpstreamID: pm.ID,
+		Scope:      model.RouterScopeGlobal,
+		Enabled:    true,
 	}
-	if err := store.CreateServiceModelTarget(ctx, target); err != nil {
+	if err := store.CreateAIModelTarget(ctx, target); err != nil {
 		t.Fatalf("create service model target: %v", err)
 	}
 	key := &model.APIKey{

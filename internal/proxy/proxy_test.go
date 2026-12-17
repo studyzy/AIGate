@@ -699,7 +699,7 @@ func aliasModel(t *testing.T, id, modelName string, window, maxOutput int, image
 	t.Helper()
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
 	upstream := mustCreateProviderModel(t, e.store, newProviderModel(id, e.upstream.URL))
-	svc := &model.ServiceModel{
+	svc := &model.AIModel{
 		Name:                modelName,
 		DisplayName:         modelName,
 		Enabled:             true,

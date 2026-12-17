@@ -30,9 +30,9 @@ import (
 
 // mustCreateServiceModel 入库一个启用下游名（默认 decision 策略、空配置）。
 // 空配置使 decision 策略在需要问决策模型时报错，正好用来钉住策略不变量的兜底口径。
-func mustCreateServiceModel(t *testing.T, store *model.Store, name string) *model.ServiceModel {
+func mustCreateServiceModel(t *testing.T, store *model.Store, name string) *model.AIModel {
 	t.Helper()
-	svc := &model.ServiceModel{
+	svc := &model.AIModel{
 		Name:                name,
 		Enabled:             true,
 		RoutingStrategy:     "decision",
@@ -47,14 +47,14 @@ func mustCreateServiceModel(t *testing.T, store *model.Store, name string) *mode
 // mustAddTarget 给下游名追加一条 global 关联边。
 func mustAddTarget(t *testing.T, store *model.Store, serviceModelID, providerModelID uint, priority int) {
 	t.Helper()
-	tgt := &model.ServiceModelTarget{
-		ServiceModelID:  serviceModelID,
-		ProviderModelID: providerModelID,
-		Scope:           model.RouterScopeGlobal,
-		Priority:        priority,
-		Enabled:         true,
+	tgt := &model.AIModelTarget{
+		RouterID:   serviceModelID,
+		UpstreamID: providerModelID,
+		Scope:      model.RouterScopeGlobal,
+		Priority:   priority,
+		Enabled:    true,
 	}
-	if err := store.CreateServiceModelTarget(ctx(), tgt); err != nil {
+	if err := store.CreateAIModelTarget(ctx(), tgt); err != nil {
 		t.Fatalf("create target: %v", err)
 	}
 }
@@ -143,11 +143,11 @@ func TestErrorMessages(t *testing.T) {
 	pm := mustCreateProviderModel(t, e.store, newProviderModel("up-a", e.upstream.URL))
 	svc := mustCreateServiceModel(t, e.store, "svc-a")
 	var targetID uint
-	tgt := &model.ServiceModelTarget{
-		ServiceModelID: svc.ID, ProviderModelID: pm.ID,
+	tgt := &model.AIModelTarget{
+		RouterID: svc.ID, UpstreamID: pm.ID,
 		Scope: model.RouterScopeGlobal, Enabled: true,
 	}
-	if err := e.store.CreateServiceModelTarget(ctx(), tgt); err != nil {
+	if err := e.store.CreateAIModelTarget(ctx(), tgt); err != nil {
 		t.Fatalf("create target: %v", err)
 	}
 	targetID = tgt.ID
@@ -170,14 +170,14 @@ func TestErrorMessages(t *testing.T) {
 		assertErrorResponse(t, resp, http.StatusBadRequest, "model not allowed for this key")
 	})
 
-	if _, err := e.store.UpdateServiceModelTarget(ctx(), targetID, map[string]any{"enabled": false}); err != nil {
+	if _, err := e.store.UpdateAIModelTarget(ctx(), targetID, map[string]any{"enabled": false}); err != nil {
 		t.Fatalf("disable target: %v", err)
 	}
 	t.Run("no available upstream model for this model", func(t *testing.T) {
 		resp := e.postChat(t, token, reqWithModel("svc-a"), nil)
 		assertErrorResponse(t, resp, http.StatusBadRequest, "no available upstream model for this model")
 	})
-	if _, err := e.store.UpdateServiceModelTarget(ctx(), targetID, map[string]any{"enabled": true}); err != nil {
+	if _, err := e.store.UpdateAIModelTarget(ctx(), targetID, map[string]any{"enabled": true}); err != nil {
 		t.Fatalf("enable target: %v", err)
 	}
 
@@ -362,5 +362,116 @@ func TestPreviewDecisionOnlyServiceModel(t *testing.T) {
 	}
 	if out.ServiceModelID != svc.ID || out.ProviderModelID != first.ID || out.ModelID != "decider-one" {
 		t.Fatalf("Preview = %+v, want the first decision-protocol candidate", out)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 递归解析（down 候选 → 二次路由）
+// ---------------------------------------------------------------------------
+
+// mustCreateDown 入库一个启用下游模型（simple-shuffle：单候选即选中，不调决策模型）。
+func mustCreateDown(t *testing.T, store *model.Store, name string) *model.AIModel {
+	t.Helper()
+	svc := &model.AIModel{
+		Name:                name,
+		Enabled:             true,
+		RoutingStrategy:     "simple-shuffle",
+		RoutingStrategyArgs: "{}",
+	}
+	if err := store.CreateServiceModel(ctx(), svc); err != nil {
+		t.Fatalf("create downstream model %q: %v", name, err)
+	}
+	return svc
+}
+
+// TestResolveRecursiveDownCandidate：downA → downB → upP，请求 downA 必须打到 upP 的上游。
+// 响应体 model 回显最外层下游名 downA，X-AIGate-Routed-Model 回告最终 up 的 model_id。
+func TestResolveRecursiveDownCandidate(t *testing.T) {
+	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
+	up := mustCreateProviderModel(t, e.store, newProviderModel("final-up-model", e.upstream.URL))
+
+	downB := mustCreateDown(t, e.store, "down-b")
+	mustAddTarget(t, e.store, downB.ID, up.ID, 0)
+	downA := mustCreateDown(t, e.store, "down-a")
+	mustAddTarget(t, e.store, downA.ID, downB.ID, 0)
+
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+	mustBindServiceModels(t, e.store, key.ID, downA.ID)
+
+	resp := e.postChat(t, token, reqWithModel("down-a"), nil)
+	assertStatus(t, resp, http.StatusOK)
+	body := readBody(t, resp)
+	if got := e.rec.Calls(); got != 1 {
+		t.Fatalf("upstream calls = %d, want 1 (downA→downB→upP)", got)
+	}
+	if got := e.rec.Body()["model"]; got != "final-up-model" {
+		t.Fatalf("upstream model = %v, want final-up-model", got)
+	}
+	if got := resp.Header.Get("X-AIGate-Routed-Model"); got != "final-up-model" {
+		t.Fatalf("X-AIGate-Routed-Model = %q, want final-up-model", got)
+	}
+	if !strings.Contains(body, `"model":"down-a"`) {
+		t.Fatalf("response body must echo the outermost downstream name down-a: %s", body)
+	}
+}
+
+// TestResolveRoutingLoopFails：downA → downB → downA 成环必须 400 且报 routing loop detected。
+func TestResolveRoutingLoopFails(t *testing.T) {
+	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
+	downA := mustCreateDown(t, e.store, "down-a")
+	downB := mustCreateDown(t, e.store, "down-b")
+	mustAddTarget(t, e.store, downA.ID, downB.ID, 0)
+	mustAddTarget(t, e.store, downB.ID, downA.ID, 0)
+
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+	mustBindServiceModels(t, e.store, key.ID, downA.ID)
+
+	resp := e.postChat(t, token, reqWithModel("down-a"), nil)
+	assertErrorResponse(t, resp, http.StatusBadRequest, "routing loop detected")
+	if got := e.rec.Calls(); got != 0 {
+		t.Fatalf("upstream calls = %d, want 0 on a routing loop", got)
+	}
+}
+
+// TestResolveSelfLoopFails：downA → downA（router_id == upstream_id 的自环）同样必须 400。
+func TestResolveSelfLoopFails(t *testing.T) {
+	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
+	downA := mustCreateDown(t, e.store, "down-self")
+	mustAddTarget(t, e.store, downA.ID, downA.ID, 0)
+
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+	mustBindServiceModels(t, e.store, key.ID, downA.ID)
+
+	resp := e.postChat(t, token, reqWithModel("down-self"), nil)
+	assertErrorResponse(t, resp, http.StatusBadRequest, "routing loop detected")
+	if got := e.rec.Calls(); got != 0 {
+		t.Fatalf("upstream calls = %d, want 0 on a self loop", got)
+	}
+}
+
+// TestResolveDepthLimitFails：超过 4 层的链（depth 上限 4）必须 400 且报 routing depth limit exceeded。
+func TestResolveDepthLimitFails(t *testing.T) {
+	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
+	up := mustCreateProviderModel(t, e.store, newProviderModel("deep-up", e.upstream.URL))
+
+	// down 链：d1 → d2 → d3 → d4 → d5 → d6 → up。
+	// 根请求 depth=0；递归到 d5 时 depth=4，再往下取 d6 需要 depth+1=5 > 4 → 超限。
+	prev := up.ID
+	names := []string{"d6", "d5", "d4", "d3", "d2", "d1"}
+	var rootID uint
+	for _, name := range names {
+		d := mustCreateDown(t, e.store, name)
+		mustAddTarget(t, e.store, d.ID, prev, 0)
+		prev = d.ID
+		rootID = d.ID
+	}
+
+	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
+	mustBindServiceModels(t, e.store, key.ID, rootID)
+
+	resp := e.postChat(t, token, reqWithModel("d1"), nil)
+	assertErrorResponse(t, resp, http.StatusBadRequest, "routing depth limit exceeded")
+	if got := e.rec.Calls(); got != 0 {
+		t.Fatalf("upstream calls = %d, want 0 on a depth overflow", got)
 	}
 }

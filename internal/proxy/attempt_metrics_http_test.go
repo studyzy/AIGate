@@ -686,7 +686,7 @@ func TestAttemptMetrics_RouterDecisionCall(t *testing.T) {
 	rm := &httpAttemptMetrics{}
 	e.handler.SetRouterMetrics(rm)
 	m := newProviderModel("up-decider", e.upstream.URL+"/v1")
-	m.ModelType = model.ModelTypeDecisions
+	m.ProtocolType = model.ModelTypeDecisions
 	m.BillingMode = model.BillingModeInputOnly
 	pm := mustCreateProviderModel(t, e.store, m)
 

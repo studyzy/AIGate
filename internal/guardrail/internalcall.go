@@ -47,7 +47,7 @@ func ResolveChatModel(ctx context.Context, store *model.Store, modelID uint) (*m
 	if err != nil {
 		return nil, err
 	}
-	if provider.IsDecisionModelType(m.ModelType) {
+	if provider.IsDecisionModelType(string(m.ModelType)) {
 		return nil, fmt.Errorf("%w: model %d has decision model type %q, expected a chat model type",
 			ErrInvalidConfig, modelID, m.ModelType)
 	}
@@ -61,7 +61,7 @@ func ResolveDecisionModel(ctx context.Context, store *model.Store, modelID uint)
 	if err != nil {
 		return nil, err
 	}
-	if !provider.IsDecisionModelType(m.ModelType) {
+	if !provider.IsDecisionModelType(string(m.ModelType)) {
 		return nil, fmt.Errorf("%w: model %d has model type %q, expected a decision model type",
 			ErrInvalidConfig, modelID, m.ModelType)
 	}
@@ -110,8 +110,8 @@ func chatMessageContent(body []byte) (string, error) {
 	return parsed.Choices[0].Message.Content, nil
 }
 
-// checkedProviderModel 是两步取数的第一步：取到 *model.ProviderModel 并做通用校验。
-func checkedProviderModel(ctx context.Context, store *model.Store, modelID uint) (*model.ProviderModel, error) {
+// checkedProviderModel 是两步取数的第一步：取到 *model.AIModel 并做通用校验。
+func checkedProviderModel(ctx context.Context, store *model.Store, modelID uint) (*model.AIModel, error) {
 	if store == nil {
 		return nil, fmt.Errorf("%w: model store is not configured", ErrGuardrailUnavailable)
 	}

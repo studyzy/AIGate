@@ -399,7 +399,7 @@ func TestMatrix_AllNineCells(t *testing.T) {
 	for _, up := range matrixUpstreams {
 		modelID := "up-" + up.name
 		m := newProviderModel(modelID, up.apiModel(upstream.url))
-		m.ModelType = up.name
+		m.ProtocolType = up.name
 		mustCreateProviderModel(t, e.store, m)
 		_, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
 		modelIDs[up.name] = modelID

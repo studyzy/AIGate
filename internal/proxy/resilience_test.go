@@ -108,7 +108,7 @@ func newResilienceEnv(t *testing.T, primaryResp, backupResp func(http.ResponseWr
 }
 
 // withCompat 给模型配置写入兼容选项。
-func withCompat(m *model.ProviderModel, compat string) *model.ProviderModel {
+func withCompat(m *model.AIModel, compat string) *model.AIModel {
 	m.CompatOptions = compat
 	return m
 }
@@ -421,7 +421,7 @@ func TestResilience_L3_FallbackSkipsDecisionModels(t *testing.T) {
 	pm := mustCreateProviderModel(t, e.store, withCompat(newProviderModel("mock-a", upA.URL()),
 		compatJSON(t, model.CompatOptions{Fallback: model.FallbackOn})))
 	decision := newProviderModel("mock-decision", upB.URL())
-	decision.ModelType = model.ModelTypeDecisions
+	decision.ProtocolType = model.ModelTypeDecisions
 	dm := mustCreateProviderModel(t, e.store, decision)
 	key, token := mustCreateKey(t, e.store, e.user.ID, 0)
 	seedCandidateChain(t, e.store, key, "mock-a", pm, dm)

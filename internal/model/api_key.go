@@ -132,6 +132,10 @@ var (
 	ErrUnknownModel = errors.New("unknown model")
 	// ErrModelNotAllowed 表示下游名存在，但未绑定到该密钥。
 	ErrModelNotAllowed = errors.New("model not allowed for this key")
+	// ErrRoutingLoop 表示递归解析时当前路径成环（down 候选指向了路径上的某个 router）。
+	ErrRoutingLoop = errors.New("routing loop detected")
+	// ErrRoutingDepth 表示递归解析深度超过上限（4 层）。
+	ErrRoutingDepth = errors.New("routing depth limit exceeded")
 )
 
 // CreateAPIKeyWithServiceModels 创建密钥并在同一事务内写入其下游模型可见性绑定。
@@ -356,16 +360,25 @@ func (s *Store) ListKeyServiceModelBindings(
 	return infos, nil
 }
 
-// ResolveProviderModelByID 按上游模型 ID 实时装配转发目标，不检查密钥绑定。
+// ResolveUpstreamByID 按上游模型 ID 实时装配转发目标，不检查密钥绑定。
 //
+// 只接受 model_type='up' 的行：down 行（或不存在）由 GetProviderModel 返回
+// errNotUpstreamModel（"not an upstream model"）。
 // 凭据只经 credential_id 取首条 header 密钥；凭据不可用时返回包装
 // ErrCredentialUnavailable 的错误，供解析链顺延下一个候选。
-func (s *Store) ResolveProviderModelByID(ctx context.Context, id uint) (*Resolved, error) {
+func (s *Store) ResolveUpstreamByID(ctx context.Context, id uint) (*Resolved, error) {
 	m, err := s.GetProviderModel(ctx, id)
 	if err != nil {
 		return nil, fmt.Errorf("get provider model %d: %w", id, err)
 	}
 	return s.resolvedFromProviderModel(ctx, *m)
+}
+
+// ResolveProviderModelByID 是 ResolveUpstreamByID 的兼容别名（Task 5 前供既有调用点）。
+//
+// Deprecated: 新代码用 ResolveUpstreamByID。
+func (s *Store) ResolveProviderModelByID(ctx context.Context, id uint) (*Resolved, error) {
+	return s.ResolveUpstreamByID(ctx, id)
 }
 
 // LookupServiceModel 按「归一化名 → name_key → 权限 → 分档候选」取出下游模型与候选集。
