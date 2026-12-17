@@ -80,7 +80,8 @@ func load() ([]policyTemplate, error) {
 	return loaded, loadErr
 }
 
-// loadTranslations 按语言读取并缓存展示字段覆盖（模板 id → 译文）；无覆盖语言返回空 map。
+// loadTranslations 按语言读取并缓存展示字段覆盖（模板 id → 译文）。
+// 没有覆盖文件的语言不进入缓存，避免按请求里的任意 lang 值无限增长。
 func loadTranslations(lang string) (map[string]templateTranslation, error) {
 	translationsMu.Lock()
 	defer translationsMu.Unlock()
@@ -91,15 +92,16 @@ func loadTranslations(lang string) (map[string]templateTranslation, error) {
 	if err != nil {
 		return nil, err
 	}
-	byID := map[string]templateTranslation{}
-	if ok {
-		var list []templateTranslation
-		if err := json.Unmarshal(raw, &list); err != nil {
-			return nil, fmt.Errorf("parse policy template translations for %s: %w", lang, err)
-		}
-		for _, tr := range list {
-			byID[tr.ID] = tr
-		}
+	if !ok {
+		return nil, nil
+	}
+	var list []templateTranslation
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return nil, fmt.Errorf("parse policy template translations for %s: %w", lang, err)
+	}
+	byID := make(map[string]templateTranslation, len(list))
+	for _, tr := range list {
+		byID[tr.ID] = tr
 	}
 	translations[lang] = byID
 	return byID, nil

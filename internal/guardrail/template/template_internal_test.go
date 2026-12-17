@@ -644,6 +644,26 @@ func TestTemplateTranslationIDs(t *testing.T) {
 	}
 }
 
+func TestLoadTranslationsDoesNotCacheUnsupportedLanguages(t *testing.T) {
+	langs := []string{"fr", "zh", "unknown-a", "unknown-b"}
+	for _, lang := range langs {
+		trs, err := loadTranslations(lang)
+		if err != nil {
+			t.Fatalf("loadTranslations(%q): %v", lang, err)
+		}
+		if len(trs) != 0 {
+			t.Fatalf("loadTranslations(%q) = %v, want empty", lang, trs)
+		}
+	}
+	translationsMu.Lock()
+	defer translationsMu.Unlock()
+	for _, lang := range langs {
+		if _, ok := translations[lang]; ok {
+			t.Errorf("不支持的 lang %q 被写入翻译缓存", lang)
+		}
+	}
+}
+
 // TestMCPSecuritySkipped 钉死「整条定义跳过，模板标为不可用」。
 func TestMCPSecuritySkipped(t *testing.T) {
 	store := newTemplateStore(t)
