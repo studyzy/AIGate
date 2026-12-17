@@ -104,7 +104,7 @@ func TestRoutingTPMReserveMatchesAdmissionAndFilterBoundaries(t *testing.T) {
 				t.Fatalf("test case reserve %d must be capped below uncapped %d", tc.wantReserve, uncapped)
 			}
 			keyID := uint(9000 + i)
-			svc := &model.ServiceModel{
+			svc := &model.AIModel{
 				Name: "parity-svc-" + tc.name, Enabled: true,
 				RoutingStrategy: "simple-shuffle", RoutingStrategyArgs: "{}",
 			}

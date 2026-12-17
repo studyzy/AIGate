@@ -51,7 +51,7 @@ type LLMUsageLog struct {
 	PromptCacheWriteTokens int    `gorm:"not null;default:0"`
 	StatusCode             int    `gorm:"not null;default:0"`
 	Latency                int    `gorm:"not null;default:0"` // 毫秒
-	// CostVendorNanos 模型币种金额（纳元）；币种不在此表冗余，报表关联 provider_models.currency。
+	// CostVendorNanos 模型币种金额（纳元）；币种不在此表冗余，报表关联 ai_model.currency（up 行）。
 	CostVendorNanos int64 `gorm:"not null;default:0"`
 	// CostPlatformNanos 平台结算币种金额（纳元）；记账时刻按汇率定死，之后改汇率不影响历史行。
 	CostPlatformNanos int64 `gorm:"not null;default:0"`

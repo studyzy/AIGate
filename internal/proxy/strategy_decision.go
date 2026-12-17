@@ -16,7 +16,7 @@ package proxy
 // 本文件实现第一个路由策略：decision —— 用决策模型在候选里挑最便宜且能胜任的模型。
 //
 // 行为与先前站点级 auto 伪模型一致（短路、题面、兜底语义逐条保留），
-// 差别只在于配置来源：从 service_models.routing_strategy_args 读取，
+// 差别只在于配置来源：从 ai_model（down 行）的 routing_strategy_args 读取，
 // 候选集来自关联边而不是密钥绑定池。
 
 import (
@@ -103,7 +103,7 @@ func (decisionStrategy) Describe() StrategyDescriptor {
 		Description: "Asks a decision model which candidate is the cheapest that can still handle the request.",
 		Fields: []StrategyConfigField{
 			{Key: "decision_model_id", Type: "model", Title: "Decision model",
-				Description: "A provider_models row whose model_type is a decision protocol.", Required: true},
+				Description: "An ai_model row whose protocol_type is a decision protocol.", Required: true},
 			{Key: "max_candidates", Type: "int", Title: "Max candidates",
 				Description: "Candidates beyond this are truncated by ascending price.", Default: decisionDefaults.MaxCandidates, Min: &min1},
 			{Key: "short_circuit_enabled", Type: "bool", Title: "Short-circuit simple requests",

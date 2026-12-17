@@ -240,7 +240,7 @@ type fallbackChain struct {
 //   - context_window 已配置且小于本次输入估算的模型：同一份历史放不下。
 //
 // 窗口取的是候选自己声明的值：Resolved.ContextWindow 与 Candidate.ContextWindow 来自同一条
-// provider_models 行（MatchTargets 已 SELECT context_window），两处口径必然一致。
+// ai_model 行（MatchTargets 已 SELECT context_window），两处口径必然一致。
 //
 // primary 永远在链上（它已经通过了配额与解析），fallback 只在其后追加。
 func buildFallbackChain(primary *model.Resolved, fallbacks []*model.Resolved, inputTokens int) fallbackChain {
@@ -282,10 +282,17 @@ func breakerEnabled(resolved *model.Resolved) bool {
 //
 // 只取 primary.Candidates —— 候选集由解析链按下游名与作用域产出，fallback 不再读密钥绑定池：
 //   - 排除已选中的 provider_model_id（它已经在链首，重试它只是一次无意义的重复请求）；
-//   - 逐个经 ResolveProviderModelByID 实时解析凭据，失败（如凭据被禁用）跳过并 Warn，
-//     不中断整条链——一个候选不可用不该让剩下的候选也失去机会；
+//   - up 候选经 ResolveUpstreamByID 实时解析凭据，失败（如凭据被禁用）跳过并 Warn；
+//   - down 候选按递归路由解析成最终 up 目标（同 resolveRouter 的环/深度守卫，只看 global
+//     作用域），解析失败（凭据不可用、无可解析候选、成环、超深）跳过并 Warn；
 //   - 顺序沿用候选集的 (priority, provider_model_id)。
-func (h *Handler) resolveFallbacks(ctx context.Context, primary *model.Resolved) []*model.Resolved {
+func (h *Handler) resolveFallbacks(
+	ctx context.Context,
+	key *model.APIKey,
+	primary *model.Resolved,
+	reqBody map[string]any,
+	kind IngressKind,
+) []*model.Resolved {
 	if primary == nil {
 		return nil
 	}
@@ -294,7 +301,37 @@ func (h *Handler) resolveFallbacks(ctx context.Context, primary *model.Resolved)
 		if c.ProviderModelID == primary.ProviderModelID {
 			continue
 		}
-		res, err := h.store.ResolveProviderModelByID(ctx, c.ProviderModelID)
+		if c.IsDownstream {
+			down, derr := h.store.GetAIModelByID(ctx, c.DownstreamID)
+			if derr != nil {
+				slog.Warn("resolve fallback downstream candidate failed, skipping",
+					"error", derr, "downstream_id", c.DownstreamID,
+					"service_model_id", primary.ServiceModelID)
+				continue
+			}
+			// 成环检查以最外层 router 为根：path 始终包含根 id，并在递归前加入本层 down id。
+			// 若 down 候选指回请求命名的下游（根），直接判定成环并跳过。
+			path := map[uint]bool{primary.ServiceModelID: true}
+			if path[down.ID] {
+				slog.Warn("fallback downstream candidate forms a routing loop, skipping",
+					"downstream_id", c.DownstreamID, "service_model_id", primary.ServiceModelID)
+				continue
+			}
+			path[down.ID] = true
+			// 递归深度从 root=0 起算，down 候选本身是第一层（depth 0 → 递归深度 1）。
+			sub, _, rerr := h.resolveRouter(ctx, key, reqBody, kind, down, 1, path)
+			if rerr != nil {
+				slog.Warn("resolve fallback downstream candidate failed, skipping",
+					"error", rerr, "downstream_id", c.DownstreamID,
+					"service_model_id", primary.ServiceModelID)
+				continue
+			}
+			sub.ServiceModelID = primary.ServiceModelID
+			sub.ServiceModelName = primary.ServiceModelName
+			out = append(out, sub)
+			continue
+		}
+		res, err := h.store.ResolveUpstreamByID(ctx, c.ProviderModelID)
 		if err != nil {
 			slog.Warn("resolve fallback candidate failed, skipping",
 				"error", err, "provider_model_id", c.ProviderModelID,

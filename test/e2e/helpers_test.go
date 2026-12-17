@@ -173,7 +173,7 @@ func postChatCompletion(t *testing.T, baseURL, key string, payload map[string]an
 	return doRequest(t, http.MethodPost, baseURL+"/v1/chat/completions", key, mustJSON(t, payload))
 }
 
-// createModel 经 aigatectl 创建上游模型（provider_models），断言成功 + 响应含 id，
+// createModel 经 aigatectl 创建上游模型（ai_model 的 up 行），断言成功 + 响应含 id，
 // 且不回显任何上游密钥明文（模型行已没有密钥列，密钥只在凭据里）。
 func createModel(t *testing.T, baseURL, adminAuth string, payload map[string]any) int64 {
 	t.Helper()
@@ -198,13 +198,13 @@ func createModel(t *testing.T, baseURL, adminAuth string, payload map[string]any
 
 // ---------------------------------------------------------------- 下游模型（service models）夹具
 //
-// 新契约把「上游部署」与「对外模型名」拆成两层：provider_models 是上游部署，
-// service_models 是对外名，两者经 service_model_targets 的关联边绑定；数据面请求里的
+// 新契约把「上游部署」与「对外模型名」拆成两层：ai_model 的 up 行是上游部署，
+// down 行是对外名，两者经 ai_model_targets 的关联边绑定；数据面请求里的
 // model 是**下游名**。因此每个要真正转发的用例都必须先建下游名与边，再把下游 id 写进
 // 密钥绑定（绑定只有 service_model_id，没有 role / sort_order / api_key）。
 
 // serviceModelNameSeq 保证本进程内生成的下游名唯一：全部 e2e 用例共用一个测试库，
-// service_models.name_key 全局唯一，固定名字会在第二个用例上撞成 409。
+// ai_model.name_key（仅 down 行）全局唯一，固定名字会在第二个用例上撞成 409。
 var serviceModelNameSeq atomic.Int64
 
 // uniqueServiceModelName 在 base 后追加本进程内递增的序号。
@@ -281,7 +281,7 @@ func createTarget(t *testing.T, baseURL string, serviceModelID, providerModelID 
 
 // newDownstream 建「一个上游 + 一个下游名 + 一条 global 边」，返回 (provider id, 下游 id, 下游名)。
 //
-// url / modelType 写进 provider_models 载荷，extra 覆盖其它默认字段（如 credential_id、
+// url / modelType 写进 provider-models 载荷，extra 覆盖其它默认字段（如 credential_id、
 // currency、上下文能力等）。下游名按 baseName 生成本进程内唯一值。
 func newDownstream(
 	t *testing.T,

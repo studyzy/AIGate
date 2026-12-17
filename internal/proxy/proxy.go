@@ -49,6 +49,12 @@ const (
 	KindDecision
 )
 
+// maxRoutingDepth 是 down 候选递归解析的深度上限：超过它返回 ErrRoutingDepth（400）。
+const maxRoutingDepth = 4
+
+// errRoutingConfig 表示下游行引用了未知路由策略（映射 400 routing strategy is not available）。
+var errRoutingConfig = errors.New(msgRoutingConfig)
+
 // Handler 数据面处理器。
 type Handler struct {
 	store               *model.Store
@@ -287,12 +293,12 @@ func (h *Handler) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 	//    由 Commit 统一跑 post_call 并下发（设计 §响应侧接入点 不变式 1）。
 	if h.guardrails == nil {
 		// 未启用护栏：writer 原样透传，行为与接入前逐字一致。
-		h.forwardChatWithFallback(w, r, key, resolved, reqBody, modifiedBody, isStreaming, start)
+		h.forwardChatWithFallback(w, r, key, resolved, reqBody, modifiedBody, isStreaming, start, KindChat)
 		return
 	}
 	sink := newGuardrailSink(w, h.guardrails, pre.meta)
 	sink.ctx = r.Context()
-	h.forwardChatWithFallback(sink, r, key, resolved, reqBody, modifiedBody, isStreaming, start)
+	h.forwardChatWithFallback(sink, r, key, resolved, reqBody, modifiedBody, isStreaming, start, KindChat)
 	_ = sink.Commit(newChatResponseSurface)
 }
 
@@ -310,9 +316,10 @@ func (h *Handler) forwardChatWithFallback(
 	modifiedBody []byte,
 	isStreaming bool,
 	start time.Time,
+	kind IngressKind,
 ) {
 	ctx := r.Context()
-	chain := h.fallbackChainFor(ctx, primary, reqBody)
+	chain := h.fallbackChainFor(ctx, key, primary, reqBody, kind)
 	tried := map[uint]bool{}
 	sel := &fallbackSelection{}
 	st := rateLimitStateFromContext(ctx)
@@ -517,13 +524,15 @@ func (h *Handler) chatAttempt(
 // fallbackChainFor 组装本次请求的 fallback 候选链；未开启 fallback 时只含 primary。
 func (h *Handler) fallbackChainFor(
 	ctx context.Context,
+	key *model.APIKey,
 	primary *model.Resolved,
 	reqBody map[string]any,
+	kind IngressKind,
 ) fallbackChain {
 	if !fallbackEnabled(primary) {
 		return fallbackChain{targets: []*model.Resolved{primary}}
 	}
-	chain := buildFallbackChain(primary, h.resolveFallbacks(ctx, primary), estimateInputTokens(reqBody))
+	chain := buildFallbackChain(primary, h.resolveFallbacks(ctx, key, primary, reqBody, kind), estimateInputTokens(reqBody))
 	for _, skipped := range chain.skipped {
 		slog.Info("fallback candidate skipped",
 			"model", skipped.resolved.ModelID, "reason", skipped.reason)
@@ -612,7 +621,7 @@ func (h *Handler) resolveAndCheckQuota(
 	kind IngressKind,
 ) (*model.Resolved, bool) {
 	ctx := r.Context()
-	svc, pool, err := h.store.LookupServiceModel(ctx, key, extractRequestedModel(reqBody))
+	svc, _, err := h.store.LookupServiceModel(ctx, key, extractRequestedModel(reqBody))
 	if err != nil {
 		switch {
 		case errors.Is(err, model.ErrModelRequired):
@@ -630,75 +639,191 @@ func (h *Handler) resolveAndCheckQuota(
 		return nil, false
 	}
 
-	candidates := candidatesForKind(pool, kind)
-	if len(candidates) == 0 {
-		h.writeIngressError(w, r, http.StatusBadRequest, msgNoUsableTarget)
+	res, _, rerr := h.resolveRouter(ctx, key, reqBody, kind, svc, 0, map[uint]bool{svc.ID: true})
+	if rerr != nil {
+		switch {
+		case errors.Is(rerr, model.ErrNoUsableTarget):
+			h.writeIngressError(w, r, http.StatusBadRequest, msgNoUsableTarget)
+		case errors.Is(rerr, errRoutingConfig):
+			h.writeIngressError(w, r, http.StatusBadRequest, msgRoutingConfig)
+		case errors.Is(rerr, model.ErrRoutingLoop):
+			h.writeIngressError(w, r, http.StatusBadRequest, msgRoutingLoop)
+		case errors.Is(rerr, model.ErrRoutingDepth):
+			h.writeIngressError(w, r, http.StatusBadRequest, msgRoutingDepth)
+		default:
+			slog.Error("resolve routing candidate failed", "error", rerr, "key_id", key.ID)
+			h.writeIngressError(w, r, http.StatusInternalServerError, msgInternalError)
+		}
 		return nil, false
 	}
-	strategy, err := StrategyByName(svc.RoutingStrategy)
+
+	// 最外层 router 的 id/name 覆盖递归返回的最终 up 目标：响应体 model 回显请求命名的下游名，
+	// 用量/事件的下游维度同样取最外层。X-AIGate-Routed-Model 仍是最终 up 的 model_id。
+	res.ServiceModelID = svc.ID
+	res.ServiceModelName = svc.Name
+
+	// 响应头只回告实际选中的上游 model_id（下游名由响应体的 model 字段回显）。
+	w.Header().Set(autoRoutedHeader, res.ModelID)
+
+	return res, h.checkQuota(w, r, key, res)
+}
+
+// resolveRouter 递归解析一个 router（down 行）：
+//   - 取候选集并按入口 kind 过滤；
+//   - 跑策略选出候选（candidateKey 对 down 候选是 "down:<id>"）；
+//   - 对选中的候选装配目标：up 候选经 ResolveUpstreamByID；down 候选先查环与深度
+//     （path 命中 → ErrRoutingLoop；depth+1 > 4 → ErrRoutingDepth），再以该 down 行
+//     为 router 递归解析，返回的 Resolved 是最终 up 目标；
+//   - 凭据不可用沿候选顺序顺延（选中目标优先 + 候选集其余按 (priority, upstream_id)）。
+//
+// 返回的 Resolved 属于最终选中的 up 行；ServiceModelID/Name 由最外层调用者
+// （resolveAndCheckQuota）统一改为请求命名的下游行，响应体回显它。
+func (h *Handler) resolveRouter(
+	ctx context.Context,
+	key *model.APIKey,
+	reqBody map[string]any,
+	kind IngressKind,
+	router *model.AIModel,
+	depth int,
+	path map[uint]bool,
+) (*model.Resolved, autoCause, error) {
+	// 递归跳转（depth>0）只看 global 作用域：递归到的 down 候选不经过密钥绑定校验，
+	// 按请求密钥匹配 key/user 级边会绕过「密钥必须绑定该下游」的权限口径（见 MatchGlobalTargets）。
+	var pool []model.Candidate
+	var err error
+	if depth > 0 {
+		pool, err = h.store.MatchGlobalTargets(ctx, router.ID)
+	} else {
+		pool, err = h.store.MatchTargets(ctx, router.ID, key)
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	candidates := candidatesForKind(pool, kind)
+	if len(candidates) == 0 {
+		return nil, "", model.ErrNoUsableTarget
+	}
+	strategy, err := StrategyByName(router.RoutingStrategy)
 	if err != nil {
 		slog.Error("service model references an unknown strategy",
-			"error", err, "service_model_id", svc.ID, "strategy", svc.RoutingStrategy)
-		h.writeIngressError(w, r, http.StatusBadRequest, msgRoutingConfig)
-		return nil, false
+			"error", err, "service_model_id", router.ID, "strategy", router.RoutingStrategy)
+		return nil, "", errRoutingConfig
 	}
 	shape := requestShape(reqBody)
 	// 运行态策略的 TPM 预过滤必须与准入/强制使用同一预留量：这里用实际的密钥、密钥模型
 	// 限流与全部候选 TPM 上限计算（只有 RuntimeAware 策略会读取 Request.TPMReserveTokens）。
 	if strategyUsesRuntime(strategy) {
-		shape.TPMReserveTokens = int(h.routingTPMReserve(ctx, key, svc.ID, candidates, reqBody))
+		shape.TPMReserveTokens = int(h.routingTPMReserve(ctx, key, router.ID, candidates, reqBody))
 	}
-	chosen, result := selectCandidate(ctx, strategy, jsonRaw(svc.RoutingStrategyArgs), RouteInput{
-		ServiceModel: svc,
+	chosen, result := selectCandidate(ctx, strategy, jsonRaw(router.RoutingStrategyArgs), RouteInput{
+		ServiceModel: router,
 		Candidates:   candidates,
 		Request:      shape,
 		Runtime:      h.fetchRuntime(ctx, strategy, candidates),
 		Now:          autoNow(),
 	}, h.strategyDeps())
 
-	// 装配 Resolved 时实时解析凭据：凭据不可用顺延下一候选，其它故障直接 500。
-	// 顺延顺序为「选中目标优先 + 候选集其余按 (priority, provider_model_id)」。
+	// 顺延顺序为「选中目标优先 + 候选集其余按 (priority, upstream_id)」。
+	// down 候选与 up 候选在同一条候选集内比较时，用 candidateKey 判等（down 的键是 down:<id>）。
+	order := candidateOrder(candidates, chosen)
+	res, innerCause, rerr := h.resolveCandidateOrder(ctx, key, reqBody, kind, router, depth, path, order)
+	if rerr != nil {
+		return nil, "", rerr
+	}
+	if innerCause != "" {
+		if result.Detail == nil {
+			result.Detail = make(map[string]any, 1)
+		}
+		result.Detail["down_cause"] = string(innerCause)
+	}
+	res.ServiceModelID = router.ID
+	res.ServiceModelName = router.Name
+	// 候选集只登记最外层 router 的候选：内层候选集属于递归下来的那个 down 模型，
+	// 不能覆盖掉外层 fallback / 限流预留使用的候选集。
+	if depth == 0 {
+		res.Candidates = candidates
+	}
+
+	slog.Debug("service model routing decision",
+		"key_id", key.ID, "service_model_id", router.ID, "provider_model_id", res.ProviderModelID,
+		"cause", result.Cause, "down_cause", string(innerCause), "model", res.ModelID, "depth", depth)
+	return res, autoCause(result.Cause), nil
+}
+
+// candidateOrder 返回候选的顺延顺序：选中目标优先，其余按候选集原序（priority, upstream_id）。
+// down 候选与 up 候选在同一条候选集内比较时，用 candidateKey 判等（down 的键是 down:<id>）。
+func candidateOrder(candidates []model.Candidate, chosen model.Candidate) []model.Candidate {
 	order := make([]model.Candidate, 0, len(candidates))
 	order = append(order, chosen)
 	for _, c := range candidates {
-		if c.ProviderModelID != chosen.ProviderModelID {
+		if candidateKey(c) != candidateKey(chosen) {
 			order = append(order, c)
 		}
 	}
-	var res *model.Resolved
+	return order
+}
+
+// resolveCandidateOrder 沿顺延顺序装配目标：up 候选经 ResolveUpstreamByID；down 候选先查环与
+// 深度守卫，再以该 down 行为 router 递归解析（只看 global 作用域），返回最终 up 目标。
+// 凭据不可用或子路由无可解析目标时顺延下一候选；环、超深与加载失败直接返回错误。
+// innerCause 是递归层的判定原因（仅 down 候选命中时非空），不覆盖调用方本层策略的 cause。
+func (h *Handler) resolveCandidateOrder(
+	ctx context.Context,
+	key *model.APIKey,
+	reqBody map[string]any,
+	kind IngressKind,
+	router *model.AIModel,
+	depth int,
+	path map[uint]bool,
+	order []model.Candidate,
+) (*model.Resolved, autoCause, error) {
 	for _, c := range order {
-		candidateRes, rerr := h.store.ResolveProviderModelByID(ctx, c.ProviderModelID)
+		if c.IsDownstream {
+			if path[c.DownstreamID] {
+				return nil, "", model.ErrRoutingLoop
+			}
+			if depth+1 > maxRoutingDepth {
+				return nil, "", model.ErrRoutingDepth
+			}
+			down, derr := h.store.GetAIModelByID(ctx, c.DownstreamID)
+			if derr != nil {
+				slog.Error("load downstream routing candidate failed",
+					"error", derr, "service_model_id", router.ID, "downstream_id", c.DownstreamID)
+				return nil, "", derr
+			}
+			next := make(map[uint]bool, len(path)+1)
+			for id := range path {
+				next[id] = true
+			}
+			next[down.ID] = true
+			subRes, subCause, rerr := h.resolveRouter(ctx, key, reqBody, kind, down, depth+1, next)
+			if rerr == nil {
+				return subRes, subCause, nil
+			}
+			if errors.Is(rerr, model.ErrCredentialUnavailable) || errors.Is(rerr, model.ErrNoUsableTarget) {
+				// 子 down 候选无可解析目标（全部禁用/被过滤）与凭据不可用同口径：跳过它看外层下一候选。
+				slog.Warn("downstream candidate unresolvable, advancing to next candidate",
+					"error", rerr, "service_model_id", router.ID, "downstream_id", c.DownstreamID)
+				continue
+			}
+			return nil, "", rerr
+		}
+		candidateRes, rerr := h.store.ResolveUpstreamByID(ctx, c.ProviderModelID)
 		if rerr == nil {
-			res = candidateRes
-			break
+			return candidateRes, "", nil
 		}
 		if errors.Is(rerr, model.ErrCredentialUnavailable) {
 			slog.Warn("candidate credential unavailable, advancing to next candidate",
-				"error", rerr, "service_model_id", svc.ID, "provider_model_id", c.ProviderModelID)
+				"error", rerr, "service_model_id", router.ID, "provider_model_id", c.ProviderModelID)
 			continue
 		}
 		slog.Error("resolve routing candidate failed",
-			"error", rerr, "service_model_id", svc.ID, "provider_model_id", c.ProviderModelID)
-		h.writeIngressError(w, r, http.StatusInternalServerError, msgInternalError)
-		return nil, false
+			"error", rerr, "service_model_id", router.ID, "provider_model_id", c.ProviderModelID)
+		return nil, "", rerr
 	}
-	if res == nil {
-		slog.Error("all routing candidates have unavailable credentials",
-			"service_model_id", svc.ID, "key_id", key.ID)
-		h.writeIngressError(w, r, http.StatusInternalServerError, msgInternalError)
-		return nil, false
-	}
-	res.ServiceModelID = svc.ID
-	res.ServiceModelName = svc.Name
-	res.Candidates = candidates
-
-	slog.Debug("service model routing decision",
-		"key_id", key.ID, "service_model_id", svc.ID, "provider_model_id", res.ProviderModelID,
-		"cause", result.Cause, "model", res.ModelID)
-	// 响应头只回告实际选中的上游 model_id（下游名由响应体的 model 字段回显）。
-	w.Header().Set(autoRoutedHeader, res.ModelID)
-
-	return res, h.checkQuota(w, r, key, res)
+	slog.Error("all routing candidates have unavailable credentials",
+		"service_model_id", router.ID, "key_id", key.ID)
+	return nil, "", model.ErrCredentialUnavailable
 }
 
 // checkQuota 做配额检查；超限时已写出错误响应并返回 false。
@@ -726,7 +851,7 @@ func (h *Handler) checkQuota(
 // 随后并入 modelAliases 的别名超集（name/display_name/context_length/max_input_tokens/
 // input/input_modalities/output_modalities/mode/effort/supported_reasoning_levels/reasoning），
 // 供各家下游 Agent 读取；这些别名是同一份真值的投影，与上面四个字段不冲突。
-func modelEntry(id string, created int64, m model.ServiceModel) map[string]any {
+func modelEntry(id string, created int64, m model.AIModel) map[string]any {
 	entry := map[string]any{
 		"id":       id,
 		"object":   "model",
@@ -761,7 +886,7 @@ func modelEntry(id string, created int64, m model.ServiceModel) map[string]any {
 // 每行都发；能力派生字段在真值未配置时省略，不补 null / 空数组 / 空对象。
 // max_input_tokens 是派生的输入上限（context_window - max_output_tokens），不是上游透传值，
 // 结果非正时省略；context_window 语义为输入与输出 token 合计，context_length 与它同值。
-func modelAliases(id string, m model.ServiceModel) map[string]any {
+func modelAliases(id string, m model.AIModel) map[string]any {
 	name := m.DisplayName
 	if name == "" {
 		name = m.Name
@@ -828,7 +953,7 @@ func (h *Handler) handleModels(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusInternalServerError, msgInternalError)
 		return
 	}
-	var infos []model.ServiceModel
+	var infos []model.AIModel
 	if all {
 		// 通配绑定可见所有已启用的下游名，含未来新增的。
 		rows, err := h.store.ListServiceModels(r.Context())

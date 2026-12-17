@@ -50,7 +50,7 @@ func stubCandidates() []model.Candidate {
 
 func stubRouteInput() RouteInput {
 	return RouteInput{
-		ServiceModel: &model.ServiceModel{ID: 7, RoutingStrategy: "decision"},
+		ServiceModel: &model.AIModel{ID: 7, RoutingStrategy: "decision"},
 		Candidates:   stubCandidates(),
 		Now:          autoNow(),
 	}
@@ -94,10 +94,12 @@ func TestCandidatesForKindComplement(t *testing.T) {
 		{ProviderModelID: 1, ModelID: "chat-up", ModelType: model.ModelTypeOpenAI},
 		{ProviderModelID: 2, ModelID: "decider", ModelType: model.ModelTypeDecisions},
 		{ProviderModelID: 3, ModelID: "anthropic-up", ModelType: model.ModelTypeAnthropic},
+		// down 候选（ModelID 空、ModelType 空）不是决策协议，按 chat 候选保留。
+		{ProviderModelID: 4, DownstreamID: 4, IsDownstream: true},
 	}
 	chat := candidatesForKind(pool, KindChat)
-	if len(chat) != 2 {
-		t.Fatalf("chat candidates = %+v, want the two non-decision models", chat)
+	if len(chat) != 3 {
+		t.Fatalf("chat candidates = %+v, want the two non-decision models plus the down candidate", chat)
 	}
 	for _, c := range chat {
 		if c.ProviderModelID == 2 {
@@ -107,6 +109,12 @@ func TestCandidatesForKindComplement(t *testing.T) {
 	decision := candidatesForKind(pool, KindDecision)
 	if len(decision) != 1 || decision[0].ProviderModelID != 2 {
 		t.Fatalf("decision candidates = %+v, want only the decision model", decision)
+	}
+	// down 候选在决策入口被丢弃（递归后内层候选集再按 kind 过滤）。
+	for _, c := range decision {
+		if c.IsDownstream {
+			t.Fatalf("down candidate leaked into decision candidates: %+v", decision)
+		}
 	}
 }
 

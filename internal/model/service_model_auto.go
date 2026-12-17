@@ -73,15 +73,16 @@ func AutoServiceModelName(provider, modelID string) string {
 
 // AutoEnsureResult 是一次自动 ensure 的结果（供写路径与导入 details 使用）。
 type AutoEnsureResult struct {
-	ServiceModel   *ServiceModel
+	ServiceModel   *AIModel
 	Created        bool   // 本次新建了 ServiceModel
 	Skipped        bool   // 名称冲突，未创建/未修改任何路由实例
-	CreatedTargets []uint // 本次新建的自动候选边对应的 provider_model_id
+	CreatedTargets []uint // 本次新建的自动候选边对应的 upstream_id（ai_model 的 up 行 id）
 }
 
 // ensureAutoServiceModelsTx 幂等确保模型组对应的自动路由实例与自动候选边存在。
 // 归属只认 auto_key；同名手工实例不会被接管或挂边。
-func ensureAutoServiceModelsTx(tx *gorm.DB, rows []ProviderModel) (AutoEnsureResult, error) {
+// rows 是模型组内的 up 行（调用方按 provider/model_id 过滤 model_type='up'）。
+func ensureAutoServiceModelsTx(tx *gorm.DB, rows []AIModel) (AutoEnsureResult, error) {
 	var out AutoEnsureResult
 	if len(rows) == 0 {
 		return out, nil
@@ -90,25 +91,28 @@ func ensureAutoServiceModelsTx(tx *gorm.DB, rows []ProviderModel) (AutoEnsureRes
 	provider, modelID := strings.TrimSpace(first.Provider), strings.TrimSpace(first.ModelID)
 	key := AutoServiceModelKey(provider, modelID)
 
-	var svc ServiceModel
+	var svc AIModel
 	err := tx.Where("auto_key = ?", key).First(&svc).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		name := autoServiceModelName(provider, modelID, key)
 		nameKey := NormalizeServiceModelName(name)
-		var taken int64
-		if err := tx.Model(&ServiceModel{}).Where("name_key = ?", nameKey).Count(&taken).Error; err != nil {
-			return out, fmt.Errorf("check auto service model name: %w", err)
-		}
-		if taken > 0 {
-			out.Skipped = true
-			return out, nil
+		// name_key 的唯一性只由 Store 层兜底（无库级唯一索引，见 AIModel.NameKey 注释）：
+		// 自动实例的写入路径同样必须经过 checkNameKeyUniqueTx，否则并发 ensure 或
+		// 手工 CreateServiceModel 与 ensure 竞争时双方都能通过检查并写进同名 down 行。
+		if err := checkNameKeyUniqueTx(tx, 0, nameKey); err != nil {
+			if errors.Is(err, ErrNameKeyTaken) {
+				out.Skipped = true
+				return out, nil
+			}
+			return out, err
 		}
 		display := strings.TrimSpace(first.ModelName)
 		if display == "" {
 			display = first.ModelID
 		}
-		svc = ServiceModel{
-			Name: name, NameKey: nameKey, DisplayName: display, Enabled: true,
+		svc = AIModel{
+			ModelType: AIModelKindDown,
+			Name:      name, NameKey: nameKey, DisplayName: display, Enabled: true,
 			RoutingStrategy: AutoServiceModelStrategy, RoutingStrategyArgs: AutoServiceModelStrategyArgs,
 			ContextWindow: first.ContextWindow, MaxOutputTokens: first.MaxOutputTokens,
 			SupportsImage: first.SupportsImage, EffortLevels: first.EffortLevels,
@@ -121,12 +125,14 @@ func ensureAutoServiceModelsTx(tx *gorm.DB, rows []ProviderModel) (AutoEnsureRes
 		if svc.ID == 0 || res.RowsAffected == 0 {
 			// 并发下可能被别的请求创建；回读 auto_key。MySQL REPEATABLE READ 下普通 First
 			// 可能仍使用事务快照而看不到已提交的竞争行，因此非 SQLite 用锁定当前读回读。
-			// 唯一索引（auto_key / name_key）仍是最终仲裁；name_key 被不同 auto_key 占用时
-			// 回读 auto_key 为空，按跳过处理。
-			var reloaded ServiceModel
+			// 唯一的最终仲裁是 auto_key 唯一索引（name_key 已无库级唯一约束，见
+			// AIModel.NameKey 注释）：ON CONFLICT DO NOTHING 只会在同一 auto_key 已被
+			// 并发插入时跳过本次插入，此时回读必能读到竞争行；回读不到说明竞争行已回滚，
+			// 异常按跳过处理。
+			var reloaded AIModel
 			if rerr := currentRead(tx.Where("auto_key = ?", key)).First(&reloaded).Error; rerr != nil {
 				if errors.Is(rerr, gorm.ErrRecordNotFound) {
-					out.Skipped = true // name_key 被并发占用
+					out.Skipped = true
 					return out, nil
 				}
 				return out, fmt.Errorf("reload auto service model: %w", rerr)
@@ -140,8 +146,8 @@ func ensureAutoServiceModelsTx(tx *gorm.DB, rows []ProviderModel) (AutoEnsureRes
 	}
 
 	for _, row := range rows {
-		target := ServiceModelTarget{
-			ServiceModelID: svc.ID, ProviderModelID: row.ID,
+		target := AIModelTarget{
+			RouterID: svc.ID, UpstreamID: row.ID,
 			Scope: RouterScopeGlobal, ScopeID: 0, Priority: 0, Enabled: true, AutoCreated: true,
 		}
 		res := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&target)
@@ -167,8 +173,9 @@ func (s *Store) EnsureAutoServiceModelForGroup(ctx context.Context, provider, mo
 			if err := lockProviderModelGroupTx(tx, provider, modelID); err != nil {
 				return err
 			}
-			var rows []ProviderModel
-			if err := currentRead(tx.Where("provider = ? AND model_id = ?", provider, modelID)).
+			var rows []AIModel
+			if err := currentRead(tx.Where("provider = ? AND model_id = ? AND model_type = ?",
+				provider, modelID, AIModelKindUp)).
 				Order("id ASC").Find(&rows).Error; err != nil {
 				return fmt.Errorf("load provider model group: %w", err)
 			}
@@ -190,8 +197,9 @@ func (s *Store) EnsureAutoServiceModelForGroup(ctx context.Context, provider, mo
 // PreviewAutoEnsure 只读计算 ensure 会做什么（供导入 dry-run 使用），不写库。
 func (s *Store) PreviewAutoEnsure(ctx context.Context, provider, modelID string) (AutoEnsureResult, error) {
 	var out AutoEnsureResult
-	var rows []ProviderModel
-	if err := s.db.WithContext(ctx).Where("provider = ? AND model_id = ?", provider, modelID).
+	var rows []AIModel
+	if err := s.db.WithContext(ctx).
+		Where("provider = ? AND model_id = ? AND model_type = ?", provider, modelID, AIModelKindUp).
 		Order("id ASC").Find(&rows).Error; err != nil {
 		return out, err
 	}
@@ -199,14 +207,14 @@ func (s *Store) PreviewAutoEnsure(ctx context.Context, provider, modelID string)
 		return out, gorm.ErrRecordNotFound
 	}
 	key := AutoServiceModelKey(provider, modelID)
-	var svc ServiceModel
+	var svc AIModel
 	err := s.db.WithContext(ctx).Where("auto_key = ?", key).First(&svc).Error
 	if err == nil {
 		out.ServiceModel = &svc
 		for _, row := range rows {
 			var n int64
-			if err := s.db.WithContext(ctx).Model(&ServiceModelTarget{}).
-				Where("service_model_id = ? AND provider_model_id = ? AND scope = ? AND scope_id = 0",
+			if err := s.db.WithContext(ctx).Model(&AIModelTarget{}).
+				Where("router_id = ? AND upstream_id = ? AND scope = ? AND scope_id = 0",
 					svc.ID, row.ID, RouterScopeGlobal).Count(&n).Error; err != nil {
 				return out, err
 			}
@@ -220,13 +228,12 @@ func (s *Store) PreviewAutoEnsure(ctx context.Context, provider, modelID string)
 		return out, err
 	}
 	nameKey := NormalizeServiceModelName(autoServiceModelName(provider, modelID, key))
-	var taken int64
-	if err := s.db.WithContext(ctx).Model(&ServiceModel{}).Where("name_key = ?", nameKey).Count(&taken).Error; err != nil {
+	if err := s.checkNameKeyUnique(ctx, 0, nameKey); err != nil {
+		if errors.Is(err, ErrNameKeyTaken) {
+			out.Skipped = true
+			return out, nil
+		}
 		return out, err
-	}
-	if taken > 0 {
-		out.Skipped = true
-		return out, nil
 	}
 	out.Created = true
 	for _, row := range rows {
@@ -235,7 +242,7 @@ func (s *Store) PreviewAutoEnsure(ctx context.Context, provider, modelID string)
 	return out, nil
 }
 
-// BackfillAutoServiceModels 一次性回填存量上游模型组；返回新建的 ServiceModel 数。
+// BackfillAutoServiceModels 一次性回填存量上游模型组；返回新建的下游模型数。
 // 由 settings.auto_service_model_backfill_v1 标记保证只运行一次。
 func (s *Store) BackfillAutoServiceModels(ctx context.Context) (int, error) {
 	st, err := s.GetSettings(ctx)
@@ -245,12 +252,13 @@ func (s *Store) BackfillAutoServiceModels(ctx context.Context) (int, error) {
 	if st.AutoServiceModelBackfillV1 {
 		return 0, nil
 	}
-	var models []ProviderModel
-	if err := s.db.WithContext(ctx).Order("provider ASC, model_id ASC, id ASC").Find(&models).Error; err != nil {
+	var models []AIModel
+	if err := s.db.WithContext(ctx).Where("model_type = ?", AIModelKindUp).
+		Order("provider ASC, model_id ASC, id ASC").Find(&models).Error; err != nil {
 		return 0, fmt.Errorf("list provider models for backfill: %w", err)
 	}
 	type groupKey struct{ provider, modelID string }
-	groups := make(map[groupKey][]ProviderModel)
+	groups := make(map[groupKey][]AIModel)
 	order := make([]groupKey, 0)
 	for _, m := range models {
 		k := groupKey{m.Provider, m.ModelID}
@@ -290,9 +298,16 @@ func (e *ProviderModelTargetRefsError) Error() string {
 	return fmt.Sprintf("provider model is referenced by %d service model target(s)", e.Count)
 }
 
+// ServiceModelTargetRefsError 表示下游模型仍被其他路由作为候选目标（incoming 边）引用，拒绝删除。
+type ServiceModelTargetRefsError struct{ Count int64 }
+
+func (e *ServiceModelTargetRefsError) Error() string {
+	return fmt.Sprintf("service model is a target of %d service model(s)", e.Count)
+}
+
 // CreateProviderModelWithAutoServiceModel 单事务内创建上游行、补零值并 ensure 自动路由实例。
 func (s *Store) CreateProviderModelWithAutoServiceModel(
-	ctx context.Context, m *ProviderModel, zeroPatch map[string]any,
+	ctx context.Context, m *AIModel, zeroPatch map[string]any,
 ) error {
 	var err error
 	// 与模型组/变体写路径使用同一把组级写锁，串行化同一 (provider, model_id) 的创建；
@@ -302,18 +317,21 @@ func (s *Store) CreateProviderModelWithAutoServiceModel(
 			if err := lockProviderModelGroupTx(tx, m.Provider, m.ModelID); err != nil {
 				return err
 			}
+			// 显式写 up 种类与协议默认值：协议列在 up 行必须非空（BeforeCreate 只是兜底）。
+			m.ModelType = AIModelKindUp
+			m.ProtocolType = defaultUpstreamProtocol(m.ProtocolType)
 			if err := tx.Create(m).Error; err != nil {
 				return fmt.Errorf("create provider model: %w", err)
 			}
 			if len(zeroPatch) > 0 {
-				if err := tx.Model(&ProviderModel{}).Where("id = ?", m.ID).Updates(zeroPatch).Error; err != nil {
+				if err := tx.Model(&AIModel{}).Where("id = ?", m.ID).Updates(zeroPatch).Error; err != nil {
 					return fmt.Errorf("patch provider model: %w", err)
 				}
 				if err := currentRead(tx).First(m, m.ID).Error; err != nil {
 					return fmt.Errorf("reload provider model: %w", err)
 				}
 			}
-			res, err := ensureAutoServiceModelsTx(tx, []ProviderModel{*m})
+			res, err := ensureAutoServiceModelsTx(tx, []AIModel{*m})
 			if err != nil {
 				return err
 			}
@@ -334,8 +352,8 @@ func (s *Store) CreateProviderModelWithAutoServiceModel(
 
 // deleteAutoTargetsForProviderModelTx 删除该上游行的全部 auto_created 候选边（手工边不动）。
 func deleteAutoTargetsForProviderModelTx(tx *gorm.DB, providerModelID uint) error {
-	if err := tx.Where("provider_model_id = ? AND auto_created = ?", providerModelID, true).
-		Delete(&ServiceModelTarget{}).Error; err != nil {
+	if err := tx.Where("upstream_id = ? AND auto_created = ?", providerModelID, true).
+		Delete(&AIModelTarget{}).Error; err != nil {
 		return fmt.Errorf("delete auto service model targets: %w", err)
 	}
 	return nil
@@ -344,8 +362,9 @@ func deleteAutoTargetsForProviderModelTx(tx *gorm.DB, providerModelID uint) erro
 // ensureAutoServiceModelGroupByKeyTx 读取指定模型组的全部行并 ensure 其自动路由实例与候选边。
 // 组内行用当前读加载，确保 MySQL 下能看到并发已提交的新行；ensure 自身处理名称冲突跳过。
 func ensureAutoServiceModelGroupByKeyTx(tx *gorm.DB, provider, modelID string) error {
-	var rows []ProviderModel
-	if err := currentRead(tx.Where("provider = ? AND model_id = ?", provider, modelID)).
+	var rows []AIModel
+	if err := currentRead(tx.Where("provider = ? AND model_id = ? AND model_type = ?",
+		provider, modelID, AIModelKindUp)).
 		Order("id ASC").Find(&rows).Error; err != nil {
 		return fmt.Errorf("load provider model group for auto service model: %w", err)
 	}
@@ -386,13 +405,14 @@ func syncAutoServiceModelAfterRenameTx(
 
 	// 旧身份是否仍有其他上游行：当前读避免 MySQL 可重复读快照看不到并发提交/删除。
 	var remaining int64
-	if err := currentRead(tx.Model(&ProviderModel{}).
-		Where("provider = ? AND model_id = ? AND id <> ?", oldProvider, oldModelID, rowID)).
+	if err := currentRead(tx.Model(&AIModel{}).
+		Where("provider = ? AND model_id = ? AND id <> ? AND model_type = ?",
+			oldProvider, oldModelID, rowID, AIModelKindUp)).
 		Count(&remaining).Error; err != nil {
 		return fmt.Errorf("count remaining provider model group rows: %w", err)
 	}
 
-	var oldSvc ServiceModel
+	var oldSvc AIModel
 	oldErr := currentRead(tx.Where("auto_key = ?", oldKey)).First(&oldSvc).Error
 	if oldErr != nil && !errors.Is(oldErr, gorm.ErrRecordNotFound) {
 		return fmt.Errorf("find auto service model for rename: %w", oldErr)
@@ -412,14 +432,14 @@ func syncAutoServiceModelAfterRenameTx(
 		return ensureAutoServiceModelGroupByKeyTx(tx, newProvider, newModelID)
 	}
 
-	var destinationSvc ServiceModel
+	var destinationSvc AIModel
 	clashErr := currentRead(tx.Where("auto_key = ? AND id <> ?", newKey, oldSvc.ID)).
 		First(&destinationSvc).Error
 	switch {
 	case clashErr == nil:
 		// 新 key 已被其他自动实例占用：不覆盖，旧实例保留；本行改挂目的地实例。
 		slog.Warn("auto service model key not migrated: new key already taken",
-			"service_model_id", oldSvc.ID, "provider", newProvider, "model_id", newModelID)
+			"router_id", oldSvc.ID, "provider", newProvider, "model_id", newModelID)
 		if err := deleteAutoTargetsForProviderModelTx(tx, rowID); err != nil {
 			return err
 		}
@@ -429,7 +449,7 @@ func syncAutoServiceModelAfterRenameTx(
 	}
 
 	// 迁移旧实例 auto_key 到新组合（沿用同一实例 ID、名称与已有边），再 ensure 目的地组补齐自动边。
-	if err := tx.Model(&ServiceModel{}).Where("id = ?", oldSvc.ID).Update("auto_key", newKey).Error; err != nil {
+	if err := tx.Model(&AIModel{}).Where("id = ?", oldSvc.ID).Update("auto_key", newKey).Error; err != nil {
 		return fmt.Errorf("sync auto service model key: %w", err)
 	}
 	return ensureAutoServiceModelGroupByKeyTx(tx, newProvider, newModelID)

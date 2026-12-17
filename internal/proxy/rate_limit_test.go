@@ -289,7 +289,7 @@ func TestRateLimit_EarlyReturnRefunds(t *testing.T) {
 func TestRateLimit_DecisionsUnaffected(t *testing.T) {
 	e := newEnvWithLimiter(t, respondConstantJSON(http.StatusOK, decisionSystemOneReply), ratelimit.NewMemory())
 	m := newProviderModel("up-decision", e.upstream.URL+"/v1")
-	m.ModelType = model.ModelTypeSystemOne
+	m.ProtocolType = model.ModelTypeSystemOne
 	m.BillingMode = model.BillingModeInputOnly
 	mustCreateProviderModel(t, e.store, m)
 	key, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))

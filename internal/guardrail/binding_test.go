@@ -13,7 +13,7 @@
 
 package guardrail
 
-// 白盒单测：模型级绑定的维度是「下游 service_models.id」，与本次选中的上游候选无关
+// 白盒单测：模型级绑定的维度是「ai_model 的 down 行 id」，与本次选中的上游候选无关
 // （设计裁决 37）。必须白盒断言的理由：绑定解析走的是快照内部结构，黑盒只能看到
 // 「护栏有没有跑」，无法区分「按下游名匹配」与「碰巧按上游 ID 匹配」。
 //
@@ -44,9 +44,9 @@ func newBindingTestStore(t *testing.T) *model.Store {
 }
 
 // mustCreateBindingServiceModel 入库一个启用的下游模型。
-func mustCreateBindingServiceModel(t *testing.T, store *model.Store, name string) *model.ServiceModel {
+func mustCreateBindingServiceModel(t *testing.T, store *model.Store, name string) *model.AIModel {
 	t.Helper()
-	svc := &model.ServiceModel{Name: name, Enabled: true}
+	svc := &model.AIModel{Name: name, Enabled: true}
 	if err := store.CreateServiceModel(context.Background(), svc); err != nil {
 		t.Fatalf("create service model %q: %v", name, err)
 	}
@@ -54,11 +54,11 @@ func mustCreateBindingServiceModel(t *testing.T, store *model.Store, name string
 }
 
 // mustCreateBindingUpstream 入库一个启用的上游模型。
-func mustCreateBindingUpstream(t *testing.T, store *model.Store, modelID string) *model.ProviderModel {
+func mustCreateBindingUpstream(t *testing.T, store *model.Store, modelID string) *model.AIModel {
 	t.Helper()
-	m := &model.ProviderModel{
+	m := &model.AIModel{
 		Provider: "test", ModelID: modelID, ModelName: modelID,
-		URL: "https://upstream.test/v1", ModelType: model.ModelTypeOpenAI,
+		URL: "https://upstream.test/v1", ModelType: model.AIModelKindUp, ProtocolType: model.ModelTypeOpenAI,
 		QuotaDay: -1, Enabled: true, CustomHTTPHeaders: "{}", CompatOptions: "{}",
 	}
 	if err := store.CreateProviderModel(context.Background(), m); err != nil {
@@ -77,7 +77,7 @@ func resolveIDs(refs []bindingRef) []uint {
 }
 
 // TestGuardrailModelBindingUsesServiceModelID 钉住模型级绑定的匹配键是
-// Meta.ServiceModelID（下游 service_models.id），而不是上游模型 ID。
+// Meta.ServiceModelID（ai_model 的 down 行 id），而不是上游模型 ID。
 func TestGuardrailModelBindingUsesServiceModelID(t *testing.T) {
 	store := newBindingTestStore(t)
 
@@ -140,9 +140,9 @@ func TestGuardrailBindingSurvivesCandidateDrift(t *testing.T) {
 	if err := store.CreateAPIKeyWithServiceModels(ctx, key, nil); err != nil {
 		t.Fatalf("create api key: %v", err)
 	}
-	for _, up := range []*model.ProviderModel{upA, upB} {
-		if err := store.CreateServiceModelTarget(ctx, &model.ServiceModelTarget{
-			ServiceModelID: svc.ID, ProviderModelID: up.ID,
+	for _, up := range []*model.AIModel{upA, upB} {
+		if err := store.CreateAIModelTarget(ctx, &model.AIModelTarget{
+			RouterID: svc.ID, UpstreamID: up.ID,
 			Scope: model.RouterScopeGlobal, ScopeID: 0, Priority: 0, Enabled: true,
 		}); err != nil {
 			t.Fatalf("create target for %q: %v", up.ModelID, err)

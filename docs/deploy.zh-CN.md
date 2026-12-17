@@ -40,15 +40,17 @@ mysql -h 127.0.0.1 -P 3306 -u root \
 mysql -h 127.0.0.1 -P 3306 -u root aigate < sql/init.sql
 ```
 
-`sql/init.sql` 会创建全部表（共 26 张：`users`、`provider_models`、`api_keys`、
+`sql/init.sql` 会创建全部表（共 25 张：`users`、`ai_model`、`api_keys`、
 `llm_usage_logs`、`daily_usage_summaries`、`user_groups`、`settings`、`credentials`、
 `webhooks`、`webhook_deliveries`、`response_states`、`ai_model_prices`、
 `ai_model_price_rates`、`ai_model_price_corrections`、`billing_calendar`、`currency_rates`、
-`service_models`、`service_model_targets`、`api_key_service_models`、
+`ai_model_targets`、`api_key_service_models`、
 `api_key_model_rate_limits`、`mcp_servers`、`api_key_mcp_servers`、`mcp_tool_calls`、
 `guardrails`、`guardrail_bindings`、`guardrail_runs`），并写入单例 `settings` 行，作为全局默认值的承载。
-`provider_models` 是上游部署，`service_models` 是公开下游名，`service_model_targets` 是路由关联边，
-`api_key_service_models` 是密钥可见性，`api_key_model_rate_limits` 是密钥 × 下游模型的限流配置；
+`ai_model` 一张表同时承载上下游模型行，由 `model_type` 区分（`up` 上游部署、`down` 公开下游名），
+协议列为 `protocol_type`（`down` 行为空串）；`ai_model_targets` 是路由关联边（`router_id` 必须是
+`down` 行，`upstream_id` 可以是 `up` 或 `down` 行），`api_key_service_models` 是密钥可见性（列
+`model_id`）；`api_key_model_rate_limits` 是密钥 × 下游模型的限流配置；
 `ai_model_price_rates` 是价目扩展费率行、`ai_model_price_corrections` 是价目纠错审计。三张 `mcp_*` 是 MCP 网关的服务器注册表、密钥级授权与
 工具调用审计（见 [docs/mcp.zh-CN.md](mcp.zh-CN.md)）；三张 `guardrail*` 是护栏引擎的配置、
 绑定与运行审计（见 [docs/guardrail.zh-CN.md](guardrail.zh-CN.md)）。
@@ -161,8 +163,8 @@ Lua 脚本刻意**不调用** Redis `TIME`，因此不存在多实例时钟漂�
 
 1. 密钥整体 —— `api_keys.rpm_limit` / `tpm_limit`。
 2. 密钥 × 下游服务模型 —— `api_key_model_rate_limits`，管理面密钥接口以 `model_rpm_limit` /
-   `model_tpm_limit` 映射暴露，键为下游 `service_models.name`。
-3. 上游供应商模型 —— `provider_models.rpm_limit` / `tpm_limit`，按实际选中的
+   `model_tpm_limit` 映射暴露，键为下游 `down` 行的 `ai_model.name`。
+3. 上游供应商模型 —— 选中 `up` 行的 `ai_model.rpm_limit` / `tpm_limit`，按实际选中的
    `provider_model_id` 计数。
 
 `0` = 不限（所有字段缺省为 0）。RPM 每请求只记一次、不退桶；TPM 在准入时预留「输入估算 +
@@ -206,7 +208,7 @@ Redis（错误告警限频为每 10 秒一次）。`-redis-url` 为空时，在�
 
 ## 密钥加密
 
-有两列存放密钥：`credentials.secrets_json`（上游凭据，每个 `provider_models` 行以
+有两列存放密钥：`credentials.secrets_json`（上游凭据，每个上游 `ai_model` 行以
 `credential_id` 引用一个）与 `webhooks.secret`。模型行本身不带密钥。两列适用同一策略。
 
 | 状态 | 行为 |
@@ -426,6 +428,10 @@ MCP 面路由始终注册，没有单独开关；未登记任何上游服务器�
 
 ### 限流相关的 schema 升级（仅 pre-0.3.0）
 
+> 历史说明：执行当时模型表还是 `provider_models` / `service_models`。在当前（合并为 `ai_model` 的）
+> 版本上，唯一受支持的安装路径是全新导入 `sql/init.sql`（0.4.0 起的全新安装口径）；本脚本仅保留其
+> 历史升级窗口。
+
 `api_key_model_rate_limits` 与限流列随 **0.3.0** 发布（当时 `sql/init.sql` 为 24 张表；
 0.4.0 为 26 张表并已包含）。`sql/20261216-rate-limit.sql` 仅适用于 0.3.0 之前创建
 （pre-0.3.0 / 20261216 前）的 MySQL 实例，不得对 0.3.0 或 0.4.0 schema 执行；
@@ -433,7 +439,7 @@ MCP 面路由始终注册，没有单独开关；未登记任何上游服务器�
 脚本才是适用于 0.4.0 schema 的升级脚本。
 
 ```bash
-mysql -u... -p dbname < sql/20261216-rate-limit.sql     # api_keys / provider_models 的 rpm_limit + tpm_limit，以及 api_key_model_rate_limits 表
+mysql -u... -p dbname < sql/20261216-rate-limit.sql     # （历史，仅 pre-0.3.0）api_keys / provider_models 的 rpm_limit + tpm_limit，以及 api_key_model_rate_limits 表
 ```
 
 该脚本**仅用于升级、不可重复执行**（`ALTER TABLE ... ADD COLUMN` + `CREATE TABLE`），第二次执行
@@ -441,6 +447,10 @@ mysql -u... -p dbname < sql/20261216-rate-limit.sql     # api_keys / provider_mo
 脚本只加列/建表、不改写已有行，因此未配置上限时（全部为 0 = 不限）数据面行为与之前一致。
 
 ### 自动服务模型 schema 升级（仅 MySQL；0.4.0 schema → 自动服务模型版本）
+
+> 历史说明：本脚本面向 0.4.0 schema，当时的模型表是 `provider_models` 与 `service_models` /
+> `service_model_targets`。当前版本已将它们合并为 `ai_model` + `ai_model_targets`；请在新库上全新
+> 导入当前 `sql/init.sql`，不要执行这些增量脚本。
 
 自动创建服务模型能力新增 `service_models.auto_key`（`CHAR(64) NULL`，唯一键
 `uk_service_models_auto_key`）、`service_model_targets.auto_created`（`TINYINT(1) NOT NULL

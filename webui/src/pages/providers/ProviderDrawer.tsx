@@ -94,7 +94,7 @@ export function ProviderDrawer({ group, onClose }: { group: ProviderGroup | null
 
   const [name, setName] = useState(group?.key ?? "");
   const [url, setUrl] = useState(first?.url ?? "");
-  const [modelType, setModelType] = useState(first?.model_type || "openai-completions");
+  const [modelType, setModelType] = useState(first?.protocol_type || "openai-completions");
   // url/type 只有被真正编辑过才回写：同组模型可能有不同端点，改名不该把它们压平。
   const [urlDirty, setUrlDirty] = useState(false);
   const [typeDirty, setTypeDirty] = useState(false);

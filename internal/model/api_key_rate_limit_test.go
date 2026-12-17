@@ -187,7 +187,7 @@ func TestAPIKeyModelRateLimit_DeleteServiceModelCascade(t *testing.T) {
 	if len(rows) != 1 || rows[0].ServiceModelID != kept.ID {
 		t.Errorf("级联后限流行 = %+v, want only the kept service model %d", rows, kept.ID)
 	}
-	if n := countRows(t, db, &model.APIKeyModelRateLimit{}, "service_model_id = ?", deleted.ID); n != 0 {
+	if n := countRows(t, db, &model.APIKeyModelRateLimit{}, "model_id = ?", deleted.ID); n != 0 {
 		t.Errorf("删除下游模型后残留 %d 条限流行", n)
 	}
 }
@@ -266,7 +266,7 @@ func TestCreateAPIKeyWithServiceModelsAndRateLimits(t *testing.T) {
 	}
 }
 
-// TestResolvedCarriesRateLimits 覆盖限流列从 provider_models 传到 Resolved 与 Candidate。
+// TestResolvedCarriesRateLimits 覆盖限流列从 ai_model 传到 Resolved 与 Candidate。
 func TestResolvedCarriesRateLimits(t *testing.T) {
 	store := newTestStore(t)
 	ctx := testCtx()
@@ -278,9 +278,9 @@ func TestResolvedCarriesRateLimits(t *testing.T) {
 		t.Fatalf("CreateProviderModel: %v", err)
 	}
 
-	resolved, err := store.ResolveProviderModelByID(ctx, up.ID)
+	resolved, err := store.ResolveUpstreamByID(ctx, up.ID)
 	if err != nil {
-		t.Fatalf("ResolveProviderModelByID: %v", err)
+		t.Fatalf("ResolveUpstreamByID: %v", err)
 	}
 	if resolved.RPMLimit != 12 || resolved.TPMLimit != 12000 {
 		t.Errorf("Resolved = %+v, want RPMLimit 12 / TPMLimit 12000", resolved)

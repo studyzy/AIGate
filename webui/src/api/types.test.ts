@@ -81,6 +81,14 @@ describe("TestServiceModelTypes", () => {
     expect(binding.service_model_id).toBe(1);
   });
 
+  it("reads kind and protocol_type from the merged ai_model response", () => {
+    // 合并后的响应带 kind=down；protocol_type 对 down 行为空串（只对 up 行有意义）。
+    const down: ServiceModel = { ...SERVICE_MODEL, kind: "down", protocol_type: "" };
+    expect(down.kind).toBe("down");
+    expect(down.protocol_type).toBe("");
+    expect(SERVICE_MODEL.id).toBe(1);
+  });
+
   it("models target edges with scope and priority", () => {
     const target: ServiceModelTarget = {
       id: 3,
@@ -140,12 +148,13 @@ describe("TestServiceModelTypes", () => {
   it("drops api_key and user_key_required from the upstream model contract", () => {
     const model: ProviderModel = {
       id: 2,
+      kind: "up",
       provider: "openai",
       model_id: "gpt-4o",
       model_name: "GPT-4o",
       url: "https://api.openai.com/v1",
       credential_id: 3,
-      model_type: "openai-completions",
+      protocol_type: "openai-completions",
       billing_mode: "per_token",
       custom_http_headers: null,
       quota_day: 0,
@@ -164,6 +173,11 @@ describe("TestServiceModelTypes", () => {
       updated_at: "",
     };
     expect(model.credential_id).toBe(3);
+    // 协议值读响应字段 protocol_type；kind 区分合并后的 up/down 行。
+    expect(model.protocol_type).toBe("openai-completions");
+    expect(model.kind).toBe("up");
+    // @ts-expect-error 响应不再输出旧协议字段 model_type
+    model.model_type = "openai-completions";
 
     const input: ProviderModelInput = {
       provider: "openai",
@@ -171,6 +185,9 @@ describe("TestServiceModelTypes", () => {
       model_name: "GPT-4o",
       url: "https://api.openai.com/v1",
     };
+    // 请求体仍用 model_type 表示协议值（创建/更新 payload 不变）。
+    const protocolInput: ProviderModelInput = { ...input, model_type: "openai-completions" };
+    expect(protocolInput.model_type).toBe("openai-completions");
     // 上游模型不再接受模型自带的 api_key（裁决 36），BYOK 的 user_key_required 也一并删除。
     // @ts-expect-error api_key 不在上游模型契约里
     input.api_key = "sk-x";

@@ -148,7 +148,7 @@ func (h *Handler) handleResponses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 回显口径：响应体、response_states.request_model 与 lifecycle 的 GET 回显一律用下游名
-	// （service_models.name），而不是客户端的原始拼写——归一化后大小写/分隔符可能不同，
+	// （ai_model.name），而不是客户端的原始拼写——归一化后大小写/分隔符可能不同，
 	// 回显它会让「请求什么就回什么」在客户端看来是另一个模型。此处覆盖一次，后续所有
 	// 落库与回显路径（含 background）都取这个值。
 	if resolved.ServiceModelName != "" {
@@ -209,12 +209,12 @@ func (h *Handler) handleResponses(w http.ResponseWriter, r *http.Request) {
 	//    统一跑响应侧 post_call（设计 §5.3、§响应侧接入点）。引擎为 nil 时 writer
 	//    原样透传，行为与接入前逐字一致。
 	if h.guardrails == nil {
-		h.forwardResponsesWithFallback(w, r, key, resolved, reqBody, requestedModel, isStream, start, state)
+		h.forwardResponsesWithFallback(w, r, key, resolved, reqBody, requestedModel, isStream, start, state, KindChat)
 		return
 	}
 	sink := newGuardrailSink(w, h.guardrails, pre)
 	sink.ctx = r.Context()
-	h.forwardResponsesWithFallback(sink, r, key, resolved, reqBody, requestedModel, isStream, start, state)
+	h.forwardResponsesWithFallback(sink, r, key, resolved, reqBody, requestedModel, isStream, start, state, KindChat)
 	_ = sink.Commit(newResponsesResponseSurface)
 }
 
@@ -357,9 +357,10 @@ func (h *Handler) forwardResponsesWithFallback(
 	isStream bool,
 	start time.Time,
 	state *responsesStatefulInput,
+	kind IngressKind,
 ) {
 	ctx := r.Context()
-	chain := h.fallbackChainFor(ctx, primary, reqBody)
+	chain := h.fallbackChainFor(ctx, key, primary, reqBody, kind)
 	tried := map[uint]bool{}
 	sel := &fallbackSelection{}
 	st := rateLimitStateFromContext(ctx)

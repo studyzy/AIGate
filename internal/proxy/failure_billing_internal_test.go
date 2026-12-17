@@ -75,7 +75,7 @@ func TestProxy_UpstreamErrorWithUsageIsBilled(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 
 	ctx := context.Background()
-	aiModel := &model.ProviderModel{
+	aiModel := &model.AIModel{
 		Provider:  "mock-provider",
 		ModelID:   "mock-a",
 		ModelName: "name-mock-a",
@@ -106,7 +106,7 @@ func TestProxy_UpstreamErrorWithUsageIsBilled(t *testing.T) {
 		t.Fatalf("create api key: %v", err)
 	}
 	// 新解析链按下游名取候选：补齐服务模型、关联边与密钥绑定。
-	svc := &model.ServiceModel{
+	svc := &model.AIModel{
 		Name:                aiModel.ModelID,
 		Enabled:             true,
 		RoutingStrategy:     "decision",
@@ -115,8 +115,8 @@ func TestProxy_UpstreamErrorWithUsageIsBilled(t *testing.T) {
 	if err := store.CreateServiceModel(ctx, svc); err != nil {
 		t.Fatalf("create service model: %v", err)
 	}
-	if err := store.CreateServiceModelTarget(ctx, &model.ServiceModelTarget{
-		ServiceModelID: svc.ID, ProviderModelID: aiModel.ID,
+	if err := store.CreateAIModelTarget(ctx, &model.AIModelTarget{
+		RouterID: svc.ID, UpstreamID: aiModel.ID,
 		Scope: model.RouterScopeGlobal, Enabled: true,
 	}); err != nil {
 		t.Fatalf("create service model target: %v", err)

@@ -14,7 +14,7 @@
 package proxy_test
 
 // 回显口径（设计 §7）：响应体里的 model 字段必须回显客户端请求的下游名
-// service_models.name，而实际选中的上游 model_id 只经响应头告知（裁决 38）。
+// ai_model.name，而实际选中的上游 model_id 只经响应头告知（裁决 38）。
 //
 // 两条口径刻意不同，所以这里同时断言：
 //   - 响应体 model == 下游名；
@@ -64,7 +64,7 @@ func TestChatResponseEchoesDownstreamName(t *testing.T) {
 }
 
 // TestRequestCompletedEventEchoesDownstreamName 钉住 webhook 事件的回显口径（设计 §7）：
-// request.completed 的 data.model 是下游名 service_models.name，而记账口径的
+// request.completed 的 data.model 是下游名 ai_model.name，而记账口径的
 // callback.Facts.ModelResolved 仍报上游 model_id，两条口径刻意不同（裁决 38）。
 func TestRequestCompletedEventEchoesDownstreamName(t *testing.T) {
 	sink := newFallbackEventSink()

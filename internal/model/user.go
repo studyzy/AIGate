@@ -121,7 +121,7 @@ func (s *Store) DeleteUser(ctx context.Context, id uint) error {
 		if err := tx.Model(&APIKey{}).Where("user_id = ?", id).Pluck("id", &keyIDs).Error; err != nil {
 			return fmt.Errorf("list user keys: %w", err)
 		}
-		if _, err := deleteServiceModelTargetsByScope(tx, RouterScopeUser, id); err != nil {
+		if _, err := deleteAIModelTargetsByScope(tx, RouterScopeUser, id); err != nil {
 			return err
 		}
 		if len(keyIDs) > 0 {
@@ -136,8 +136,8 @@ func (s *Store) DeleteUser(ctx context.Context, id uint) error {
 				return fmt.Errorf("delete guardrail bindings: %w", err)
 			}
 			if err := tx.Where("scope = ? AND scope_id IN ?", RouterScopeKey, keyIDs).
-				Delete(&ServiceModelTarget{}).Error; err != nil {
-				return fmt.Errorf("delete key service model targets: %w", err)
+				Delete(&AIModelTarget{}).Error; err != nil {
+				return fmt.Errorf("delete key ai model targets: %w", err)
 			}
 			if err := tx.Where("id IN ?", keyIDs).Delete(&APIKey{}).Error; err != nil {
 				return fmt.Errorf("delete keys: %w", err)

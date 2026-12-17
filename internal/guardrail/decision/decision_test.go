@@ -137,7 +137,7 @@ func configJSON(t *testing.T, checks []check, maxInputChars int, timeout string)
 	return configJSONForModel(t, 21, checks, maxInputChars, timeout)
 }
 
-// configJSONForModel 用真实的 provider_models.id 构造配置，供集成用例经 Store 取数。
+// configJSONForModel 用真实的 ai_model up 行 id 构造配置，供集成用例经 Store 取数。
 func configJSONForModel(t *testing.T, modelID uint, checks []check, maxInputChars int, timeout string) string {
 	t.Helper()
 	m := map[string]any{"model_id": modelID, "checks": checks}
@@ -669,9 +669,9 @@ func TestDecisionWrongModelTypeInStore(t *testing.T) {
 	up := newDecisionUpstream(t, predicateAnswers(0.9))
 	modelID := seedDecisionModel(t, store, up.srv.URL+"/v1")
 	if _, err := store.UpdateProviderModel(context.Background(), modelID, map[string]any{
-		"model_type": protocol.TypeOpenAICompletions,
+		"protocol_type": protocol.TypeOpenAICompletions,
 	}); err != nil {
-		t.Fatalf("update model_type: %v", err)
+		t.Fatalf("update protocol_type: %v", err)
 	}
 	k, err := guardrail.Open("decision_model", &guardrail.Deps{Store: store})
 	if err != nil {
@@ -765,12 +765,13 @@ func newIntegrationStore(t *testing.T) *model.Store {
 // 并按明文 api_key 同时入库一条凭据（上游密钥只经 credential_id 取首条 header 密钥）。
 func seedDecisionModel(t *testing.T, store *model.Store, url string) uint {
 	t.Helper()
-	m := &model.ProviderModel{
+	m := &model.AIModel{
 		Provider:          "test",
 		ModelID:           "decider-1",
 		ModelName:         "decider",
 		URL:               url,
-		ModelType:         protocol.TypeOpenAIDecisions,
+		ModelType:         model.AIModelKindUp,
+		ProtocolType:      protocol.TypeOpenAIDecisions,
 		CustomHTTPHeaders: `{}`,
 		CompatOptions:     `{}`,
 		QuotaDay:          -1,

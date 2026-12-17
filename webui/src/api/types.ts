@@ -3,17 +3,21 @@
 export type ID = number;
 
 /**
- * ProviderModel 是上游模型（`provider_models`）：一行 = 供应商 + 凭据 + 单上游模型。
+ * ProviderModel 是 ai_model 表的上游行（kind=up）：一行 = 供应商 + 凭据 + 单上游模型。
+ * kind 区分上下游，协议值输出在 protocol_type（请求体仍用 model_type 表示协议）。
  * 密钥只经 credential_id 关联凭据（凭据表保持多密钥项，裁决 36），模型行上没有 api_key。
  */
 export interface ProviderModel {
   id: ID;
+  /** 资源种类：up / down（合并后的 ai_model 行）。 */
+  kind?: string;
   provider: string;
   model_id: string;
   model_name: string;
   url: string;
   credential_id: ID;
-  model_type: string;
+  /** 协议值（openai-completions / anthropic-messages 等）；响应字段名 protocol_type。 */
+  protocol_type: string;
   billing_mode: string;
   custom_http_headers: Record<string, string> | null;
   compat_options?: Record<string, unknown>;
@@ -507,6 +511,9 @@ export interface RouterStrategy {
  */
 export interface ServiceModel {
   id: ID;
+  /** 资源种类：down（下游模型）；协议值输出在 protocol_type，down 行为空串。 */
+  kind?: string;
+  protocol_type?: string;
   name: string;
   /** 只读派生列：由 name 归一化生成（小写、trim、`/`/`:` → `-`）。 */
   name_key: string;

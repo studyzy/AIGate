@@ -42,7 +42,7 @@ func newTestStore(t *testing.T) *model.Store {
 func TestStoreSource_ModelAndPriceCaches(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()
-	m := &model.ProviderModel{ModelID: "m", URL: "https://x", Currency: "CNY", EnablePeakPricing: true, UseUpstreamCost: true}
+	m := &model.AIModel{ModelType: model.AIModelKindUp, ModelID: "m", URL: "https://x", Currency: "CNY", EnablePeakPricing: true, UseUpstreamCost: true}
 	if err := store.CreateProviderModel(ctx, m); err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +178,7 @@ func TestStoreSource_InvalidateModelClearsRowAndPrices(t *testing.T) {
 	ctx := context.Background()
 	at := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	for _, id := range []string{"a", "b"} {
-		if err := store.CreateProviderModel(ctx, &model.ProviderModel{ModelID: id, URL: "https://x", Currency: "CNY"}); err != nil {
+		if err := store.CreateProviderModel(ctx, &model.AIModel{ModelType: model.AIModelKindUp, ModelID: id, URL: "https://x", Currency: "CNY"}); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -72,9 +72,9 @@ func resolveModelKey(t *testing.T, store *model.Store, keyID uint, serviceModelN
 	if len(candidates) == 0 {
 		t.Fatalf("LookupServiceModel(%q): no candidates", serviceModelName)
 	}
-	got, err := store.ResolveProviderModelByID(ctx, candidates[0].ProviderModelID)
+	got, err := store.ResolveUpstreamByID(ctx, candidates[0].ProviderModelID)
 	if err != nil {
-		t.Fatalf("ResolveProviderModelByID: %v", err)
+		t.Fatalf("ResolveUpstreamByID: %v", err)
 	}
 	return got
 }
@@ -225,7 +225,7 @@ func TestModelCredential_ResolveLiveAndNoFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LookupServiceModel: %v", err)
 	}
-	if got, err := store.ResolveProviderModelByID(context.Background(), candidates[0].ProviderModelID); err == nil {
+	if got, err := store.ResolveUpstreamByID(context.Background(), candidates[0].ProviderModelID); err == nil {
 		t.Fatalf("disabled credential: want error and no fallback key, got %+v", got)
 	}
 
@@ -273,13 +273,13 @@ func TestModelCredential_DecryptFailureFailsRequest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LookupServiceModel: %v", err)
 	}
-	if got, err := store.ResolveProviderModelByID(context.Background(), candidates[0].ProviderModelID); err == nil {
+	if got, err := store.ResolveUpstreamByID(context.Background(), candidates[0].ProviderModelID); err == nil {
 		t.Fatalf("resolve after key rotation want error, got success: %+v", got)
 	}
 }
 
 // TestCreateModel_StoresNoAPIKey 覆盖模型行不再保存任何上游密钥（BYOK 与模型自带 key 均已删除）：
-// provider_models 上根本没有密钥列，上游密钥只经 credential_id 引用。
+// ai_model 上根本没有密钥列，上游密钥只经 credential_id 引用。
 func TestCreateModel_StoresNoAPIKey(t *testing.T) {
 	srv, _, dsn, adminToken := credServer(t)
 	withTestMasterKey(t, testMasterKey)
@@ -287,18 +287,18 @@ func TestCreateModel_StoresNoAPIKey(t *testing.T) {
 	modelID := createModel(t, srv, adminToken, "gpt-enc-row", model.ModelTypeOpenAI)
 
 	db := openRawDB(t, dsn)
-	var row model.ProviderModel
+	var row model.AIModel
 	if err := db.First(&row, modelID).Error; err != nil {
 		t.Fatalf("read raw model row: %v", err)
 	}
 	// 列级断言：即使有人把密钥写进别的字段，这条也不会通过。
 	var cols int
 	if err := db.Raw(
-		"SELECT COUNT(*) FROM pragma_table_info('provider_models') WHERE name IN ('api_key','user_key_required')", // renamed:asserts-absence
+		"SELECT COUNT(*) FROM pragma_table_info('ai_model') WHERE name IN ('api_key','user_key_required')", // renamed:asserts-absence
 	).Scan(&cols).Error; err != nil {
-		t.Fatalf("inspect provider_models columns: %v", err)
+		t.Fatalf("inspect ai_model columns: %v", err)
 	}
 	if cols != 0 {
-		t.Fatalf("provider_models still carries %d removed secret column(s)", cols)
+		t.Fatalf("ai_model still carries %d removed secret column(s)", cols)
 	}
 }

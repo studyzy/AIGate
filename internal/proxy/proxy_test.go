@@ -719,7 +719,7 @@ func TestListModels(t *testing.T) {
 		t.Fatalf("object = %q, want %q", payload.Object, "list")
 	}
 	// 下游名按 name_key 去重（"Mock-GPT" 与 "mock-gpt" 归一后同名）；
-	// /v1/models 只列绑定的 service_models：不再小写化名字、不再按上游启停过滤、不再注入 auto。
+	// /v1/models 只列绑定的 ai_model：不再小写化名字、不再按上游启停过滤、不再注入 auto。
 	if len(payload.Data) != 2 {
 		t.Fatalf(
 			"data len = %d, want 2 bound service models (name_key deduped, no auto): %+v",
@@ -787,7 +787,7 @@ func aliasModel(t *testing.T, id, modelName string, window, maxOutput int, image
 	t.Helper()
 	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
 	upstream := mustCreateProviderModel(t, e.store, newProviderModel(id, e.upstream.URL))
-	svc := &model.ServiceModel{
+	svc := &model.AIModel{
 		Name:                modelName,
 		DisplayName:         modelName,
 		Enabled:             true,

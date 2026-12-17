@@ -96,6 +96,8 @@ func withPreviewer(t *testing.T) {
 // serviceModelResp 是下游模型的对外表示。
 type serviceModelResp struct {
 	ID                  uint     `json:"id"`
+	Kind                string   `json:"kind"`
+	ProtocolType        string   `json:"protocol_type"`
 	Name                string   `json:"name"`
 	NameKey             string   `json:"name_key"`
 	DisplayName         string   `json:"display_name"`
@@ -112,7 +114,7 @@ type serviceModelResp struct {
 }
 
 type serviceModelListResp struct {
-	ServiceModels []serviceModelResp `json:"service_models"`
+	ServiceModels []serviceModelResp `json:"service_models"` // renamed:asserts-absence
 }
 
 // serviceModelTargetResp 是关联边的对外表示。
@@ -466,15 +468,15 @@ func TestServiceModelTargetsAutoCreatedExposed(t *testing.T) {
 	}
 
 	// 自动创建流程落库的边：列表/更新响应都必须回显 true。
-	auto := &model.ServiceModelTarget{
-		ServiceModelID:  svc.ID,
-		ProviderModelID: up,
-		Scope:           "key",
-		ScopeID:         42,
-		AutoCreated:     true,
-		Enabled:         true,
+	auto := &model.AIModelTarget{
+		RouterID:    svc.ID,
+		UpstreamID:  up,
+		Scope:       "key",
+		ScopeID:     42,
+		AutoCreated: true,
+		Enabled:     true,
 	}
-	if err := store.CreateServiceModelTarget(context.Background(), auto); err != nil {
+	if err := store.CreateAIModelTarget(context.Background(), auto); err != nil {
 		t.Fatalf("seed auto-created target: %v", err)
 	}
 	status, raw = doRequest(t, srv, http.MethodGet, base, token, nil)
@@ -817,7 +819,7 @@ func TestDeleteServiceModelCascades(t *testing.T) {
 	}
 
 	// 关联边清空。
-	rows, err := store.ListServiceModelTargets(context.Background(), svc.ID)
+	rows, err := store.ListAIModelTargets(context.Background(), svc.ID)
 	if err != nil {
 		t.Fatalf("list targets: %v", err)
 	}
@@ -826,7 +828,7 @@ func TestDeleteServiceModelCascades(t *testing.T) {
 	}
 	// 密钥绑定清空。
 	//
-	// 刻意**不**经 GET /admin/keys 断言：该视图 inner-JOIN service_models，
+	// 刻意**不**经 GET /admin/keys 断言：该视图 inner-JOIN ai_model（down 行），
 	// 而此刻下游名已被删除，JOIN 必然 0 行——即使级联 DELETE 整条被删掉，断言也照样通过
 	// （空断言）。ListServiceModelIDsByOwner 只 JOIN api_keys，能真实反映绑定表内容。
 	boundIDs, err := store.ListServiceModelIDsByOwner(context.Background(), ownerID)
@@ -835,7 +837,7 @@ func TestDeleteServiceModelCascades(t *testing.T) {
 	}
 	for _, id := range boundIDs {
 		if id == svc.ID {
-			t.Errorf("api_key_service_models still references the deleted service model %d: %v", svc.ID, boundIDs)
+			t.Errorf("api_key binding rows still reference the deleted service model %d: %v", svc.ID, boundIDs)
 		}
 	}
 	// 再用 HTTP 视图确认密钥行本身还在（只是没有可见模型）。
@@ -850,6 +852,47 @@ func TestDeleteServiceModelCascades(t *testing.T) {
 	if got := mustDecode[guardrailBindingsResp](t, body).Bindings; len(got) != 1 || got[0].Scope != "site" {
 		t.Errorf("guardrail bindings after service model delete = %+v, want only site", got)
 	}
+}
+
+// TestDeleteServiceModelReferencedByTarget 覆盖管理面 409：downB 是 downA 的候选目标时
+// 删除 downB 被拒（引用保护），detach 边后可删。
+func TestDeleteServiceModelReferencedByTarget(t *testing.T) {
+	withStrategies(t)
+	srv, _, token := newAdminServer(t)
+	downB := createServiceModelBody(t, srv, token, serviceModelBody("Referenced-Down-B"))
+	downA := createServiceModelBody(t, srv, token, serviceModelBody("Referencing-Down-A"))
+
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/service-models/"+itoa(downA.ID)+"/targets", token,
+		map[string]any{"provider_model_id": downB.ID})
+	assertStatus(t, status, http.StatusCreated, body)
+
+	status, body = doRequest(t, srv, http.MethodDelete, "/admin/service-models/"+itoa(downB.ID), token, nil)
+	if status != http.StatusConflict {
+		t.Fatalf("delete referenced service model = %d, want 409 (body=%s)", status, body)
+	}
+	if !strings.Contains(string(body), "target of 1 service model") {
+		t.Fatalf("409 body = %s, want a reference-protection message", body)
+	}
+	// 行未被删除。
+	status, body = doRequest(t, srv, http.MethodGet, "/admin/service-models/"+itoa(downB.ID), token, nil)
+	assertStatus(t, status, http.StatusOK, body)
+
+	// detach 引用边后删除成功。
+	status, body = doRequest(t, srv, http.MethodGet, "/admin/service-models/"+itoa(downA.ID)+"/targets", token, nil)
+	assertStatus(t, status, http.StatusOK, body)
+	list := mustDecode[struct {
+		Targets []struct {
+			ID uint `json:"id"`
+		} `json:"targets"`
+	}](t, body)
+	if len(list.Targets) != 1 {
+		t.Fatalf("doing targets = %+v, want 1", list.Targets)
+	}
+	status, body = doRequest(t, srv, http.MethodDelete,
+		"/admin/service-models/"+itoa(downA.ID)+"/targets/"+itoa(list.Targets[0].ID), token, nil)
+	assertStatus(t, status, http.StatusNoContent, body)
+	status, body = doRequest(t, srv, http.MethodDelete, "/admin/service-models/"+itoa(downB.ID), token, nil)
+	assertStatus(t, status, http.StatusNoContent, body)
 }
 
 // 上游模型删除与下游模型删除互不干扰：删除上游不清理 scope=model 的下游护栏绑定。
@@ -922,7 +965,7 @@ func TestTargetsCleanedOnEntityDelete(t *testing.T) {
 			token, payload)
 		assertStatus(t, status, http.StatusCreated, body)
 	}
-	if rows, err := store.ListServiceModelTargets(context.Background(), svc.ID); err != nil || len(rows) != 2 {
+	if rows, err := store.ListAIModelTargets(context.Background(), svc.ID); err != nil || len(rows) != 2 {
 		t.Fatalf("seed targets = %d, err %v", len(rows), err)
 	}
 
@@ -930,7 +973,7 @@ func TestTargetsCleanedOnEntityDelete(t *testing.T) {
 	if status != http.StatusNoContent {
 		t.Fatalf("delete = %d (body=%s)", status, body)
 	}
-	if rows, err := store.ListServiceModelTargets(context.Background(), svc.ID); err != nil || len(rows) != 0 {
+	if rows, err := store.ListAIModelTargets(context.Background(), svc.ID); err != nil || len(rows) != 0 {
 		t.Fatalf("targets after delete = %d, err %v, want 0", len(rows), err)
 	}
 }
@@ -963,5 +1006,63 @@ func TestCredentialsDiscoverKeepsTransientAPIKey(t *testing.T) {
 	got := mustDecode[discoverResp](t, body)
 	if !got.OK || len(got.Models) != 1 || got.Models[0] != "gpt-transient" {
 		t.Fatalf("discover = %+v, want the upstream model list", got)
+	}
+}
+
+// TestServiceModelResponseHasKindDown 断言 /admin/service-models 的模型响应带 kind:"down"，
+// 且协议值为空串（protocol_type 只对 up 行有意义）。
+func TestServiceModelResponseHasKindDown(t *testing.T) {
+	withStrategies(t)
+	srv, _, adminToken := newAdminServer(t)
+	svc := createServiceModel(t, srv, adminToken, "kind-down")
+
+	status, body := doRequest(t, srv, http.MethodGet, "/admin/service-models/"+itoa(svc.ID), adminToken, nil)
+	assertStatus(t, status, http.StatusOK, body)
+	got := mustDecode[serviceModelResp](t, body)
+	if got.Kind != "down" {
+		t.Errorf("kind = %q, want down", got.Kind)
+	}
+	if got.ProtocolType != "" {
+		t.Errorf("service model response protocol_type = %q, want empty for down rows", got.ProtocolType)
+	}
+
+	status, body = doRequest(t, srv, http.MethodGet, "/admin/service-models", adminToken, nil)
+	assertStatus(t, status, http.StatusOK, body)
+	list := mustDecode[serviceModelListResp](t, body)
+	if len(list.ServiceModels) != 1 || list.ServiceModels[0].Kind != "down" {
+		t.Errorf("service model list = %+v, want one item with kind down", list.ServiceModels)
+	}
+	if len(list.ServiceModels) == 1 && list.ServiceModels[0].ProtocolType != "" {
+		t.Errorf("service model list protocol_type = %q, want empty for down rows",
+			list.ServiceModels[0].ProtocolType)
+	}
+}
+
+// TestKindMismatchIsNotFound 断言跨视图访问种类不符的行按 404 处理，而不是 500：
+// up 行不在 /admin/service-models 视图里，down 行不在 /admin/provider-models 视图里。
+func TestKindMismatchIsNotFound(t *testing.T) {
+	withStrategies(t)
+	srv, _, token := newAdminServer(t)
+	upID := createModel(t, srv, token, "kind-mismatch-up", model.ModelTypeOpenAI)
+	svc := createServiceModel(t, srv, token, "kind-mismatch-down")
+
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/admin/service-models/" + itoa(upID)},
+		{http.MethodPut, "/admin/service-models/" + itoa(upID)},
+		{http.MethodDelete, "/admin/service-models/" + itoa(upID)},
+		{http.MethodGet, "/admin/service-models/" + itoa(upID) + "/targets"},
+		{http.MethodPost, "/admin/service-models/" + itoa(upID) + "/targets"},
+		{http.MethodGet, "/admin/provider-models/" + itoa(svc.ID)},
+		{http.MethodPut, "/admin/provider-models/" + itoa(svc.ID)},
+		{http.MethodDelete, "/admin/provider-models/" + itoa(svc.ID)},
+		{http.MethodPost, "/admin/provider-models/" + itoa(svc.ID) + "/connectivity"},
+	} {
+		status, body := doRequest(t, srv, tc.method, tc.path, token, map[string]any{})
+		if status != http.StatusNotFound {
+			t.Errorf("%s %s = %d, want 404 (body=%s)", tc.method, tc.path, status, body)
+		}
 	}
 }

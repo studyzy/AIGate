@@ -51,7 +51,7 @@ var claudeTextStream = anthropicSSE(
 )
 
 // newMessagesRouteModel 构造走 messages 路线的 Anthropic 模型。
-func newMessagesRouteModel(modelID, upstreamURL string) *model.ProviderModel {
+func newMessagesRouteModel(modelID, upstreamURL string) *model.AIModel {
 	m := newAnthropicProviderModel(modelID, upstreamURL)
 	m.CompatOptions = `{"responses_route":"messages","default_max_output_tokens":64000,` +
 		`"anthropic_thinking":{"type":"adaptive"},"default_reasoning_effort":"high",` +

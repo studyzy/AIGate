@@ -138,7 +138,7 @@ var ErrCredentialUnavailable = errors.New("credential unavailable")
 // 只经 CredentialID 取凭据首条 header 密钥；凭据禁用/不存在/无 header 密钥/解密失败
 // 一律直接报错，不再读模型自身 api_key，也不回退任何共享密钥。
 // 未引用凭据（CredentialID=0）返回空串：本地上游可以不需要鉴权。
-func ResolveAPIKeyForModel(ctx context.Context, store *Store, m *ProviderModel) (string, error) {
+func ResolveAPIKeyForModel(ctx context.Context, store *Store, m *AIModel) (string, error) {
 	if m.CredentialID == 0 {
 		return "", nil
 	}
@@ -225,7 +225,7 @@ func (s *Store) DeleteCredential(ctx context.Context, id uint) error {
 // CountModelCredentialRefs 统计引用该凭据的模型数量（用于删除前的影响面判断）。
 func (s *Store) CountModelCredentialRefs(ctx context.Context, credID uint) (int64, error) {
 	var n int64
-	if err := s.db.WithContext(ctx).Model(&ProviderModel{}).Where("credential_id = ?", credID).Count(&n).Error; err != nil {
+	if err := s.db.WithContext(ctx).Model(&AIModel{}).Where("credential_id = ?", credID).Count(&n).Error; err != nil {
 		return 0, fmt.Errorf("count model credential refs: %w", err)
 	}
 	return n, nil
@@ -268,7 +268,7 @@ func (s *Store) CredentialNameExists(ctx context.Context, name string, excludeID
 	return n > 0, nil
 }
 
-// CredentialRefCounts 批量返回每个凭据被 provider_models 与 mcp_servers 引用的行数。
+// CredentialRefCounts 批量返回每个凭据被 ai_model 的 up 行与 mcp_servers 引用的行数。
 func (s *Store) CredentialRefCounts(ctx context.Context) (modelRefs, mcpRefs map[uint]int64, err error) {
 	modelRefs = make(map[uint]int64)
 	mcpRefs = make(map[uint]int64)
@@ -276,7 +276,7 @@ func (s *Store) CredentialRefCounts(ctx context.Context) (modelRefs, mcpRefs map
 		CredentialID uint
 		Count        int64
 	}
-	if err := s.db.WithContext(ctx).Model(&ProviderModel{}).
+	if err := s.db.WithContext(ctx).Model(&AIModel{}).
 		Select("credential_id, COUNT(*) AS count").
 		Where("credential_id > 0").
 		Group("credential_id").Scan(&rows).Error; err != nil {

@@ -314,7 +314,7 @@ func mustModelWithCredential(
 	store *model.Store,
 	modelID string,
 	credID uint,
-) *model.ProviderModel {
+) *model.AIModel {
 	t.Helper()
 	m := newTestProviderModel(modelID)
 	m.CredentialID = credID
@@ -324,17 +324,17 @@ func mustModelWithCredential(
 	return m
 }
 
-// TestResolveProviderModelByID_CredentialChain 覆盖凭据实时解析、凭据不可用直接报错与无回退。
-func TestResolveProviderModelByID_CredentialChain(t *testing.T) {
+// TestResolveUpstreamByID_CredentialChain 覆盖凭据实时解析、凭据不可用直接报错与无回退。
+func TestResolveUpstreamByID_CredentialChain(t *testing.T) {
 	t.Run("credential-takes-precedence", func(t *testing.T) {
 		store := newTestStore(t)
 		ctx := testCtx()
 		cred := mustCreateCredential(t, store, "cred", "sk-from-credential")
 		m := mustModelWithCredential(t, store, "m-cred", cred.ID)
 
-		got, err := store.ResolveProviderModelByID(ctx, m.ID)
+		got, err := store.ResolveUpstreamByID(ctx, m.ID)
 		if err != nil {
-			t.Fatalf("ResolveProviderModelByID: %v", err)
+			t.Fatalf("ResolveUpstreamByID: %v", err)
 		}
 		if got.APIKey != "sk-from-credential" {
 			t.Fatalf("APIKey = %q, want credential secret", got.APIKey)
@@ -356,9 +356,9 @@ func TestResolveProviderModelByID_CredentialChain(t *testing.T) {
 		if _, err := store.UpdateCredential(ctx, cred.ID, map[string]any{"secrets_json": sealed}); err != nil {
 			t.Fatalf("UpdateCredential: %v", err)
 		}
-		got, err := store.ResolveProviderModelByID(ctx, m.ID)
+		got, err := store.ResolveUpstreamByID(ctx, m.ID)
 		if err != nil {
-			t.Fatalf("ResolveProviderModelByID: %v", err)
+			t.Fatalf("ResolveUpstreamByID: %v", err)
 		}
 		if got.APIKey != "sk-new" {
 			t.Fatalf("APIKey = %q, want live read of the new secret", got.APIKey)
@@ -370,9 +370,9 @@ func TestResolveProviderModelByID_CredentialChain(t *testing.T) {
 		ctx := testCtx()
 		m := mustModelWithCredential(t, store, "m-plain", 0)
 
-		got, err := store.ResolveProviderModelByID(ctx, m.ID)
+		got, err := store.ResolveUpstreamByID(ctx, m.ID)
 		if err != nil {
-			t.Fatalf("ResolveProviderModelByID: %v", err)
+			t.Fatalf("ResolveUpstreamByID: %v", err)
 		}
 		if got.APIKey != "" {
 			t.Fatalf("APIKey = %q, want empty (model api_key must not be read)", got.APIKey)
@@ -388,7 +388,7 @@ func TestResolveProviderModelByID_CredentialChain(t *testing.T) {
 			t.Fatalf("disable credential: %v", err)
 		}
 
-		if got, err := store.ResolveProviderModelByID(ctx, m.ID); err == nil {
+		if got, err := store.ResolveUpstreamByID(ctx, m.ID); err == nil {
 			t.Fatalf("disabled credential: want error and no model key fallback, got %+v", got)
 		}
 	})
@@ -401,7 +401,7 @@ func TestResolveProviderModelByID_CredentialChain(t *testing.T) {
 			t.Fatalf("set credential_id: %v", err)
 		}
 
-		if got, err := store.ResolveProviderModelByID(ctx, m.ID); err == nil {
+		if got, err := store.ResolveUpstreamByID(ctx, m.ID); err == nil {
 			t.Fatalf("missing credential: want error and no model key fallback, got %+v", got)
 		}
 	})
@@ -418,7 +418,7 @@ func TestResolveProviderModelByID_CredentialChain(t *testing.T) {
 		}
 		m := mustModelWithCredential(t, store, "m-noheader", cred.ID)
 
-		if got, err := store.ResolveProviderModelByID(ctx, m.ID); err == nil {
+		if got, err := store.ResolveUpstreamByID(ctx, m.ID); err == nil {
 			t.Fatalf("no header secret: want error and no model key fallback, got %+v", got)
 		}
 	})
@@ -434,9 +434,9 @@ func TestResolveProviderModelByID_CredentialChain(t *testing.T) {
 		if err := crypto.Configure(otherMasterKey); err != nil {
 			t.Fatalf("configure other key: %v", err)
 		}
-		got, err := store.ResolveProviderModelByID(ctx, m.ID)
+		got, err := store.ResolveUpstreamByID(ctx, m.ID)
 		if err == nil {
-			t.Fatalf("ResolveProviderModelByID after key change: want error, got success: %+v", got)
+			t.Fatalf("ResolveUpstreamByID after key change: want error, got success: %+v", got)
 		}
 		if got != nil {
 			t.Fatalf("must not return target model on failure: %+v", got)
@@ -452,9 +452,9 @@ func TestResolveProviderModelByID_CredentialChain(t *testing.T) {
 		if err := crypto.Configure(otherMasterKey); err != nil {
 			t.Fatalf("configure other key: %v", err)
 		}
-		got, err := store.ResolveProviderModelByID(ctx, m.ID)
+		got, err := store.ResolveUpstreamByID(ctx, m.ID)
 		if err != nil {
-			t.Fatalf("ResolveProviderModelByID: %v", err)
+			t.Fatalf("ResolveUpstreamByID: %v", err)
 		}
 		if got.APIKey != "" {
 			t.Fatalf("APIKey = %q, want empty (model api_key must not be read)", got.APIKey)

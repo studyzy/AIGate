@@ -51,7 +51,7 @@ func mustCreateUpstreamModel(
 	modelID, url string,
 	rpm, tpm int,
 	compat string,
-) *model.ProviderModel {
+) *model.AIModel {
 	t.Helper()
 	m := newProviderModel(modelID, url)
 	m.RPMLimit, m.TPMLimit = rpm, tpm

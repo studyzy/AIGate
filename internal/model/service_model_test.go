@@ -38,7 +38,7 @@ func TestCreateServiceModelNameKeyUnique(t *testing.T) {
 	store := newTestStore(t)
 	ctx := testCtx()
 
-	first := &model.ServiceModel{Name: "a/b", Enabled: true}
+	first := &model.AIModel{Name: "a/b", Enabled: true}
 	if err := store.CreateServiceModel(ctx, first); err != nil {
 		t.Fatalf("create service model %q: %v", first.Name, err)
 	}
@@ -46,7 +46,7 @@ func TestCreateServiceModelNameKeyUnique(t *testing.T) {
 		t.Fatalf("name_key = %q, want %q", first.NameKey, "a-b")
 	}
 	for _, name := range []string{"a-b", "A-B"} {
-		err := store.CreateServiceModel(ctx, &model.ServiceModel{Name: name, Enabled: true})
+		err := store.CreateServiceModel(ctx, &model.AIModel{Name: name, Enabled: true})
 		if !errors.Is(err, model.ErrNameKeyTaken) {
 			t.Errorf("create %q: err = %v, want ErrNameKeyTaken", name, err)
 		}
@@ -65,11 +65,11 @@ func TestUpdateServiceModelRecomputesNameKey(t *testing.T) {
 	store := newTestStore(t)
 	ctx := testCtx()
 
-	first := &model.ServiceModel{Name: "a/b", Enabled: true}
+	first := &model.AIModel{Name: "a/b", Enabled: true}
 	if err := store.CreateServiceModel(ctx, first); err != nil {
 		t.Fatalf("create first service model: %v", err)
 	}
-	second := &model.ServiceModel{Name: "other", Enabled: true}
+	second := &model.AIModel{Name: "other", Enabled: true}
 	if err := store.CreateServiceModel(ctx, second); err != nil {
 		t.Fatalf("create second service model: %v", err)
 	}
@@ -106,24 +106,24 @@ func TestTargetUniqueConstraint(t *testing.T) {
 	store := newTestStore(t)
 	ctx := testCtx()
 
-	svc := &model.ServiceModel{Name: "routed", Enabled: true}
+	svc := &model.AIModel{Name: "routed", Enabled: true}
 	if err := store.CreateServiceModel(ctx, svc); err != nil {
 		t.Fatalf("create service model: %v", err)
 	}
 	upstream := mustCreateProviderModel(t, store, "upstream")
 
-	first := &model.ServiceModelTarget{
-		ServiceModelID: svc.ID, ProviderModelID: upstream.ID,
+	first := &model.AIModelTarget{
+		RouterID: svc.ID, UpstreamID: upstream.ID,
 		Scope: model.RouterScopeGlobal, Enabled: true,
 	}
-	if err := store.CreateServiceModelTarget(ctx, first); err != nil {
+	if err := store.CreateAIModelTarget(ctx, first); err != nil {
 		t.Fatalf("create target: %v", err)
 	}
-	duplicate := &model.ServiceModelTarget{
-		ServiceModelID: svc.ID, ProviderModelID: upstream.ID,
+	duplicate := &model.AIModelTarget{
+		RouterID: svc.ID, UpstreamID: upstream.ID,
 		Scope: model.RouterScopeGlobal, Enabled: true,
 	}
-	if err := store.CreateServiceModelTarget(ctx, duplicate); !model.IsDuplicated(err) {
+	if err := store.CreateAIModelTarget(ctx, duplicate); !model.IsDuplicated(err) {
 		t.Errorf("duplicate target: err = %v, want unique key violation", err)
 	}
 }
@@ -133,7 +133,7 @@ func TestCreateDisabledServiceModelAndTarget(t *testing.T) {
 	store := newTestStore(t)
 	ctx := testCtx()
 
-	svc := &model.ServiceModel{Name: "off", Enabled: false}
+	svc := &model.AIModel{Name: "off", Enabled: false}
 	if err := store.CreateServiceModel(ctx, svc); err != nil {
 		t.Fatalf("create disabled service model: %v", err)
 	}
@@ -146,14 +146,14 @@ func TestCreateDisabledServiceModelAndTarget(t *testing.T) {
 	}
 
 	upstream := mustCreateProviderModel(t, store, "off-upstream")
-	target := &model.ServiceModelTarget{
-		ServiceModelID: svc.ID, ProviderModelID: upstream.ID,
+	target := &model.AIModelTarget{
+		RouterID: svc.ID, UpstreamID: upstream.ID,
 		Scope: model.RouterScopeGlobal, Enabled: false,
 	}
-	if err := store.CreateServiceModelTarget(ctx, target); err != nil {
+	if err := store.CreateAIModelTarget(ctx, target); err != nil {
 		t.Fatalf("create disabled target: %v", err)
 	}
-	gotTarget, err := store.GetServiceModelTarget(ctx, target.ID)
+	gotTarget, err := store.GetAIModelTarget(ctx, target.ID)
 	if err != nil {
 		t.Fatalf("get target: %v", err)
 	}
@@ -167,7 +167,7 @@ func TestUpdateServiceModelFieldTypesAndNoMutation(t *testing.T) {
 	store := newTestStore(t)
 	ctx := testCtx()
 
-	svc := &model.ServiceModel{Name: "original", Enabled: true}
+	svc := &model.AIModel{Name: "original", Enabled: true}
 	if err := store.CreateServiceModel(ctx, svc); err != nil {
 		t.Fatalf("create service model: %v", err)
 	}
@@ -196,27 +196,27 @@ func TestUpdateServiceModelFieldTypesAndNoMutation(t *testing.T) {
 	}
 }
 
-// TestUpdateServiceModelTargetFieldTypesAndNoMutation JSON 常见数值形态必须生效，
+// TestUpdateAIModelTargetFieldTypesAndNoMutation JSON 常见数值形态必须生效，
 // 非法类型明确报错，且不改写调用方的 fields。
-func TestUpdateServiceModelTargetFieldTypesAndNoMutation(t *testing.T) {
+func TestUpdateAIModelTargetFieldTypesAndNoMutation(t *testing.T) {
 	store := newTestStore(t)
 	ctx := testCtx()
 
-	svc := &model.ServiceModel{Name: "scoped", Enabled: true}
+	svc := &model.AIModel{Name: "scoped", Enabled: true}
 	if err := store.CreateServiceModel(ctx, svc); err != nil {
 		t.Fatalf("create service model: %v", err)
 	}
 	upstream := mustCreateProviderModel(t, store, "scoped-upstream")
-	target := &model.ServiceModelTarget{
-		ServiceModelID: svc.ID, ProviderModelID: upstream.ID,
+	target := &model.AIModelTarget{
+		RouterID: svc.ID, UpstreamID: upstream.ID,
 		Scope: model.RouterScopeGlobal, Enabled: true,
 	}
-	if err := store.CreateServiceModelTarget(ctx, target); err != nil {
+	if err := store.CreateAIModelTarget(ctx, target); err != nil {
 		t.Fatalf("create target: %v", err)
 	}
 
 	fields := map[string]any{"scope": model.RouterScopeUser, "scope_id": float64(42)}
-	updated, err := store.UpdateServiceModelTarget(ctx, target.ID, fields)
+	updated, err := store.UpdateAIModelTarget(ctx, target.ID, fields)
 	if err != nil {
 		t.Fatalf("update target with JSON number: %v", err)
 	}
@@ -228,7 +228,7 @@ func TestUpdateServiceModelTargetFieldTypesAndNoMutation(t *testing.T) {
 	}
 
 	strFields := map[string]any{"scope_id": "9"}
-	updated, err = store.UpdateServiceModelTarget(ctx, target.ID, strFields)
+	updated, err = store.UpdateAIModelTarget(ctx, target.ID, strFields)
 	if err != nil {
 		t.Fatalf("update target with numeric string: %v", err)
 	}
@@ -242,11 +242,11 @@ func TestUpdateServiceModelTargetFieldTypesAndNoMutation(t *testing.T) {
 		{"scope": float64(1)},
 		{"scope_id": true},
 	} {
-		if _, err := store.UpdateServiceModelTarget(ctx, target.ID, bad); !model.IsValidationError(err) {
+		if _, err := store.UpdateAIModelTarget(ctx, target.ID, bad); !model.IsValidationError(err) {
 			t.Errorf("invalid fields %v: err = %v, want validation error", bad, err)
 		}
 	}
-	unchanged, err := store.GetServiceModelTarget(ctx, target.ID)
+	unchanged, err := store.GetAIModelTarget(ctx, target.ID)
 	if err != nil {
 		t.Fatalf("get after rejected updates: %v", err)
 	}
@@ -256,10 +256,10 @@ func TestUpdateServiceModelTargetFieldTypesAndNoMutation(t *testing.T) {
 }
 
 // TestDeleteServiceModelCascades 覆盖下游模型删除的级联契约（模型层）：
-// 同一事务内清 service_model_targets、api_key_service_models 与 guardrail_bindings(scope=model)，
+// 同一事务内清 ai_model_targets、api_key_service_models 与 guardrail_bindings(scope=model)，
 // 保留 scope=site/key 的护栏绑定与上游模型本身。
 //
-// 这里直接断言**绑定表**而非管理面视图：管理面的密钥绑定视图 inner-JOIN service_models，
+// 这里直接断言**绑定表**而非管理面视图：管理面的密钥绑定视图 inner-JOIN ai_model（down 行），
 // 下游名删掉后 JOIN 必然为空，用它断言等于没有断言。
 func TestDeleteServiceModelCascades(t *testing.T) {
 	store := newTestStore(t)
@@ -267,12 +267,12 @@ func TestDeleteServiceModelCascades(t *testing.T) {
 	owner := mustCreateUser(t, store, "cascade-owner")
 	up := mustCreateProviderModel(t, store, "cascade-up")
 
-	svc := &model.ServiceModel{Name: "Cascade-Downstream", Enabled: true, RoutingStrategy: "decision"}
+	svc := &model.AIModel{Name: "Cascade-Downstream", Enabled: true, RoutingStrategy: "decision"}
 	if err := store.CreateServiceModel(ctx, svc); err != nil {
 		t.Fatalf("create service model: %v", err)
 	}
-	if err := store.CreateServiceModelTarget(ctx, &model.ServiceModelTarget{
-		ServiceModelID: svc.ID, ProviderModelID: up.ID, Enabled: true,
+	if err := store.CreateAIModelTarget(ctx, &model.AIModelTarget{
+		RouterID: svc.ID, UpstreamID: up.ID, Enabled: true,
 	}); err != nil {
 		t.Fatalf("create target: %v", err)
 	}
@@ -296,7 +296,7 @@ func TestDeleteServiceModelCascades(t *testing.T) {
 	}
 
 	// 关联边清空。
-	if rows, err := store.ListServiceModelTargets(ctx, svc.ID); err != nil || len(rows) != 0 {
+	if rows, err := store.ListAIModelTargets(ctx, svc.ID); err != nil || len(rows) != 0 {
 		t.Errorf("targets after delete = %d, err %v, want 0", len(rows), err)
 	}
 	// 密钥绑定清空：直接查绑定表（只 JOIN api_keys 的聚合视图）。
@@ -340,5 +340,52 @@ func TestDeleteServiceModelUnknownID(t *testing.T) {
 	err := store.DeleteServiceModel(testCtx(), 999999)
 	if !errors.Is(err, model.ErrServiceModelNotFound) {
 		t.Fatalf("delete unknown = %v, want ErrServiceModelNotFound", err)
+	}
+}
+
+// TestDeleteServiceModelReferencedAsTarget 覆盖「下游当上游」的引用保护：
+// downA 的候选边指向 downB 时删除 downB 必须拒绝（ServiceModelTargetRefsError），
+// 该行及其出边不被改动；detach 边后删除成功。
+func TestDeleteServiceModelReferencedAsTarget(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+
+	downB := mustCreateServiceModel(t, store, "referenced-down-b")
+	downA := mustCreateServiceModel(t, store, "referencing-down-a")
+	up := mustCreateProviderModel(t, store, "referenced-up")
+	if err := store.CreateAIModelTarget(ctx, &model.AIModelTarget{
+		RouterID: downB.ID, UpstreamID: up.ID, Enabled: true,
+	}); err != nil {
+		t.Fatalf("create target: %v", err)
+	}
+	edge := &model.AIModelTarget{
+		RouterID: downA.ID, UpstreamID: downB.ID, Enabled: true,
+	}
+	if err := store.CreateAIModelTarget(ctx, edge); err != nil {
+		t.Fatalf("create referencing target: %v", err)
+	}
+
+	err := store.DeleteServiceModel(ctx, downB.ID)
+	var refErr *model.ServiceModelTargetRefsError
+	if !errors.As(err, &refErr) || refErr.Count != 1 {
+		t.Fatalf("DeleteServiceModel(downB) = %v, want ServiceModelTargetRefsError{1}", err)
+	}
+	// 拒绝时事务回滚：downB 仍在，其出边也未被删。
+	if _, err := store.GetServiceModel(ctx, downB.ID); err != nil {
+		t.Fatalf("downB must survive a refused delete: %v", err)
+	}
+	if rows, err := store.ListAIModelTargets(ctx, downB.ID); err != nil || len(rows) != 1 {
+		t.Fatalf("downB targets after refused delete = %d, err %v, want 1", len(rows), err)
+	}
+
+	// detach 引用边后删除成功。
+	if err := store.DeleteAIModelTarget(ctx, edge.ID); err != nil {
+		t.Fatalf("detach target: %v", err)
+	}
+	if err := store.DeleteServiceModel(ctx, downB.ID); err != nil {
+		t.Fatalf("DeleteServiceModel after detach: %v", err)
+	}
+	if _, err := store.GetServiceModel(ctx, downB.ID); !model.IsNotFound(err) {
+		t.Fatalf("downB after delete = %v, want not found", err)
 	}
 }

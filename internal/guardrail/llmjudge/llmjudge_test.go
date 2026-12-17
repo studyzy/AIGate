@@ -133,14 +133,15 @@ func newJudgeFixture(t *testing.T) *judgeFixture {
 	}
 	t.Cleanup(func() { _ = store.Close() })
 
-	m := &model.ProviderModel{
-		Provider:    "test-provider",
-		ModelID:     "judge-model",
-		ModelName:   "judge-model",
-		URL:         u.server.URL + "/v1",
-		ModelType:   protocol.TypeOpenAICompletions,
-		BillingMode: model.BillingModePerToken,
-		Enabled:     true,
+	m := &model.AIModel{
+		Provider:     "test-provider",
+		ModelID:      "judge-model",
+		ModelName:    "judge-model",
+		URL:          u.server.URL + "/v1",
+		ModelType:    model.AIModelKindUp,
+		ProtocolType: protocol.TypeOpenAICompletions,
+		BillingMode:  model.BillingModePerToken,
+		Enabled:      true,
 	}
 	cred := &model.Credential{Name: "judge-cred", Enabled: true}
 	if err := cred.SetSecrets([]model.SecretItem{

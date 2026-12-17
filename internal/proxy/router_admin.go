@@ -64,6 +64,10 @@ func (h *Handler) ValidateConfig(ctx context.Context, strategy, raw string) (jso
 //
 // 决策策略在预览时会真实调用一次决策模型（否则预览结果与线上不一致）；
 // 调用成本照常记账，与线上路径同口径。策略报错时按线上同样的不变量兜底到首个候选。
+//
+// 选中的是 down 候选时与数据面同样递归解析到最终 up 行（同一切换顺序、循环与深度上限），
+// 预览结果报告最终 up 的 provider_model_id / model_id / model_name；Cause 始终是外层策略的
+// 判定原因，递归层的判定原因记在 Detail["down_cause"]。
 func (h *Handler) Preview(
 	ctx context.Context, serviceModelID, keyID uint, reqBody map[string]any,
 ) (dto.RouterPreviewResult, error) {
@@ -102,13 +106,29 @@ func (h *Handler) Preview(
 		RandIntn:     previewRandIntn,
 	}, h.strategyDeps())
 
+	// 目标装配与数据面共用同一条顺延链：down 候选递归解析到最终 up 行，
+	// 循环/深度守卫与凭据顺延口径完全一致。
+	path := map[uint]bool{svc.ID: true}
+	res, innerCause, rerr := h.resolveCandidateOrder(ctx, key, reqBody, candidatesKind(pool),
+		svc, 0, path, candidateOrder(candidates, chosen))
+	if rerr != nil {
+		return dto.RouterPreviewResult{}, rerr
+	}
+	detail := result.Detail
+	if innerCause != "" {
+		detail = make(map[string]any, len(result.Detail)+1)
+		for k, v := range result.Detail {
+			detail[k] = v
+		}
+		detail["down_cause"] = string(innerCause)
+	}
 	return dto.RouterPreviewResult{
 		ServiceModelID:  svc.ID,
 		Strategy:        svc.RoutingStrategy,
-		ProviderModelID: chosen.ProviderModelID,
-		ModelID:         chosen.ModelID,
-		ModelName:       chosen.ModelName,
+		ProviderModelID: res.ProviderModelID,
+		ModelID:         res.ModelID,
+		ModelName:       res.ModelName,
 		Cause:           result.Cause,
-		Detail:          result.Detail,
+		Detail:          detail,
 	}, nil
 }

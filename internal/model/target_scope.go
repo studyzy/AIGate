@@ -59,7 +59,7 @@ func targetScopesBySpecificity() []string {
 }
 
 // TargetsMatchScope 报告关联边的作用域是否命中此密钥。
-func TargetsMatchScope(t ServiceModelTarget, key *APIKey) bool {
+func TargetsMatchScope(t AIModelTarget, key *APIKey) bool {
 	switch t.Scope {
 	case RouterScopeKey:
 		return t.ScopeID == key.ID

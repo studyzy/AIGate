@@ -26,18 +26,18 @@ func TestServiceModelTargetAutoCreatedPersists(t *testing.T) {
 	svc := mustCreateServiceModel(t, store, "svc-a")
 	pm := mustCreateProviderModel(t, store, "up-a")
 
-	tgt := &model.ServiceModelTarget{
-		ServiceModelID:  svc.ID,
-		ProviderModelID: pm.ID,
-		Scope:           model.RouterScopeGlobal,
-		Priority:        0,
-		Enabled:         true,
-		AutoCreated:     true,
+	tgt := &model.AIModelTarget{
+		RouterID:    svc.ID,
+		UpstreamID:  pm.ID,
+		Scope:       model.RouterScopeGlobal,
+		Priority:    0,
+		Enabled:     true,
+		AutoCreated: true,
 	}
-	if err := store.CreateServiceModelTarget(ctx, tgt); err != nil {
+	if err := store.CreateAIModelTarget(ctx, tgt); err != nil {
 		t.Fatalf("create target: %v", err)
 	}
-	rows, err := store.ListServiceModelTargets(ctx, svc.ID)
+	rows, err := store.ListAIModelTargets(ctx, svc.ID)
 	if err != nil || len(rows) != 1 || !rows[0].AutoCreated {
 		t.Fatalf("targets = %+v err=%v", rows, err)
 	}
@@ -47,17 +47,17 @@ func TestServiceModelAutoKeyNullableAndUnique(t *testing.T) {
 	store := newTestStore(t)
 	ctx := testCtx()
 	// 手工实例 auto_key 为 NULL，多个 NULL 不冲突。
-	if err := store.CreateServiceModel(ctx, &model.ServiceModel{Name: "manual-a", Enabled: true, RoutingStrategy: "decision"}); err != nil {
+	if err := store.CreateServiceModel(ctx, &model.AIModel{Name: "manual-a", Enabled: true, RoutingStrategy: "decision"}); err != nil {
 		t.Fatalf("manual-a: %v", err)
 	}
-	if err := store.CreateServiceModel(ctx, &model.ServiceModel{Name: "manual-b", Enabled: true, RoutingStrategy: "decision"}); err != nil {
+	if err := store.CreateServiceModel(ctx, &model.AIModel{Name: "manual-b", Enabled: true, RoutingStrategy: "decision"}); err != nil {
 		t.Fatalf("manual-b: %v", err)
 	}
 	key := strings.Repeat("a", 64)
-	if err := store.CreateServiceModel(ctx, &model.ServiceModel{Name: "auto-a", Enabled: true, RoutingStrategy: "simple-shuffle", AutoKey: &key}); err != nil {
+	if err := store.CreateServiceModel(ctx, &model.AIModel{Name: "auto-a", Enabled: true, RoutingStrategy: "simple-shuffle", AutoKey: &key}); err != nil {
 		t.Fatalf("auto-a: %v", err)
 	}
-	if err := store.CreateServiceModel(ctx, &model.ServiceModel{Name: "auto-b", Enabled: true, RoutingStrategy: "simple-shuffle", AutoKey: &key}); err == nil {
+	if err := store.CreateServiceModel(ctx, &model.AIModel{Name: "auto-b", Enabled: true, RoutingStrategy: "simple-shuffle", AutoKey: &key}); err == nil {
 		t.Fatal("duplicate auto_key should be rejected")
 	}
 }

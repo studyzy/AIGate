@@ -156,10 +156,10 @@ type Meta struct {
 	GroupID   uint   // APIKey.GroupID
 	// Model 是解析后的上游模型名（model.platform 侧的 ModelID，不是客户端请求名）。
 	Model string
-	// ServiceModelName 是下游对外模型名（service_models.name）：webhook 护栏事件按回显口径
+	// ServiceModelName 是下游对外模型名（ai_model 的 down 行 name）：webhook 护栏事件按回显口径
 	// 报它，与上游 Model（运行记录/日志口径）刻意不同（裁决 38）。
 	ServiceModelName string
-	// ServiceModelID 是解析后的下游 service_models.id，模型级绑定按它匹配（裁决 37）。
+	// ServiceModelID 是解析后的下游 ai_model 的 down 行 id，模型级绑定按它匹配（裁决 37）。
 	// 它不随本次选中的上游候选漂移：换候选上游时生效护栏集合保持不变。
 	ServiceModelID uint
 	// Guardrails 是请求 body metadata.guardrails 点名的护栏名（仅点名启用）。

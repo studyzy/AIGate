@@ -44,7 +44,7 @@ func newInternalCallStore(t *testing.T) *model.Store {
 
 // insertInternalCallModel 入库一条模型（同时以默认明文密钥入库一条凭据），返回自增 ID。
 // 上游密钥只经 credential_id 实时取凭据首条 header 密钥，模型行已不保存任何密钥。
-func insertInternalCallModel(t *testing.T, store *model.Store, mut func(*model.ProviderModel)) uint {
+func insertInternalCallModel(t *testing.T, store *model.Store, mut func(*model.AIModel)) uint {
 	t.Helper()
 	return insertInternalCallModelSecret(t, store, "sk-internalcall-test", mut)
 }
@@ -55,17 +55,18 @@ func insertInternalCallModelSecret(
 	t *testing.T,
 	store *model.Store,
 	secret string,
-	mut func(*model.ProviderModel),
+	mut func(*model.AIModel),
 ) uint {
 	t.Helper()
-	m := &model.ProviderModel{
-		Provider:    "test-provider",
-		ModelID:     "judge-model",
-		ModelName:   "judge-model",
-		URL:         "http://127.0.0.1:1/v1",
-		ModelType:   protocol.TypeOpenAICompletions,
-		BillingMode: model.BillingModePerToken,
-		Enabled:     true,
+	m := &model.AIModel{
+		Provider:     "test-provider",
+		ModelID:      "judge-model",
+		ModelName:    "judge-model",
+		URL:          "http://127.0.0.1:1/v1",
+		ModelType:    model.AIModelKindUp,
+		ProtocolType: protocol.TypeOpenAICompletions,
+		BillingMode:  model.BillingModePerToken,
+		Enabled:      true,
 	}
 	if mut != nil {
 		mut(m)
@@ -80,7 +81,7 @@ func insertInternalCallModelSecret(
 		t.Fatalf("create credential: %v", err)
 	}
 	m.CredentialID = cred.ID
-	// ProviderModel.Enabled 带 gorm default:true，Create 时 false 会被默认值替换；
+	// AIModel.Enabled 带 gorm default:true，Create 时 false 会被默认值替换；
 	// 停用模型只能建好后再更新（与数据面管理模型的方式一致）。
 	wantDisabled := !m.Enabled
 	if err := store.CreateProviderModel(context.Background(), m); err != nil {
@@ -100,11 +101,11 @@ func TestResolveChatModelRejects(t *testing.T) {
 
 	cases := []struct {
 		name string
-		mut  func(*model.ProviderModel)
+		mut  func(*model.AIModel)
 	}{
-		{"disabled", func(m *model.ProviderModel) { m.Enabled = false }},
-		{"decision protocol", func(m *model.ProviderModel) { m.ModelType = protocol.TypeOpenAIDecisions }},
-		{"systemone protocol", func(m *model.ProviderModel) { m.ModelType = protocol.TypeSystemOne }},
+		{"disabled", func(m *model.AIModel) { m.Enabled = false }},
+		{"decision protocol", func(m *model.AIModel) { m.ProtocolType = protocol.TypeOpenAIDecisions }},
+		{"systemone protocol", func(m *model.AIModel) { m.ProtocolType = protocol.TypeSystemOne }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -120,7 +121,7 @@ func TestResolveChatModelRejects(t *testing.T) {
 	}
 
 	t.Run("enabled chat model accepted", func(t *testing.T) {
-		id := insertInternalCallModelSecret(t, store, "sk-resolved-by-store", func(m *model.ProviderModel) {
+		id := insertInternalCallModelSecret(t, store, "sk-resolved-by-store", func(m *model.AIModel) {
 			m.ModelID = "enabled-chat"
 		})
 		got, err := guardrail.ResolveChatModel(ctx, store, id)
@@ -159,7 +160,7 @@ func TestResolveChatModelUsesCredentialSecretOnly(t *testing.T) {
 	ctx := context.Background()
 	store := newInternalCallStore(t)
 
-	id := insertInternalCallModelSecret(t, store, "sk-credential-only", func(m *model.ProviderModel) {
+	id := insertInternalCallModelSecret(t, store, "sk-credential-only", func(m *model.AIModel) {
 		m.ModelID = "credential-only-chat"
 	})
 	got, err := guardrail.ResolveChatModel(ctx, store, id)
@@ -177,22 +178,22 @@ func TestResolveChatModelUsesCredentialSecretOnly(t *testing.T) {
 
 // TestGuardrailConfigModelIDRepoint 钉住两类配置的维度分工（裁决 37/38）：
 // 护栏 kind 配置的 model_id（裁判 / 决策 / enrichment 模型）仍按**上游**
-// provider model（现表名 provider_models）口径解析，与 Meta.ServiceModelID 的**下游**
+// provider model（现表名 ai_model 的 up 行）口径解析，与 Meta.ServiceModelID 的**下游**
 // 维度互不影响——全新安装后 config.model_id 需要按 provider model ID 重配。
 func TestGuardrailConfigModelIDRepoint(t *testing.T) {
 	ctx := context.Background()
 	store := newInternalCallStore(t)
 
-	// 先建几个下游模型把 service_models 的自增推高，保证它的 ID 在上游表里不存在
+	// 先建几个下游模型占掉低 ID，保证下游行的 ID 与上游行错开
 	// （两个 ID 空间互相独立，这里要构造出「撞不到」的反证条件）。
-	var svc *model.ServiceModel
+	var svc *model.AIModel
 	for i := 0; i < 3; i++ {
-		svc = &model.ServiceModel{Name: "repoint-downstream-" + string(rune('a'+i)), Enabled: true}
+		svc = &model.AIModel{Name: "repoint-downstream-" + string(rune('a'+i)), Enabled: true}
 		if err := store.CreateServiceModel(ctx, svc); err != nil {
 			t.Fatalf("create service model: %v", err)
 		}
 	}
-	id := insertInternalCallModel(t, store, func(m *model.ProviderModel) {
+	id := insertInternalCallModel(t, store, func(m *model.AIModel) {
 		m.ModelID = "repoint-upstream"
 	})
 
@@ -222,8 +223,8 @@ func TestResolveDecisionModelRejects(t *testing.T) {
 		}
 	})
 	t.Run("disabled decision rejected", func(t *testing.T) {
-		id := insertInternalCallModel(t, store, func(m *model.ProviderModel) {
-			m.ModelType = protocol.TypeSystemOne
+		id := insertInternalCallModel(t, store, func(m *model.AIModel) {
+			m.ProtocolType = protocol.TypeSystemOne
 			m.Enabled = false
 		})
 		if _, err := guardrail.ResolveDecisionModel(ctx, store, id); err == nil {
@@ -231,8 +232,8 @@ func TestResolveDecisionModelRejects(t *testing.T) {
 		}
 	})
 	t.Run("decision protocol accepted", func(t *testing.T) {
-		id := insertInternalCallModel(t, store, func(m *model.ProviderModel) {
-			m.ModelType = protocol.TypeOpenAIDecisions
+		id := insertInternalCallModel(t, store, func(m *model.AIModel) {
+			m.ProtocolType = protocol.TypeOpenAIDecisions
 		})
 		got, err := guardrail.ResolveDecisionModel(ctx, store, id)
 		if err != nil {

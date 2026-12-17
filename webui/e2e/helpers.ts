@@ -149,3 +149,29 @@ export async function providerModelID(request: APIRequestContext, modelKey: stri
   expect(found).toBeTruthy();
   return found!.id;
 }
+
+/**
+ * createDecisionModel 建一个决策协议的上游行并回 ID。
+ *
+ * 决策模型字段的下拉只列 protocol_type 为决策协议（openai-decisions / systemone）的行，
+ * 普通 chat 上游（openai-completions）选不中，所以 e2e 走 UI 选决策模型前必须先有这一行。
+ */
+export async function createDecisionModel(
+  request: APIRequestContext,
+  input: { modelKey: string; credentialID: number },
+): Promise<number> {
+  const res = await request.post("/admin/provider-models", {
+    headers: { Authorization: "Bearer " + ADMIN_TOKEN },
+    data: {
+      provider: "openai",
+      model_id: input.modelKey,
+      model_name: "Decision " + input.modelKey,
+      url: "http://127.0.0.1:19090/v1",
+      model_type: "openai-decisions",
+      credential_id: input.credentialID,
+      enabled: true,
+    },
+  });
+  expect(res.ok()).toBeTruthy();
+  return (await res.json()).id as number;
+}

@@ -24,6 +24,7 @@ package proxy
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -33,10 +34,14 @@ import (
 
 // candidatesForKind 按入口 kind 过滤候选：chat/Responses 排除决策协议模型，
 // 决策入口只保留决策协议模型，两者互为补集。
+//
+// down 候选（IsDownstream=true、ModelType 为空串）不是决策协议：IsDecisionModelType("")
+// 为 false，因此 down 候选按 chat 候选保留、在决策入口被丢弃——递归解析后它自己的
+// 候选集再按 kind 过滤，入口协议口径一致。
 func candidatesForKind(pool []model.Candidate, kind IngressKind) []model.Candidate {
 	out := make([]model.Candidate, 0, len(pool))
 	for _, c := range pool {
-		isDecision := provider.IsDecisionModelType(c.ModelType)
+		isDecision := !c.IsDownstream && provider.IsDecisionModelType(c.ModelType)
 		if (kind == KindDecision) != isDecision {
 			continue
 		}
@@ -235,6 +240,11 @@ func buildChoices(priced []pricedCandidate) []provider.DecisionOption {
 // 追加 provider 消歧。绝不用 ModelName：它只是展示名，允许重复，用作 map 键会让同名
 // 候选互相覆盖，决策模型也就永远选不到被覆盖的那个。
 func candidateKey(c model.Candidate) string {
+	// down 候选（ModelID 恒为空）用 "down:<id>" 作为唯一键：模型 ID 为空时若退到 ModelName
+	// 会与真实模型名撞键，且递归解析前必须先识别它是 down 行。
+	if c.IsDownstream {
+		return "down:" + strconv.Itoa(int(c.DownstreamID))
+	}
 	base := c.ModelID
 	if base == "" {
 		base = c.ModelName

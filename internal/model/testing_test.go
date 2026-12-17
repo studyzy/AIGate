@@ -114,13 +114,14 @@ func mustCreateUserWithToken(t *testing.T, store *model.Store, name string) (*mo
 }
 
 // newTestProviderModel 构造一个字段齐全的模型（未入库）。
-func newTestProviderModel(modelID string) *model.ProviderModel {
-	return &model.ProviderModel{
+func newTestProviderModel(modelID string) *model.AIModel {
+	return &model.AIModel{
 		Provider:          "test-provider",
 		ModelID:           modelID,
 		ModelName:         "name-" + modelID,
 		URL:               "https://upstream.test/v1",
-		ModelType:         model.ModelTypeOpenAI,
+		ModelType:         model.AIModelKindUp,
+		ProtocolType:      model.ModelTypeOpenAI,
 		CustomHTTPHeaders: `{"X-Test":"1"}`,
 		QuotaDay:          -1,
 		Enabled:           true,
@@ -128,7 +129,7 @@ func newTestProviderModel(modelID string) *model.ProviderModel {
 }
 
 // mustCreateProviderModel 入库一个字段齐全的模型。
-func mustCreateProviderModel(t *testing.T, store *model.Store, modelID string) *model.ProviderModel {
+func mustCreateProviderModel(t *testing.T, store *model.Store, modelID string) *model.AIModel {
 	t.Helper()
 	m := newTestProviderModel(modelID)
 	if err := store.CreateProviderModel(testCtx(), m); err != nil {
@@ -138,9 +139,9 @@ func mustCreateProviderModel(t *testing.T, store *model.Store, modelID string) *
 }
 
 // mustCreateServiceModel 入库一个下游名并从 name 生成 name_key。
-func mustCreateServiceModel(t *testing.T, store *model.Store, name string) *model.ServiceModel {
+func mustCreateServiceModel(t *testing.T, store *model.Store, name string) *model.AIModel {
 	t.Helper()
-	svc := &model.ServiceModel{
+	svc := &model.AIModel{
 		Name:                name,
 		Enabled:             true,
 		RoutingStrategy:     "decision",

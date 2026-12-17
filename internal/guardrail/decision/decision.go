@@ -144,8 +144,8 @@ type compiledConfig struct {
 
 // config 是 decision_model 的配置形状；每个合法键必须在此显式声明。
 //
-// model_id 指**上游** provider model（provider_models.id）：
-// 内部直连是站点级 model_id 直连、不经下游 service_models 名（设计裁决 38）。
+// model_id 指**上游** provider model（ai_model 的 up 行 id）：
+// 内部直连是站点级 model_id 直连、不经下游 ai_model 的 down 行名（设计裁决 38）。
 type config struct {
 	ModelID       uint          `json:"model_id"`
 	Checks        []checkConfig `json:"checks"`

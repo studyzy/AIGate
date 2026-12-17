@@ -78,8 +78,8 @@ func handleModelConnectivity(store *model.Store) http.HandlerFunc {
 		}
 
 		// 决策模型没有「聊一句」的概念，改发一道二元问句并以「是」的概率作为回执。
-		if provider.IsDecisionModelType(m.ModelType) {
-			latency, yes, err := provider.ProbeDecision(r.Context(), m.ModelType, apiKey, m.URL, m.ModelID)
+		if provider.IsDecisionModelType(m.ProtocolType) {
+			latency, yes, err := provider.ProbeDecision(r.Context(), m.ProtocolType, apiKey, m.URL, m.ModelID)
 			if err != nil {
 				writeConnectivityFailure(w, err, apiKey)
 				return
@@ -91,7 +91,7 @@ func handleModelConnectivity(store *model.Store) http.HandlerFunc {
 			})
 			return
 		}
-		latency, outcome, err := provider.GetProvider(m.ModelType).
+		latency, outcome, err := provider.GetProvider(m.ProtocolType).
 			CheckConnectivityWithChat(r.Context(), apiKey, m.URL, m.ModelID)
 		if err != nil {
 			writeConnectivityFailure(w, err, apiKey)

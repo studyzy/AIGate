@@ -163,7 +163,7 @@ func TestResolveAPIKeyForModel_Branches(t *testing.T) {
 }
 
 // TestCreateProviderModelHasNoSecretColumn 钉住「上游模型行不保存任何密钥」：
-// 实体上没有密钥字段，SQLite（AutoMigrate）建出的 provider_models 也没有密钥列。
+// 实体上没有密钥字段，SQLite（AutoMigrate）建出的 ai_model 也没有密钥列。
 //
 // 这是双通道删除（模型自带 key / 绑定级 key）后的结构性不变量：不是「写入时保持空串」，
 // 而是根本没有可写的列。
@@ -172,13 +172,13 @@ func TestCreateProviderModelHasNoSecretColumn(t *testing.T) {
 	ctx := testCtx()
 	withMasterKey(t, testMasterKey)
 
-	m := &model.ProviderModel{
-		Provider:  "test-provider",
-		ModelID:   "no-secret-model",
-		URL:       "https://upstream.test/v1",
-		ModelType: model.ModelTypeOpenAI,
-		QuotaDay:  -1,
-		Enabled:   true,
+	m := &model.AIModel{
+		Provider:     "test-provider",
+		ModelID:      "no-secret-model",
+		URL:          "https://upstream.test/v1",
+		ProtocolType: model.ModelTypeOpenAI,
+		QuotaDay:     -1,
+		Enabled:      true,
 	}
 	if err := store.CreateProviderModel(ctx, m); err != nil {
 		t.Fatalf("CreateProviderModel: %v", err)
@@ -191,12 +191,12 @@ func TestCreateProviderModelHasNoSecretColumn(t *testing.T) {
 	for _, gone := range []string{"api_key", "user_key_required"} { // renamed:asserts-absence
 		var n int
 		if err := db.Raw(
-			"SELECT COUNT(*) FROM pragma_table_info('provider_models') WHERE name = ?", gone,
+			"SELECT COUNT(*) FROM pragma_table_info('ai_model') WHERE name = ?", gone,
 		).Scan(&n).Error; err != nil {
-			t.Fatalf("inspect provider_models columns: %v", err)
+			t.Fatalf("inspect ai_model columns: %v", err)
 		}
 		if n != 0 {
-			t.Errorf("provider_models still has the removed column %q", gone)
+			t.Errorf("ai_model still has the removed column %q", gone)
 		}
 	}
 }

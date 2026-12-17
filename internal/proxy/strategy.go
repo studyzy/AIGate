@@ -72,7 +72,7 @@ type CandidateRuntime struct {
 // 所有数据由调用方注入，便于穷举测试与审计。
 type RouteInput struct {
 	// ServiceModel 是命中的下游模型（策略配置与断路器隔离维度都来自它）。
-	ServiceModel *model.ServiceModel
+	ServiceModel *model.AIModel
 	Candidates   []model.Candidate
 	Request      RequestShape
 	// Runtime 是候选运行态快照；非 RuntimeAware 策略为 nil。

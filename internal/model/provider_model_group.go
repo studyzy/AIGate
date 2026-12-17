@@ -27,8 +27,12 @@ import (
 
 // lockProviderModelGroupTx 用无副作用 UPDATE 获取 (provider, model_id) 模型组的写锁：
 // MySQL 锁住匹配行（无匹配时锁扫描范围），SQLite 取库级写锁，从而串行化同组的创建/变体/重命名。
+//
+// 只锁 up 行：provider/model_id 是上游模型的身份字段，down 行虽有同名列但恒为零值，
+// 不加 model_type 过滤会把所有 down 行一起锁住。
 func lockProviderModelGroupTx(tx *gorm.DB, provider, modelID string) error {
-	if err := tx.Exec("UPDATE provider_models SET id = id WHERE provider = ? AND model_id = ?", provider, modelID).Error; err != nil {
+	if err := tx.Exec("UPDATE ai_model SET id = id WHERE provider = ? AND model_id = ? AND model_type = ?",
+		provider, modelID, AIModelKindUp).Error; err != nil {
 		return fmt.Errorf("lock provider model group: %w", err)
 	}
 	return nil
@@ -55,7 +59,7 @@ var ErrProviderModelGroupExists = errors.New("a provider model group with this p
 // ErrProviderModelPriceConflict 表示组内某行在该生效时刻已存在价目。
 var ErrProviderModelPriceConflict = errors.New("a price for this model already exists at this effective_at")
 
-// ProviderModelGroupTargetRefsError 表示模型组内存在被 service_model_targets 引用的变体行。
+// ProviderModelGroupTargetRefsError 表示模型组内存在被 ai_model_targets 引用的变体行。
 type ProviderModelGroupTargetRefsError struct{ Count int64 }
 
 func (e *ProviderModelGroupTargetRefsError) Error() string {
@@ -63,13 +67,16 @@ func (e *ProviderModelGroupTargetRefsError) Error() string {
 }
 
 // findProviderModelGroupTx 以代表行 ID 定位 (provider, model_id) 同组全部行（id 升序）。
-func findProviderModelGroupTx(tx *gorm.DB, id uint) (ProviderModel, []ProviderModel, error) {
-	var rep ProviderModel
+func findProviderModelGroupTx(tx *gorm.DB, id uint) (AIModel, []AIModel, error) {
+	var rep AIModel
 	if err := tx.First(&rep, id).Error; err != nil {
 		return rep, nil, err
 	}
-	var rows []ProviderModel
-	if err := tx.Where("provider = ? AND model_id = ?", rep.Provider, rep.ModelID).
+	if !rep.IsUp() {
+		return rep, nil, ErrNotUpstreamModel
+	}
+	var rows []AIModel
+	if err := tx.Where("provider = ? AND model_id = ? AND model_type = ?", rep.Provider, rep.ModelID, AIModelKindUp).
 		Order("id ASC").Find(&rows).Error; err != nil {
 		return rep, nil, fmt.Errorf("list provider model group: %w", err)
 	}
@@ -77,8 +84,8 @@ func findProviderModelGroupTx(tx *gorm.DB, id uint) (ProviderModel, []ProviderMo
 }
 
 // ListProviderModelGroup 返回代表行所属组的全部行（按 id 升序）。
-func (s *Store) ListProviderModelGroup(ctx context.Context, id uint) ([]ProviderModel, error) {
-	var rows []ProviderModel
+func (s *Store) ListProviderModelGroup(ctx context.Context, id uint) ([]AIModel, error) {
+	var rows []AIModel
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		_, group, err := findProviderModelGroupTx(tx, id)
 		if err != nil {
@@ -92,7 +99,7 @@ func (s *Store) ListProviderModelGroup(ctx context.Context, id uint) ([]Provider
 
 // CreateProviderModelGroup 同一事务内创建组内全部行；zeroPatch 用于回写 GORM default 标签跳过的零值字段。
 // 组级写锁 + 事务内存在性检查避免并发请求为同一 (provider, model_id) 建出两个组。
-func (s *Store) CreateProviderModelGroup(ctx context.Context, rows []ProviderModel, zeroPatch map[string]any) error {
+func (s *Store) CreateProviderModelGroup(ctx context.Context, rows []AIModel, zeroPatch map[string]any) error {
 	if len(rows) == 0 {
 		return nil
 	}
@@ -108,8 +115,8 @@ func (s *Store) CreateProviderModelGroup(ctx context.Context, rows []ProviderMod
 				return err
 			}
 			var count int64
-			if err := tx.Model(&ProviderModel{}).
-				Where("provider = ? AND model_id = ?", provider, modelID).
+			if err := tx.Model(&AIModel{}).
+				Where("provider = ? AND model_id = ? AND model_type = ?", provider, modelID, AIModelKindUp).
 				Count(&count).Error; err != nil {
 				return fmt.Errorf("check provider model group exists: %w", err)
 			}
@@ -117,6 +124,12 @@ func (s *Store) CreateProviderModelGroup(ctx context.Context, rows []ProviderMod
 				return ErrProviderModelGroupExists
 			}
 			for i := range rows {
+				if rows[i].ModelType == "" {
+					rows[i].ModelType = AIModelKindUp
+				}
+				if rows[i].IsUp() {
+					rows[i].ProtocolType = defaultUpstreamProtocol(rows[i].ProtocolType)
+				}
 				if err := tx.Create(&rows[i]).Error; err != nil {
 					return fmt.Errorf("create provider model: %w", err)
 				}
@@ -126,7 +139,7 @@ func (s *Store) CreateProviderModelGroup(ctx context.Context, rows []ProviderMod
 				for i := range rows {
 					ids = append(ids, rows[i].ID)
 				}
-				if err := tx.Model(&ProviderModel{}).Where("id IN ?", ids).Updates(zeroPatch).Error; err != nil {
+				if err := tx.Model(&AIModel{}).Where("id IN ?", ids).Updates(zeroPatch).Error; err != nil {
 					return fmt.Errorf("patch provider model group: %w", err)
 				}
 				for i := range rows {
@@ -157,26 +170,26 @@ func (s *Store) CreateProviderModelGroup(ctx context.Context, rows []ProviderMod
 }
 
 // UpdateProviderModelGroup 同一事务内把 fields 应用到组内全部行，返回更新后的组内行。
-func (s *Store) UpdateProviderModelGroup(ctx context.Context, id uint, fields map[string]any) ([]ProviderModel, error) {
+func (s *Store) UpdateProviderModelGroup(ctx context.Context, id uint, fields map[string]any) ([]AIModel, error) {
 	for _, field := range []string{"provider", "Provider", "model_id", "ModelID"} {
 		if _, ok := fields[field]; ok {
 			return nil, ErrProviderModelGroupImmutableField
 		}
 	}
-	var out []ProviderModel
+	var out []AIModel
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		rep, _, err := findProviderModelGroupTx(tx, id)
 		if err != nil {
 			return err
 		}
 		if len(fields) > 0 {
-			if err := tx.Model(&ProviderModel{}).
-				Where("provider = ? AND model_id = ?", rep.Provider, rep.ModelID).
+			if err := tx.Model(&AIModel{}).
+				Where("provider = ? AND model_id = ? AND model_type = ?", rep.Provider, rep.ModelID, AIModelKindUp).
 				Updates(fields).Error; err != nil {
 				return fmt.Errorf("update provider model group: %w", err)
 			}
 		}
-		if err := tx.Where("provider = ? AND model_id = ?", rep.Provider, rep.ModelID).
+		if err := tx.Where("provider = ? AND model_id = ? AND model_type = ?", rep.Provider, rep.ModelID, AIModelKindUp).
 			Order("id ASC").Find(&out).Error; err != nil {
 			return fmt.Errorf("reload provider model group: %w", err)
 		}
@@ -202,13 +215,13 @@ func (s *Store) DeleteProviderModelGroup(ctx context.Context, id uint) ([]uint, 
 		for _, r := range rows {
 			ids = append(ids, r.ID)
 		}
-		if err := tx.Where("provider_model_id IN ? AND auto_created = ?", ids, true).
-			Delete(&ServiceModelTarget{}).Error; err != nil {
+		if err := tx.Where("upstream_id IN ? AND auto_created = ?", ids, true).
+			Delete(&AIModelTarget{}).Error; err != nil {
 			return fmt.Errorf("delete auto group targets: %w", err)
 		}
 		var refs int64
-		if err := tx.Model(&ServiceModelTarget{}).
-			Where("provider_model_id IN ?", ids).Count(&refs).Error; err != nil {
+		if err := tx.Model(&AIModelTarget{}).
+			Where("upstream_id IN ?", ids).Count(&refs).Error; err != nil {
 			return fmt.Errorf("count group targets: %w", err)
 		}
 		if refs > 0 {
@@ -226,7 +239,7 @@ func (s *Store) DeleteProviderModelGroup(ctx context.Context, id uint) ([]uint, 
 		if err := tx.Where("provider_model_id IN ?", ids).Delete(&AIModelPrice{}).Error; err != nil {
 			return fmt.Errorf("delete group model prices: %w", err)
 		}
-		if err := tx.Where("id IN ?", ids).Delete(&ProviderModel{}).Error; err != nil {
+		if err := tx.Where("id IN ? AND model_type = ?", ids, AIModelKindUp).Delete(&AIModel{}).Error; err != nil {
 			return fmt.Errorf("delete group provider models: %w", err)
 		}
 		deleted = ids
@@ -236,14 +249,14 @@ func (s *Store) DeleteProviderModelGroup(ctx context.Context, id uint) ([]uint, 
 }
 
 // CreateProviderModelPriceGroup 事务内为组内每行追加同一条价目快照与扩展费率行（ProviderModelID 各自对应）。
-func (s *Store) CreateProviderModelPriceGroup(ctx context.Context, id uint, price AIModelPrice, rates []AIModelPriceRate) ([]ProviderModel, error) {
+func (s *Store) CreateProviderModelPriceGroup(ctx context.Context, id uint, price AIModelPrice, rates []AIModelPriceRate) ([]AIModel, error) {
 	if err := validatePriceBase(&price); err != nil {
 		return nil, err
 	}
 	if err := ValidatePriceRates(rates); err != nil {
 		return nil, err
 	}
-	var out []ProviderModel
+	var out []AIModel
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		_, rows, err := findProviderModelGroupTx(tx, id)
 		if err != nil {
@@ -286,7 +299,8 @@ func (s *Store) CreateProviderModelPriceGroup(ctx context.Context, id uint, pric
 				}
 			}
 		}
-		if err := tx.Where("provider = ? AND model_id = ?", rows[0].Provider, rows[0].ModelID).
+		if err := tx.Where("provider = ? AND model_id = ? AND model_type = ?",
+			rows[0].Provider, rows[0].ModelID, AIModelKindUp).
 			Order("id ASC").Find(&out).Error; err != nil {
 			return fmt.Errorf("reload provider model group: %w", err)
 		}
@@ -360,17 +374,20 @@ func (s *Store) DeleteProviderModelPriceGroup(ctx context.Context, id, priceID u
 // AddProviderModelVariant 事务内为模型组添加一个凭据变体：复制代表行的模型级字段与全部价目快照
 // （含未来生效的快照及其费率行，保证组级纠错/删除仍能覆盖所有变体）。
 // enabled=false / quota_day=0 / use_upstream_cost=false 会在事务内补写（绕过 GORM default 跳过零值）。
-func (s *Store) AddProviderModelVariant(ctx context.Context, representativeID, credentialID uint, url string, enabled bool) (*ProviderModel, error) {
-	var created ProviderModel
+func (s *Store) AddProviderModelVariant(ctx context.Context, representativeID, credentialID uint, url string, enabled bool) (*AIModel, error) {
+	var created AIModel
 	var err error
 	// SQLite WAL 下先读后写的并发事务可能立即返回 SQLITE_BUSY（快照冲突），重试整个事务；
 	// 重新开始后能看到获胜事务已提交的变体，从而命中重复凭据检查。
 	for attempt := 0; attempt < 10; attempt++ {
 		err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			// 先读取传入行定位所属组 (provider, model_id)，行不存在时返回 gorm.ErrRecordNotFound。
-			var rep ProviderModel
+			var rep AIModel
 			if err := tx.First(&rep, representativeID).Error; err != nil {
 				return err
+			}
+			if !rep.IsUp() {
+				return ErrNotUpstreamModel
 			}
 			// 对组内全部行做无副作用 UPDATE 获取组级写锁（MySQL 锁全部匹配行 / SQLite 库写锁），
 			// 串行化同组变体创建，避免不同行 ID 并发请求绕过重复凭据检查。
@@ -378,9 +395,9 @@ func (s *Store) AddProviderModelVariant(ctx context.Context, representativeID, c
 				return err
 			}
 			// 加锁后重新读取组内行（MySQL 用锁定读确保 current read，看到并发已提交的变体）。
-			var rows []ProviderModel
-			if err := currentRead(tx.Where("provider = ? AND model_id = ?", rep.Provider, rep.ModelID).
-				Order("id ASC")).Find(&rows).Error; err != nil {
+			var rows []AIModel
+			if err := currentRead(tx.Where("provider = ? AND model_id = ? AND model_type = ?",
+				rep.Provider, rep.ModelID, AIModelKindUp).Order("id ASC")).Find(&rows).Error; err != nil {
 				return fmt.Errorf("list provider model group: %w", err)
 			}
 			foundRep := false
@@ -408,6 +425,9 @@ func (s *Store) AddProviderModelVariant(ctx context.Context, representativeID, c
 			created.Enabled = enabled
 			created.CreatedAt = time.Time{}
 			created.UpdatedAt = time.Time{}
+			created.ModelType = AIModelKindUp
+			// 协议列在 up 行必须非空：代表行为空时按默认协议补齐（down 行不走此路径）。
+			created.ProtocolType = defaultUpstreamProtocol(created.ProtocolType)
 			if err := tx.Create(&created).Error; err != nil {
 				return fmt.Errorf("create provider model variant: %w", err)
 			}
@@ -422,7 +442,7 @@ func (s *Store) AddProviderModelVariant(ctx context.Context, representativeID, c
 				patch["use_upstream_cost"] = false
 			}
 			if len(patch) > 0 {
-				if err := tx.Model(&ProviderModel{}).Where("id = ?", created.ID).Updates(patch).Error; err != nil {
+				if err := tx.Model(&AIModel{}).Where("id = ?", created.ID).Updates(patch).Error; err != nil {
 					return fmt.Errorf("patch provider model variant: %w", err)
 				}
 			}
@@ -458,9 +478,9 @@ func (s *Store) AddProviderModelVariant(ctx context.Context, representativeID, c
 			if err := tx.First(&created, created.ID).Error; err != nil {
 				return fmt.Errorf("reload provider model variant: %w", err)
 			}
-			var groupRows []ProviderModel
-			if err := currentRead(tx.Where("provider = ? AND model_id = ?", rep.Provider, rep.ModelID).
-				Order("id ASC")).Find(&groupRows).Error; err != nil {
+			var groupRows []AIModel
+			if err := currentRead(tx.Where("provider = ? AND model_id = ? AND model_type = ?",
+				rep.Provider, rep.ModelID, AIModelKindUp).Order("id ASC")).Find(&groupRows).Error; err != nil {
 				return fmt.Errorf("reload provider model group for auto service model: %w", err)
 			}
 			if res, err := ensureAutoServiceModelsTx(tx, groupRows); err != nil {

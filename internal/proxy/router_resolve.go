@@ -21,6 +21,7 @@ package proxy
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -36,6 +37,10 @@ const decisionQuestionName = "auto"
 const autoRoutedHeader = "X-AIGate-Routed-Model"
 
 // autoCause 是一次路由的判定原因，用于日志与排障。
+//
+// 多跳递归（down 候选 → 子路由 → … → up）时，路由器层报告的 cause 始终是最外层 hop 的
+// 判定原因（本层策略的结论）；被递归的子 hop 的 cause（内层原因）不覆盖它，另行记在
+// 解析结果的 Detail["down_cause"]（预览接口原样回传）与日志的 down_cause 字段。
 type autoCause string
 
 const (
@@ -74,9 +79,16 @@ func jsonRaw(s string) []byte {
 // DecisionCaller 实现：调用决策模型
 // ---------------------------------------------------------------------------
 
+// errDecisionModelProtocol 表示配置的 decision_model_id 指向的行不是决策协议模型。
+// 文案按设计评审口径（MUST 逐字一致）：`decision model is not a decision-protocol model`。
+var errDecisionModelProtocol = errors.New("decision model is not a decision-protocol model")
+
 // Decide 实现 DecisionCaller：按下游模型隔离熔断，调用决策模型并把选项作为 choice 题下发。
 //
 // 决策调用是一次真实的上游消耗：成本照记，但不计入用户配额（见 logDecisionCall）。
+// decision_model_id 指向 ai_model 行（up 决策协议行；down 行不支持——down 行没有协议值，
+// 递归解析到最终 up 需要候选集与策略，超出决策调用「站点级直连」的契约），
+// 指向非决策协议行时必须返回明确的协议错误，而不是让 GetDecisionProvider 的泛化错误漏出去。
 func (h *Handler) Decide(
 	ctx context.Context,
 	serviceModelID, decisionModelID uint,
@@ -84,8 +96,16 @@ func (h *Handler) Decide(
 	options []DecisionOption,
 	timeout time.Duration,
 ) (string, error) {
+	// 先按 ID 读任意 ai_model 行做协议校验：down 行没有 protocol_type，直接按协议报错。
+	m, err := h.store.GetAIModelByID(ctx, decisionModelID)
+	if err != nil {
+		return "", err
+	}
+	if !m.IsUp() || !provider.IsDecisionModelType(m.ProtocolType) {
+		return "", errDecisionModelProtocol
+	}
 	// 上游密钥只经 credential_id 实时解密（ResolveAPIKeyForModel），不回退模型自带 key。
-	res, err := h.store.ResolveProviderModelByID(ctx, decisionModelID)
+	res, err := h.store.ResolveUpstreamByID(ctx, decisionModelID)
 	if err != nil {
 		return "", err
 	}

@@ -17,7 +17,7 @@ package guardrail
 //
 // 一次请求的生效护栏由四个来源合并（顺序即执行顺序）：
 //  1. scope=site 且 enabled 的绑定；
-//  2. scope=model 且 target_id=Meta.ServiceModelID 的绑定（target 是下游 service_models.id）；
+//  2. scope=model 且 target_id=Meta.ServiceModelID 的绑定（target 是 ai_model 的 down 行 id）；
 //  3. scope=key 且 target_id=Meta.APIKeyID 的绑定；
 //  4. 请求 body metadata.guardrails 点名的护栏（只启用，绝不关闭）。
 // 同一护栏被多层绑定时只运行一次，绑定层级只影响审计来源；同层按护栏 ID 升序。

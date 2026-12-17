@@ -139,10 +139,11 @@ func newEnrichmentFixture(t *testing.T) (*model.Store, uint, *enrichmentUpstream
 	t.Cleanup(u.server.Close)
 
 	store := newTemplateStore(t)
-	m := &model.ProviderModel{
+	m := &model.AIModel{
 		Provider: "test-provider", ModelID: "enrich-model", ModelName: "enrich-model",
 		URL:       u.server.URL + "/v1",
-		ModelType: protocol.TypeOpenAICompletions, BillingMode: model.BillingModePerToken, Enabled: true,
+		ModelType: model.AIModelKindUp, ProtocolType: protocol.TypeOpenAICompletions,
+		BillingMode: model.BillingModePerToken, Enabled: true,
 	}
 	if err := store.CreateProviderModel(context.Background(), m); err != nil {
 		t.Fatalf("create enrichment model: %v", err)

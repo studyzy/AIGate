@@ -69,14 +69,14 @@ func importFixture(dryRun bool) map[string]any {
 				{"key": "Authorization", "value": "Bearer sk-up", "location": "header"},
 			}},
 		},
-		"provider_models": []map[string]any{
+		"provider_models": []map[string]any{ // renamed:asserts-absence
 			{
 				"provider": "mock", "model_id": "m1", "model_name": "M1",
 				"url": "http://upstream.example/v1", "credential": "cred-mock",
 				"model_type": "openai-completions", "quota_day": -1, "enabled": true,
 			},
 		},
-		"service_models": []map[string]any{
+		"service_models": []map[string]any{ // renamed:asserts-absence
 			{
 				"name": "chat-a", "display_name": "Chat A",
 				"routing_strategy": "decision", "routing_strategy_args": `{"decision_model_id":1}`,
@@ -89,7 +89,7 @@ func importFixture(dryRun bool) map[string]any {
 			{
 				"name": "k1", "user": "alice", "group": "g1", "max_tokens": 0,
 				"token":          "sk-legacy-plain",
-				"service_models": []string{"chat-a"},
+				"service_models": []string{"chat-a"}, // renamed:asserts-absence
 			},
 		},
 	}
@@ -163,7 +163,7 @@ func findGroupByName(groups []model.Group, name string) *model.Group {
 	return nil
 }
 
-func findProviderModel(models []model.ProviderModel, modelID string) *model.ProviderModel {
+func findProviderModel(models []model.AIModel, modelID string) *model.AIModel {
 	for i := range models {
 		if models[i].ModelID == modelID {
 			return &models[i]
@@ -172,7 +172,7 @@ func findProviderModel(models []model.ProviderModel, modelID string) *model.Prov
 	return nil
 }
 
-func findServiceModel(models []model.ServiceModel, name string) *model.ServiceModel {
+func findServiceModel(models []model.AIModel, name string) *model.AIModel {
 	for i := range models {
 		if models[i].Name == name {
 			return &models[i]
@@ -256,7 +256,7 @@ func TestImportFiveSegments(t *testing.T) {
 	if m1 == nil {
 		t.Fatalf("provider model m1 not persisted")
 	}
-	if m1.Provider != "mock" || m1.URL != "http://upstream.example/v1" || m1.ModelType != model.ModelTypeOpenAI {
+	if m1.Provider != "mock" || m1.URL != "http://upstream.example/v1" || m1.ProtocolType != model.ModelTypeOpenAI {
 		t.Fatalf("m1 = %+v", m1)
 	}
 	if m1.CredentialID != credentials[0].ID {
@@ -280,11 +280,11 @@ func TestImportFiveSegments(t *testing.T) {
 	}
 
 	// 4) 关联边：指向刚创建的上游模型。
-	targets, err := store.ListServiceModelTargets(ctx, chatA.ID)
+	targets, err := store.ListAIModelTargets(ctx, chatA.ID)
 	if err != nil {
-		t.Fatalf("ListServiceModelTargets: %v", err)
+		t.Fatalf("ListAIModelTargets: %v", err)
 	}
-	if len(targets) != 1 || targets[0].ProviderModelID != m1.ID ||
+	if len(targets) != 1 || targets[0].UpstreamID != m1.ID ||
 		targets[0].Scope != model.RouterScopeGlobal || targets[0].ScopeID != 0 || !targets[0].Enabled {
 		t.Fatalf("targets = %+v, want one global edge to m1(%d)", targets, m1.ID)
 	}
@@ -314,7 +314,7 @@ func TestImportProviderModelCapabilitiesAndAutoServiceModel(t *testing.T) {
 	ctx := context.Background()
 	payload := map[string]any{
 		"dry_run": true,
-		"provider_models": []map[string]any{{
+		"provider_models": []map[string]any{{ // renamed:asserts-absence
 			"provider": "acme", "model_id": "m-auto", "model_name": "Auto",
 			"url": "http://upstream.example/v1", "model_type": "openai-completions",
 			"context_window": 64000, "max_output_tokens": 2048,
@@ -372,11 +372,11 @@ func TestImportProviderModelCapabilitiesAndAutoServiceModel(t *testing.T) {
 		svc.EffortLevels != "low,high" {
 		t.Fatalf("auto service model = %+v", svc)
 	}
-	targets, err := store.ListServiceModelTargets(ctx, svc.ID)
+	targets, err := store.ListAIModelTargets(ctx, svc.ID)
 	if err != nil || len(targets) != 1 {
 		t.Fatalf("targets = %+v, err = %v", targets, err)
 	}
-	if targets[0].ProviderModelID != pm.ID || !targets[0].AutoCreated ||
+	if targets[0].UpstreamID != pm.ID || !targets[0].AutoCreated ||
 		targets[0].Scope != model.RouterScopeGlobal || targets[0].ScopeID != 0 {
 		t.Fatalf("auto target = %+v", targets[0])
 	}
@@ -390,11 +390,11 @@ func TestImportExplicitSameNameServiceModelIsNotHijacked(t *testing.T) {
 	ctx := context.Background()
 	payload := map[string]any{
 		"dry_run": true,
-		"provider_models": []map[string]any{{
+		"provider_models": []map[string]any{{ // renamed:asserts-absence
 			"provider": "acme", "model_id": "m", "model_name": "M",
 			"url": "http://upstream.example/v1", "model_type": "openai-completions",
 		}},
-		"service_models": []map[string]any{{
+		"service_models": []map[string]any{{ // renamed:asserts-absence
 			"name": "acme/m", "display_name": "Explicit",
 			"routing_strategy": "decision", "routing_strategy_args": `{"decision_model_id":1}`,
 		}},
@@ -431,7 +431,7 @@ func TestImportExplicitSameNameServiceModelIsNotHijacked(t *testing.T) {
 		got.AutoKey != nil {
 		t.Fatalf("explicit same-name service model changed = %+v", got)
 	}
-	targets, err := store.ListServiceModelTargets(ctx, got.ID)
+	targets, err := store.ListAIModelTargets(ctx, got.ID)
 	if err != nil || len(targets) != 0 {
 		t.Fatalf("explicit service model targets = %+v, err = %v, want none", targets, err)
 	}
@@ -443,7 +443,7 @@ func TestImportProviderModelCapabilityValidation(t *testing.T) {
 	srv, store, adminToken := newAdminServer(t)
 	ctx := context.Background()
 	payload := map[string]any{
-		"provider_models": []map[string]any{
+		"provider_models": []map[string]any{ // renamed:asserts-absence
 			{"provider": "acme", "model_id": "bad-ctx", "url": "http://upstream.example/v1",
 				"model_type": "openai-completions", "context_window": -1},
 			{"provider": "acme", "model_id": "bad-out", "url": "http://upstream.example/v1",
@@ -477,7 +477,7 @@ func TestImportProviderModelCapabilityValidation(t *testing.T) {
 	}
 }
 
-// TestImportCredentialsBeforeProviderModels 验证 credentials 段先于 provider_models 处理，
+// TestImportCredentialsBeforeProviderModels 验证 credentials 段先于 provider-models 处理，
 // 因此上游模型可以在同一个请求里按名字引用刚创建的凭据；引用缺失则逐条报错。
 func TestImportCredentialsBeforeProviderModels(t *testing.T) {
 	srv, store, adminToken := newAdminServer(t)
@@ -488,7 +488,7 @@ func TestImportCredentialsBeforeProviderModels(t *testing.T) {
 		"credentials": []map[string]any{
 			{"name": "cred-a", "secrets": []map[string]any{{"key": "x-api-key", "value": "sk-cred-a"}}},
 		},
-		"provider_models": []map[string]any{
+		"provider_models": []map[string]any{ // renamed:asserts-absence
 			{"provider": "mock", "model_id": "ok", "url": "http://upstream.example/v1",
 				"credential": "cred-a", "model_type": "openai-completions"},
 			{"provider": "mock", "model_id": "bad", "url": "http://upstream.example/v1",
@@ -551,9 +551,9 @@ func TestImportIdempotency(t *testing.T) {
 	keys, _ := store.ListAPIKeys(ctx)
 	targets := 0
 	for i := range services {
-		rows, err := store.ListServiceModelTargets(ctx, services[i].ID)
+		rows, err := store.ListAIModelTargets(ctx, services[i].ID)
 		if err != nil {
-			t.Fatalf("ListServiceModelTargets: %v", err)
+			t.Fatalf("ListAIModelTargets: %v", err)
 		}
 		targets += len(rows)
 	}
@@ -586,7 +586,7 @@ func TestImportIdempotencySamePayloadDuplicateTarget(t *testing.T) {
 	// ID 都还是占位 0，只有按上游身份去重才区分得开（全新库，避免上面的真实导入干扰）。
 	srv2, _, adminToken2 := newAdminServer(t)
 	payload = importFixture(true)
-	payload["provider_models"] = []map[string]any{
+	payload["provider_models"] = []map[string]any{ // renamed:asserts-absence
 		{"provider": "mock", "model_id": "m1", "url": "http://upstream.example/v1",
 			"credential": "cred-mock", "model_type": "openai-completions"},
 		{"provider": "mock", "model_id": "m2", "url": "http://upstream.example/v1",
@@ -656,7 +656,7 @@ func TestImportDryRunValidatesReferences(t *testing.T) {
 	payload := importFixture(true)
 	payload["keys"] = []map[string]any{
 		{"name": "k1", "user": "alice", "token": "sk-legacy-plain",
-			"service_models": []string{"missing"}},
+			"service_models": []string{"missing"}}, // renamed:asserts-absence
 	}
 	resp, _ := runImport(t, srv, adminToken, payload)
 
@@ -677,13 +677,13 @@ func TestImportDryRunAcceptsDistinctServiceModelBindings(t *testing.T) {
 
 	payload := map[string]any{
 		"dry_run": true,
-		"service_models": []map[string]any{
+		"service_models": []map[string]any{ // renamed:asserts-absence
 			{"name": "chat-a", "routing_strategy": "decision"},
 			{"name": "chat-b", "routing_strategy": "decision"},
 		},
 		"keys": []map[string]any{
 			{"name": "k1", "user": "root", "token": "sk-two-bindings",
-				"service_models": []string{"chat-a", "chat-b"}},
+				"service_models": []string{"chat-a", "chat-b"}}, // renamed:asserts-absence
 		},
 	}
 	resp, _ := runImport(t, srv, adminToken, payload)
@@ -705,7 +705,7 @@ func TestImportServiceModelValidation(t *testing.T) {
 
 	payload := map[string]any{
 		"dry_run": false,
-		"service_models": []map[string]any{
+		"service_models": []map[string]any{ // renamed:asserts-absence
 			{"name": "", "routing_strategy": "decision"},
 			{"name": "no-strategy"},
 			{"name": "unknown-strategy", "routing_strategy": "nope"},
@@ -751,16 +751,16 @@ func TestImportKeyBindingsByNameKey(t *testing.T) {
 
 	payload := map[string]any{
 		"dry_run": false,
-		"service_models": []map[string]any{
+		"service_models": []map[string]any{ // renamed:asserts-absence
 			{"name": "Chat-A", "routing_strategy": "decision"},
 		},
 		"keys": []map[string]any{
 			{"name": "k-by-key", "user": "root", "token": "sk-by-name-key",
-				"service_models": []string{"chat-a"}},
+				"service_models": []string{"chat-a"}}, // renamed:asserts-absence
 			{"name": "k-by-upper", "user": "root", "token": "sk-by-name-upper",
-				"service_models": []string{"CHAT/A"}},
+				"service_models": []string{"CHAT/A"}}, // renamed:asserts-absence
 			{"name": "k-missing", "user": "root", "token": "sk-by-name-missing",
-				"service_models": []string{"chat-z"}},
+				"service_models": []string{"chat-z"}}, // renamed:asserts-absence
 		},
 	}
 	resp, _ := runImport(t, srv, adminToken, payload)
@@ -805,7 +805,7 @@ func TestImportTargetErrorsRecordAndContinue(t *testing.T) {
 	payload := importFixture(false)
 	// 加第二个上游：作用域错误的行 ref 不含作用域，同一条上游无法在一个 payload 里
 	// 表达两个不同的作用域错误（details.ref 会重合）。
-	payload["provider_models"] = []map[string]any{
+	payload["provider_models"] = []map[string]any{ // renamed:asserts-absence
 		{"provider": "mock", "model_id": "m1", "url": "http://upstream.example/v1",
 			"credential": "cred-mock", "model_type": "openai-completions"},
 		{"provider": "mock", "model_id": "m2", "url": "http://upstream.example/v1",
@@ -845,9 +845,9 @@ func TestImportTargetErrorsRecordAndContinue(t *testing.T) {
 	if chatA == nil {
 		t.Fatalf("service models = %+v, want explicit chat-a", services)
 	}
-	targets, err := store.ListServiceModelTargets(ctx, chatA.ID)
+	targets, err := store.ListAIModelTargets(ctx, chatA.ID)
 	if err != nil {
-		t.Fatalf("ListServiceModelTargets: %v", err)
+		t.Fatalf("ListAIModelTargets: %v", err)
 	}
 	if len(targets) != 1 || targets[0].Scope != model.RouterScopeGroup || targets[0].ScopeID != 7 {
 		t.Fatalf("targets = %+v, want the single group-scoped edge", targets)
@@ -865,7 +865,7 @@ func TestImport_ResponseNeverEchoesPlaintext(t *testing.T) {
 			"name":           "k" + strconv.Itoa(i),
 			"user":           "ghost", // 属主不存在 → 逐条记错误，token 已参与 ref 计算
 			"token":          tok,
-			"service_models": []string{"chat-a"},
+			"service_models": []string{"chat-a"}, // renamed:asserts-absence
 		})
 	}
 	resp, raw := runImport(t, srv, adminToken, map[string]any{"dry_run": false, "keys": keys})
@@ -928,13 +928,13 @@ func TestImport_BadKeyReferencesRecordErrorAndContinue(t *testing.T) {
 	payload := importFixture(false)
 	payload["keys"] = []map[string]any{
 		{"name": "ghost-owner", "user": "ghost", "token": "sk-ghost-owner-1",
-			"service_models": []string{"chat-a"}},
+			"service_models": []string{"chat-a"}}, // renamed:asserts-absence
 		{"name": "bad-service-model", "user": "alice", "token": "sk-bad-sm-2",
-			"service_models": []string{"missing"}},
+			"service_models": []string{"missing"}}, // renamed:asserts-absence
 		{"name": "dup-binding", "user": "alice", "token": "sk-dup-bind-3",
-			"service_models": []string{"chat-a", "chat-a"}},
+			"service_models": []string{"chat-a", "chat-a"}}, // renamed:asserts-absence
 		{"name": "k1", "user": "alice", "token": "sk-legacy-plain",
-			"service_models": []string{"chat-a"}},
+			"service_models": []string{"chat-a"}}, // renamed:asserts-absence
 	}
 	resp, _ := runImport(t, srv, adminToken, payload)
 
@@ -1010,7 +1010,7 @@ func TestImport_AcceptsOpenAIResponsesModelType(t *testing.T) {
 
 	payload := map[string]any{
 		"dry_run": false,
-		"provider_models": []map[string]any{
+		"provider_models": []map[string]any{ // renamed:asserts-absence
 			{
 				"provider": "openai", "model_id": "gpt-5-responses", "model_name": "GPT-5",
 				"url":        "https://upstream.example/v1",
@@ -1028,8 +1028,8 @@ func TestImport_AcceptsOpenAIResponsesModelType(t *testing.T) {
 	if err != nil || len(models) != 1 {
 		t.Fatalf("responses model not persisted: models=%+v err=%v", models, err)
 	}
-	if models[0].ModelType != model.ModelTypeResponses {
-		t.Fatalf("model_type = %q, want %q", models[0].ModelType, model.ModelTypeResponses)
+	if models[0].ProtocolType != model.ModelTypeResponses {
+		t.Fatalf("protocol_type = %q, want %q", models[0].ProtocolType, model.ModelTypeResponses)
 	}
 }
 

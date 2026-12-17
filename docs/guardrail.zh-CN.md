@@ -15,7 +15,7 @@
 | 表 | 用途 |
 | --- | --- |
 | `guardrails` | 护栏定义：`name` 唯一，`kind`、`enabled`、`event_hooks`（JSON 数组）、`action`、`failure_mode`、`stream_mode`、`timeout_ms`、`config`（JSON TEXT）。`failure_mode` **刻意没有列默认值**：按类型不同，由管理面写入时显式落值。 |
-| `guardrail_bindings` | 绑定：`scope`（`site` / `model` / `key`）、`target_id`（`site` 为 0）、`enabled`，`(guardrail_id, scope, target_id)` 唯一。`scope=model` 的 `target_id` 指向**下游服务模型**（`service_models.id`）。删服务模型、删密钥时在同一事务内清理对应绑定。 |
+| `guardrail_bindings` | 绑定：`scope`（`site` / `model` / `key`）、`target_id`（`site` 为 0）、`enabled`，`(guardrail_id, scope, target_id)` 唯一。`scope=model` 的 `target_id` 指向**下游服务模型**（`down` 行的 `ai_model.id`）。删服务模型、删密钥时在同一事务内清理对应绑定。 |
 | `guardrail_runs` | 运行记录：身份维度、`stage`、`action`、`latency_ms`、`score`、`detail`（结构化 JSON，**绝不含原文**）、`created_at`；三个索引分别服务按 `request_id` 关联、按 `created_at` 清理与按 `guardrail_id` 查询。 |
 
 - **全新安装**：直接导入 `sql/init.sql`，其中已包含上述三张表；不要另跑增量脚本。

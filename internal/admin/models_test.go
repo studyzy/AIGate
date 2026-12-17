@@ -320,3 +320,27 @@ func TestDeleteModel_CascadesBindings(t *testing.T) {
 	status, body = doRequest(t, srv, http.MethodDelete, "/admin/provider-models/"+itoa(upstreamID), adminToken, nil)
 	assertStatus(t, status, http.StatusNotFound, body)
 }
+
+// TestProviderModelResponseHasKindUp 断言 /admin/provider-models 的模型响应带 kind:"up"，
+// 协议值输出在 protocol_type 字段（请求体仍用 model_type 表示协议）。
+func TestProviderModelResponseHasKindUp(t *testing.T) {
+	srv, _, adminToken := newAdminServer(t)
+	id := createModel(t, srv, adminToken, "gpt-kind", "openai-completions")
+
+	status, body := doRequest(t, srv, http.MethodGet, "/admin/provider-models/"+itoa(id), adminToken, nil)
+	assertStatus(t, status, http.StatusOK, body)
+	got := mustDecode[modelResp](t, body)
+	if got.Kind != "up" {
+		t.Errorf("kind = %q, want up", got.Kind)
+	}
+	if got.ModelType != "openai-completions" {
+		t.Errorf("protocol_type = %q, want openai-completions", got.ModelType)
+	}
+
+	status, body = doRequest(t, srv, http.MethodGet, "/admin/provider-models", adminToken, nil)
+	assertStatus(t, status, http.StatusOK, body)
+	list := mustDecode[modelListResp](t, body)
+	if len(list.Models) != 1 || list.Models[0].Kind != "up" {
+		t.Errorf("list models kind = %+v, want one item with kind up", list.Models)
+	}
+}

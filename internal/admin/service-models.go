@@ -13,7 +13,7 @@
 
 package admin
 
-// 管理面的下游模型（service_models）API：对外模型名的增删改查、关联边管理、
+// 管理面的下游模型（ai_model 的 down 行）API：对外模型名的增删改查、关联边管理、
 // 路由策略目录与策略预览。
 //
 // 策略是数据面的概念（internal/proxy），本包不 import 它——那样管理面就会依赖数据面的
@@ -78,6 +78,8 @@ func SetServiceModelPreviewer(p RouterPreviewer) { routerPreviewer = p }
 // 前端按策略描述渲染表单。
 type serviceModelResponse struct {
 	ID                  uint     `json:"id"`
+	Kind                string   `json:"kind"`
+	ProtocolType        string   `json:"protocol_type"`
 	Name                string   `json:"name"`
 	NameKey             string   `json:"name_key"`
 	DisplayName         string   `json:"display_name"`
@@ -156,9 +158,11 @@ type serviceModelTargetUpdateRequest struct {
 	Enabled         *bool   `json:"enabled"`
 }
 
-func toServiceModelResponse(m *model.ServiceModel) serviceModelResponse {
+func toServiceModelResponse(m *model.AIModel) serviceModelResponse {
 	return serviceModelResponse{
 		ID:                  m.ID,
+		Kind:                kindOf(*m),
+		ProtocolType:        m.ProtocolType,
 		Name:                m.Name,
 		NameKey:             m.NameKey,
 		DisplayName:         m.DisplayName,
@@ -175,11 +179,11 @@ func toServiceModelResponse(m *model.ServiceModel) serviceModelResponse {
 	}
 }
 
-func toServiceModelTargetResponse(t *model.ServiceModelTarget) serviceModelTargetResponse {
+func toServiceModelTargetResponse(t *model.AIModelTarget) serviceModelTargetResponse {
 	return serviceModelTargetResponse{
 		ID:              t.ID,
-		ServiceModelID:  t.ServiceModelID,
-		ProviderModelID: t.ProviderModelID,
+		ServiceModelID:  t.RouterID,
+		ProviderModelID: t.UpstreamID,
 		Scope:           t.Scope,
 		ScopeID:         t.ScopeID,
 		Priority:        t.Priority,
@@ -202,7 +206,7 @@ func handleListServiceModels(store *model.Store) http.HandlerFunc {
 		for i := range rows {
 			out = append(out, toServiceModelResponse(&rows[i]))
 		}
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"service_models": out})
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"service_models": out}) // renamed:asserts-absence
 	}
 }
 
@@ -230,7 +234,8 @@ func handleCreateServiceModel(store *model.Store) http.HandlerFunc {
 			httpx.WriteError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		m := &model.ServiceModel{
+		m := &model.AIModel{
+			ModelType:           model.AIModelKindDown,
 			Name:                strings.TrimSpace(req.Name),
 			DisplayName:         strings.TrimSpace(req.DisplayName),
 			Description:         strings.TrimSpace(req.Description),
@@ -434,7 +439,7 @@ func handleListServiceModelTargets(store *model.Store) http.HandlerFunc {
 			writeServiceModelError(w, err)
 			return
 		}
-		rows, err := store.ListServiceModelTargets(r.Context(), id)
+		rows, err := store.ListAIModelTargets(r.Context(), id)
 		if err != nil {
 			writeInternalError(w, err)
 			return
@@ -467,10 +472,10 @@ func handleCreateServiceModelTarget(store *model.Store) http.HandlerFunc {
 			httpx.WriteError(w, http.StatusBadRequest, "provider_model_id is required")
 			return
 		}
-		if _, err := store.GetProviderModel(r.Context(), req.ProviderModelID); err != nil {
+		if _, err := store.GetAIModelByID(r.Context(), req.ProviderModelID); err != nil {
 			if model.IsNotFound(err) {
 				httpx.WriteError(w, http.StatusBadRequest,
-					fmt.Sprintf("provider model %d not found", req.ProviderModelID))
+					fmt.Sprintf("upstream model %d not found", req.ProviderModelID))
 				return
 			}
 			writeInternalError(w, err)
@@ -482,18 +487,18 @@ func handleCreateServiceModelTarget(store *model.Store) http.HandlerFunc {
 			httpx.WriteError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		target := &model.ServiceModelTarget{
-			ServiceModelID:  serviceModelID,
-			ProviderModelID: req.ProviderModelID,
-			Scope:           req.Scope,
-			ScopeID:         req.ScopeID,
-			Priority:        req.Priority,
-			Enabled:         true,
+		target := &model.AIModelTarget{
+			RouterID:   serviceModelID,
+			UpstreamID: req.ProviderModelID,
+			Scope:      req.Scope,
+			ScopeID:    req.ScopeID,
+			Priority:   req.Priority,
+			Enabled:    true,
 		}
 		if req.Enabled != nil {
 			target.Enabled = *req.Enabled
 		}
-		if err := store.CreateServiceModelTarget(r.Context(), target); err != nil {
+		if err := store.CreateAIModelTarget(r.Context(), target); err != nil {
 			writeServiceModelTargetError(w, err)
 			return
 		}
@@ -518,13 +523,13 @@ func handleUpdateServiceModelTarget(store *model.Store) http.HandlerFunc {
 			httpx.WriteError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		current, err := store.GetServiceModelTarget(r.Context(), targetID)
+		current, err := store.GetAIModelTarget(r.Context(), targetID)
 		if err != nil {
 			writeServiceModelTargetError(w, err)
 			return
 		}
 		// 边只在其所属下游名的作用域内可写：避免跨下游名改边。
-		if current.ServiceModelID != serviceModelID {
+		if current.RouterID != serviceModelID {
 			httpx.WriteError(w, http.StatusNotFound, "target not found")
 			return
 		}
@@ -534,16 +539,16 @@ func handleUpdateServiceModelTarget(store *model.Store) http.HandlerFunc {
 				httpx.WriteError(w, http.StatusBadRequest, "provider_model_id must be > 0")
 				return
 			}
-			if _, err := store.GetProviderModel(r.Context(), *req.ProviderModelID); err != nil {
+			if _, err := store.GetAIModelByID(r.Context(), *req.ProviderModelID); err != nil {
 				if model.IsNotFound(err) {
 					httpx.WriteError(w, http.StatusBadRequest,
-						fmt.Sprintf("provider model %d not found", *req.ProviderModelID))
+						fmt.Sprintf("upstream model %d not found", *req.ProviderModelID))
 					return
 				}
 				writeInternalError(w, err)
 				return
 			}
-			fields["provider_model_id"] = *req.ProviderModelID
+			fields["upstream_id"] = *req.ProviderModelID
 		}
 		if req.Scope != nil || req.ScopeID != nil {
 			// 与创建路径同一口径：先规范化，非法作用域当场 400。
@@ -569,7 +574,7 @@ func handleUpdateServiceModelTarget(store *model.Store) http.HandlerFunc {
 		if req.Enabled != nil {
 			fields["enabled"] = *req.Enabled
 		}
-		updated, err := store.UpdateServiceModelTarget(r.Context(), targetID, fields)
+		updated, err := store.UpdateAIModelTarget(r.Context(), targetID, fields)
 		if err != nil {
 			writeServiceModelTargetError(w, err)
 			return
@@ -590,16 +595,16 @@ func handleDeleteServiceModelTarget(store *model.Store) http.HandlerFunc {
 			httpx.WriteError(w, http.StatusBadRequest, "invalid target id")
 			return
 		}
-		current, err := store.GetServiceModelTarget(r.Context(), targetID)
+		current, err := store.GetAIModelTarget(r.Context(), targetID)
 		if err != nil {
 			writeServiceModelTargetError(w, err)
 			return
 		}
-		if current.ServiceModelID != serviceModelID {
+		if current.RouterID != serviceModelID {
 			httpx.WriteError(w, http.StatusNotFound, "target not found")
 			return
 		}
-		if err := store.DeleteServiceModelTarget(r.Context(), targetID); err != nil {
+		if err := store.DeleteAIModelTarget(r.Context(), targetID); err != nil {
 			writeServiceModelTargetError(w, err)
 			return
 		}
@@ -608,7 +613,7 @@ func handleDeleteServiceModelTarget(store *model.Store) http.HandlerFunc {
 }
 
 // validateServiceModelFields 做结构性校验并调用策略的语义校验；失败时已写出 400。
-func validateServiceModelFields(w http.ResponseWriter, r *http.Request, m *model.ServiceModel) bool {
+func validateServiceModelFields(w http.ResponseWriter, r *http.Request, m *model.AIModel) bool {
 	if msg := applyServiceModelValidation(r.Context(), m); msg != "" {
 		httpx.WriteError(w, http.StatusBadRequest, msg)
 		return false
@@ -619,7 +624,7 @@ func validateServiceModelFields(w http.ResponseWriter, r *http.Request, m *model
 // applyServiceModelValidation 校验下游模型字段并就地规范化策略配置（不写 HTTP 响应），
 // 返回英文错误文案，空串表示通过。管理面端点与导入（POST /admin/import）共用本函数，
 // 避免两条写路径的校验口径漂移。
-func applyServiceModelValidation(ctx context.Context, m *model.ServiceModel) string {
+func applyServiceModelValidation(ctx context.Context, m *model.AIModel) string {
 	if strings.TrimSpace(m.Name) == "" {
 		return "name is required"
 	}
@@ -655,8 +660,14 @@ func applyServiceModelValidation(ctx context.Context, m *model.ServiceModel) str
 
 // writeServiceModelError 把 model 层错误映射成 HTTP 响应。
 func writeServiceModelError(w http.ResponseWriter, err error) {
+	var refErr *model.ServiceModelTargetRefsError
+	if errors.As(err, &refErr) {
+		httpx.WriteError(w, http.StatusConflict,
+			fmt.Sprintf("this service model is a target of %d service model(s); detach it before deleting", refErr.Count))
+		return
+	}
 	switch {
-	case errors.Is(err, model.ErrServiceModelNotFound):
+	case errors.Is(err, model.ErrServiceModelNotFound), errors.Is(err, model.ErrNotDownstreamModel):
 		httpx.WriteError(w, http.StatusNotFound, "service model not found")
 	case errors.Is(err, model.ErrNameKeyTaken):
 		httpx.WriteError(w, http.StatusConflict, "a service model with the same name already exists")
@@ -677,7 +688,7 @@ func writeServiceModelTargetError(w http.ResponseWriter, err error) {
 	switch {
 	case model.IsDuplicated(err):
 		httpx.WriteError(w, http.StatusConflict,
-			"this provider model is already a target in the same scope")
+			"this upstream model is already a target in the same scope")
 	case model.IsNotFound(err):
 		httpx.WriteError(w, http.StatusNotFound, "target not found")
 	case model.IsValidationError(err):

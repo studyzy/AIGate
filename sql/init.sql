@@ -19,21 +19,31 @@ CREATE TABLE IF NOT EXISTS `users` (
     KEY `idx_users_group_id` (`group_id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
-CREATE TABLE IF NOT EXISTS `provider_models` (
+-- AI models: one table for upstream models (model_type = 'up') and downstream model
+-- services (model_type = 'down'); a row is exactly one kind. Upstream-only columns are
+-- zero on down rows and downstream-only columns are zero on up rows.
+-- NOTE: the protocol column is `protocol_type` (e.g. openai-completions) -- NOT model_type,
+-- which is the up/down discriminator. Down rows must have protocol_type = '' (no default is
+-- applied on the down path), which is how recursive routing tells a down node apart.
+CREATE TABLE IF NOT EXISTS `ai_model` (
     `id`                  BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-    `provider`            VARCHAR(64)     NOT NULL DEFAULT '',
+    `model_type`          VARCHAR(8)      NOT NULL DEFAULT '',
     `model_id`            VARCHAR(191)    NOT NULL DEFAULT '',
     `model_name`          VARCHAR(191)    NOT NULL DEFAULT '',
+    `provider`            VARCHAR(64)     NOT NULL DEFAULT '',
     `url`                 VARCHAR(512)    NOT NULL DEFAULT '',
     `credential_id`       BIGINT UNSIGNED NOT NULL DEFAULT 0,
-    `model_type`          VARCHAR(32)     NOT NULL DEFAULT 'openai-completions',
+    `protocol_type`       VARCHAR(32)     NOT NULL DEFAULT 'openai-completions',
     `billing_mode`        VARCHAR(32)     NOT NULL DEFAULT 'per_token',
     `custom_http_headers` TEXT            NOT NULL,
     `quota_day`           BIGINT          NOT NULL DEFAULT -1,
+    -- rpm_limit / tpm_limit: per-upstream requests/tokens per minute; 0 = unlimited
+    `rpm_limit`           INT             NOT NULL DEFAULT 0,
+    `tpm_limit`           INT             NOT NULL DEFAULT 0,
     `enabled`             TINYINT(1)      NOT NULL DEFAULT 1,
     -- currency: model pricing currency (ISO 4217); '' = not configured, no monetary accounting
     `currency`            VARCHAR(3)      NOT NULL DEFAULT '',
-    -- enable_peak_pricing: switch peak/off-peak pricing on (peak_hours lives in ai_model_prices)
+    -- enable_peak_pricing: switch peak/off-peak pricing on (rates live in ai_model_price_rates)
     `enable_peak_pricing` TINYINT(1)      NOT NULL DEFAULT 0,
     -- use_upstream_cost: trust usage.cost reported by the upstream when > 0
     `use_upstream_cost`   TINYINT(1)      NOT NULL DEFAULT 1,
@@ -47,13 +57,25 @@ CREATE TABLE IF NOT EXISTS `provider_models` (
     `effort_levels`       VARCHAR(128)    NOT NULL DEFAULT '',
     -- compat_options: per-model upstream compatibility options (JSON object); '' or '{}' = none
     `compat_options`      TEXT            NOT NULL,
-    -- rpm_limit / tpm_limit: per-upstream requests/tokens per minute; 0 = unlimited
-    `rpm_limit`           INT             NOT NULL DEFAULT 0,
-    `tpm_limit`           INT             NOT NULL DEFAULT 0,
+    -- downstream-only columns (zero on up rows)
+    -- name_key is the normalized match key; name is display only.
+    -- NOTE: no UNIQUE key on name_key -- up rows all carry '' and MySQL has no partial
+    -- unique index; uniqueness is enforced in the store layer (model_type = 'down' filter).
+    `name`                VARCHAR(191)    NOT NULL DEFAULT '',
+    `name_key`            VARCHAR(191)    NOT NULL DEFAULT '',
+    `display_name`        VARCHAR(191)    NOT NULL DEFAULT '',
+    `description`         VARCHAR(512)    NOT NULL DEFAULT '',
+    `routing_strategy`    VARCHAR(32)     NOT NULL DEFAULT '',
+    -- routing_strategy_args: strategy-private JSON; capability columns are display-only
+    `routing_strategy_args` TEXT          NOT NULL,
+    -- auto_key: auto-maintained routing-instance ownership key; NULL for manual instances
+    `auto_key`            CHAR(64)        NULL,
     `created_at`          DATETIME(3)     NOT NULL,
     `updated_at`          DATETIME(3)     NOT NULL,
     PRIMARY KEY (`id`),
-    KEY `idx_provider_models_credential_id` (`credential_id`)
+    UNIQUE KEY `uk_ai_model_auto_key` (`auto_key`),
+    KEY `idx_ai_model_credential_id` (`credential_id`),
+    KEY `idx_ai_model_model_type` (`model_type`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `api_keys` (
@@ -99,7 +121,7 @@ CREATE TABLE IF NOT EXISTS `llm_usage_logs` (
     `status_code`               BIGINT          NOT NULL DEFAULT 0,
     `latency`                   BIGINT          NOT NULL DEFAULT 0,
     -- Two monetary columns only (integer nanos, 1 unit = 1e9 nanos); no per-tier breakdown.
-    -- cost_vendor_nanos: amount in the model currency; the currency is provider_models.currency.
+    -- cost_vendor_nanos: amount in the model currency; the currency is ai_model.currency (up row).
     -- cost_platform_nanos: amount in settings.platform_currency, fixed at accounting time.
     `cost_vendor_nanos`         BIGINT          NOT NULL DEFAULT 0,
     `cost_platform_nanos`       BIGINT          NOT NULL DEFAULT 0,
@@ -178,7 +200,7 @@ CREATE TABLE IF NOT EXISTS `settings` (
 INSERT IGNORE INTO `settings` (`id`, `default_token_quota_rules`, `global_token_quota_rules`, `global_quota_scope`, `user_key_limit`, `updated_at`)
 VALUES (1, '[]', '[]', 'site', 5, NOW(3));
 
--- Upstream credentials: a set of secret items, referenced by provider_models.credential_id and resolved at forward time.
+-- Upstream credentials: a set of secret items, referenced by ai_model.credential_id (up rows) and resolved at forward time.
 -- secrets_json is encrypted per the master-key policy (AES-256-GCM, ciphertext prefix enc:v1:); plaintext JSON when no master key is configured.
 CREATE TABLE IF NOT EXISTS `credentials` (
     `id`           BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -408,7 +430,7 @@ CREATE TABLE IF NOT EXISTS `guardrails` (
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
 -- Guardrail bindings: where a guardrail applies. scope is site (target_id = 0),
--- model (service_models.id, the downstream name) or key (api_keys.id);
+-- model (ai_model.id of a down row, the downstream name) or key (api_keys.id);
 -- (guardrail_id, scope, target_id) is unique. The model scope is deliberately bound to the
 -- downstream dimension so a rule survives upstream candidate drift. Bindings are removed in the
 -- same transaction when the guardrail, its target service model, or its target key
@@ -450,72 +472,49 @@ CREATE TABLE IF NOT EXISTS `guardrail_runs` (
     KEY `idx_guardrail_runs_guardrail` (`guardrail_id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
--- Service models: stable downstream names. name_key is the normalized unique match key;
--- routing_strategy_args is strategy-private JSON; capability columns are display-only.
-CREATE TABLE IF NOT EXISTS `service_models` (
-    `id`                    BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-    `name`                  VARCHAR(191)    NOT NULL DEFAULT '',
-    `name_key`              VARCHAR(191)    NOT NULL DEFAULT '',
-    `display_name`          VARCHAR(191)    NOT NULL DEFAULT '',
-    `description`           VARCHAR(512)    NOT NULL DEFAULT '',
-    `enabled`               TINYINT(1)      NOT NULL DEFAULT 1,
-    `routing_strategy`      VARCHAR(32)     NOT NULL DEFAULT '',
-    `routing_strategy_args` TEXT            NOT NULL,
-    `context_window`        BIGINT          NOT NULL DEFAULT 0,
-    `max_output_tokens`     BIGINT          NOT NULL DEFAULT 0,
-    `supports_image`        TINYINT(1)      NOT NULL DEFAULT 0,
-    `effort_levels`         VARCHAR(128)    NOT NULL DEFAULT '',
-    `auto_key`              CHAR(64)        NULL,
-    `created_at`            DATETIME(3)     NOT NULL,
-    `updated_at`            DATETIME(3)     NOT NULL,
+-- ai_model self edges: router_id (a model_type='down' row) to upstream_id (an up or down row),
+-- carrying scope and ordering. The four-tuple is unique; ordering is (priority, upstream_id).
+CREATE TABLE IF NOT EXISTS `ai_model_targets` (
+    `id`          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `router_id`   BIGINT UNSIGNED NOT NULL,
+    `upstream_id` BIGINT UNSIGNED NOT NULL,
+    `scope`       VARCHAR(16)     NOT NULL DEFAULT 'global',
+    `scope_id`    BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    `priority`    INT             NOT NULL DEFAULT 0,
+    `enabled`     TINYINT(1)      NOT NULL DEFAULT 1,
+    `auto_created` TINYINT(1)     NOT NULL DEFAULT 0,
+    `created_at`  DATETIME(3)     NOT NULL,
+    `updated_at`  DATETIME(3)     NOT NULL,
     PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_service_models_name_key` (`name_key`),
-    UNIQUE KEY `uk_service_models_auto_key` (`auto_key`)
+    UNIQUE KEY `uk_ai_model_targets` (`router_id`, `upstream_id`, `scope`, `scope_id`),
+    KEY `idx_ai_model_targets_router_id` (`router_id`),
+    KEY `idx_ai_model_targets_upstream_id` (`upstream_id`),
+    KEY `idx_ai_model_targets_scope_id` (`scope_id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
--- Service model targets: downstream-to-upstream edges carrying scope and ordering.
--- The four-tuple is unique; ordering is (priority, provider_model_id).
-CREATE TABLE IF NOT EXISTS `service_model_targets` (
-    `id`                BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-    `service_model_id`  BIGINT UNSIGNED NOT NULL,
-    `provider_model_id` BIGINT UNSIGNED NOT NULL,
-    `scope`             VARCHAR(16)     NOT NULL DEFAULT 'global',
-    `scope_id`          BIGINT UNSIGNED NOT NULL DEFAULT 0,
-    `priority`          INT             NOT NULL DEFAULT 0,
-    `enabled`           TINYINT(1)      NOT NULL DEFAULT 1,
-    `auto_created`      TINYINT(1)      NOT NULL DEFAULT 0,
-    `created_at`        DATETIME(3)     NOT NULL,
-    `updated_at`        DATETIME(3)     NOT NULL,
-    PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_service_model_targets` (`service_model_id`, `provider_model_id`, `scope`, `scope_id`),
-    KEY `idx_service_model_targets_service_model_id` (`service_model_id`),
-    KEY `idx_service_model_targets_provider_model_id` (`provider_model_id`),
-    KEY `idx_service_model_targets_scope_id` (`scope_id`)
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
-
--- Per-key grants of downstream service models (visibility only, no upstream key material).
+-- Per-key grants of downstream ai_model rows (visibility only, no upstream key material).
 CREATE TABLE IF NOT EXISTS `api_key_service_models` (
-    `id`               BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-    `api_key_id`       BIGINT UNSIGNED NOT NULL,
-    `service_model_id` BIGINT UNSIGNED NOT NULL,
-    `created_at`       DATETIME(3)     NOT NULL,
+    `id`         BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `api_key_id` BIGINT UNSIGNED NOT NULL,
+    `model_id`   BIGINT UNSIGNED NOT NULL,
+    `created_at` DATETIME(3)     NOT NULL,
     PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_api_key_service_model` (`api_key_id`, `service_model_id`),
-    KEY `idx_api_key_service_models_service_model_id` (`service_model_id`)
+    UNIQUE KEY `uk_api_key_service_model` (`api_key_id`, `model_id`),
+    KEY `idx_api_key_service_models_model_id` (`model_id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
--- Per-key rate limits scoped to a downstream service model (0 = unlimited). Keyed by
--- service_model_id so renaming the downstream name does not lose the configuration;
--- rows are removed in the same transaction when the key or the service model is deleted.
+-- Per-key rate limits scoped to a downstream ai_model row (0 = unlimited). Keyed by model_id
+-- so renaming the downstream name does not lose the configuration; rows are removed in the
+-- same transaction when the key or the model row is deleted.
 CREATE TABLE IF NOT EXISTS `api_key_model_rate_limits` (
-    `id`               BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-    `api_key_id`       BIGINT UNSIGNED NOT NULL,
-    `service_model_id` BIGINT UNSIGNED NOT NULL,
-    `rpm_limit`        INT             NOT NULL DEFAULT 0,
-    `tpm_limit`        INT             NOT NULL DEFAULT 0,
-    `created_at`       DATETIME(3)     NOT NULL,
-    `updated_at`       DATETIME(3)     NOT NULL,
+    `id`         BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `api_key_id` BIGINT UNSIGNED NOT NULL,
+    `model_id`   BIGINT UNSIGNED NOT NULL,
+    `rpm_limit`  INT             NOT NULL DEFAULT 0,
+    `tpm_limit`  INT             NOT NULL DEFAULT 0,
+    `created_at` DATETIME(3)     NOT NULL,
+    `updated_at` DATETIME(3)     NOT NULL,
     PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_api_key_model_rate_limits` (`api_key_id`, `service_model_id`),
-    KEY `idx_api_key_model_rate_limits_service_model_id` (`service_model_id`)
+    UNIQUE KEY `uk_api_key_model_rate_limits` (`api_key_id`, `model_id`),
+    KEY `idx_api_key_model_rate_limits_model_id` (`model_id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;

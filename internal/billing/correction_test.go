@@ -55,9 +55,9 @@ func newCorrectionTestStore(t *testing.T) (*model.Store, *gorm.DB) {
 	return store, raw
 }
 
-func createCorrectionModel(t *testing.T, store *model.Store, enablePeak bool) *model.ProviderModel {
+func createCorrectionModel(t *testing.T, store *model.Store, enablePeak bool) *model.AIModel {
 	t.Helper()
-	m := &model.ProviderModel{ModelID: "m1", URL: "https://upstream.example/v1", Currency: "CNY", EnablePeakPricing: enablePeak}
+	m := &model.AIModel{ModelType: model.AIModelKindUp, ModelID: "m1", URL: "https://upstream.example/v1", Currency: "CNY", EnablePeakPricing: enablePeak}
 	if err := store.CreateProviderModel(context.Background(), m); err != nil {
 		t.Fatalf("create provider model: %v", err)
 	}
@@ -1286,9 +1286,9 @@ func TestCorrectPrice_BatchesBeyond500AndAggregatesSameDailyKey(t *testing.T) {
 func TestCorrectPriceGroup_CorrectsAllVariantsAtomically(t *testing.T) {
 	store, raw := newCorrectionTestStore(t)
 	ctx := context.Background()
-	rows := []model.ProviderModel{
-		{Provider: "p", ModelID: "group-correct", ModelName: "m", URL: "https://up.example/v1", CredentialID: 1, ModelType: "openai-completions", QuotaDay: -1, Enabled: true},
-		{Provider: "p", ModelID: "group-correct", ModelName: "m", URL: "https://up.example/v1", CredentialID: 2, ModelType: "openai-completions", QuotaDay: -1, Enabled: true},
+	rows := []model.AIModel{
+		{Provider: "p", ModelID: "group-correct", ModelName: "m", URL: "https://up.example/v1", CredentialID: 1, ModelType: model.AIModelKindUp, ProtocolType: "openai-completions", QuotaDay: -1, Enabled: true},
+		{Provider: "p", ModelID: "group-correct", ModelName: "m", URL: "https://up.example/v1", CredentialID: 2, ModelType: model.AIModelKindUp, ProtocolType: "openai-completions", QuotaDay: -1, Enabled: true},
 	}
 	if err := store.CreateProviderModelGroup(ctx, rows, nil); err != nil {
 		t.Fatalf("CreateProviderModelGroup: %v", err)
@@ -1422,9 +1422,9 @@ func TestCorrectPriceGroup_CorrectsAllVariantsAtomically(t *testing.T) {
 func TestCorrectPriceGroup_RollsBackAllVariantsOnFailure(t *testing.T) {
 	store, raw := newCorrectionTestStore(t)
 	ctx := context.Background()
-	rows := []model.ProviderModel{
-		{Provider: "p", ModelID: "group-rollback", ModelName: "m", URL: "https://up.example/v1", CredentialID: 1, ModelType: "openai-completions", QuotaDay: -1, Enabled: true},
-		{Provider: "p", ModelID: "group-rollback", ModelName: "m", URL: "https://up.example/v1", CredentialID: 2, ModelType: "openai-completions", QuotaDay: -1, Enabled: true},
+	rows := []model.AIModel{
+		{Provider: "p", ModelID: "group-rollback", ModelName: "m", URL: "https://up.example/v1", CredentialID: 1, ModelType: model.AIModelKindUp, ProtocolType: "openai-completions", QuotaDay: -1, Enabled: true},
+		{Provider: "p", ModelID: "group-rollback", ModelName: "m", URL: "https://up.example/v1", CredentialID: 2, ModelType: model.AIModelKindUp, ProtocolType: "openai-completions", QuotaDay: -1, Enabled: true},
 	}
 	if err := store.CreateProviderModelGroup(ctx, rows, nil); err != nil {
 		t.Fatalf("CreateProviderModelGroup: %v", err)

@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { ADMIN_TOKEN, createServiceModel, login, providerModelID, seed } from "./helpers";
+import { ADMIN_TOKEN, createCredential, createDecisionModel, createServiceModel, login, providerModelID, seed } from "./helpers";
 
 // 模型服务页的用户路径：建下游名（策略表单由 StrategyDescriptor 渲染）
 // → 加候选上游边 → 预览路由结果。上游/凭据由 seed 造好。
@@ -11,6 +11,11 @@ test("creates a model service from the strategy form, adds a target and previews
   const suffix = String(Date.now());
   await seed(request, suffix);
   const upstreamID = await providerModelID(request, "mock-model-" + suffix);
+  // 决策模型字段只列决策协议行：普通 chat 上游选不中，另建一行决策协议上游。
+  const decisionModelID = await createDecisionModel(request, {
+    modelKey: "mock-decider-" + suffix,
+    credentialID: await createCredential(request, "cred-decider-" + suffix),
+  });
   const serviceName = "svc-ui-" + suffix;
 
   await login(page);
@@ -35,8 +40,10 @@ test("creates a model service from the strategy form, adds a target and previews
   await dialog.getByTestId("service-model-max-output-tokens").fill("8192");
   await dialog.getByTestId("service-model-supports-image").check();
   await dialog.getByTestId("service-model-effort-levels").getByRole("checkbox", { name: "high", exact: true }).check();
-  // decision 策略的必需字段：决策模型（站点级上游 provider model ID）。
-  await dialog.getByTestId("strategy-field-decision_model_id").fill(String(upstreamID));
+  // decision 策略的必需字段：决策模型下拉，只列决策协议的上游行。
+  const decisionSelect = dialog.getByTestId("strategy-field-decision_model_id");
+  await expect(decisionSelect).toBeVisible();
+  await decisionSelect.selectOption(String(decisionModelID));
   await dialog.getByTestId("strategy-field-max_candidates").fill("3");
   await dialog.getByRole("button", { name: "Save" }).click();
   await expect(dialog).toHaveCount(0);
@@ -58,7 +65,7 @@ test("creates a model service from the strategy form, adds a target and previews
   expect(svc!.name_key).toBe(serviceName.toLowerCase());
   expect(svc!.routing_strategy).toBe("decision");
   expect(JSON.parse(svc!.routing_strategy_args)).toMatchObject({
-    decision_model_id: upstreamID,
+    decision_model_id: decisionModelID,
     max_candidates: 3,
   });
   expect(svc!.context_window).toBe(128000);
@@ -67,8 +74,8 @@ test("creates a model service from the strategy form, adds a target and previews
 
   // 候选上游边：列表里编辑作用域/优先级，保存后落库。
   const row = page.getByRole("row").filter({ hasText: serviceName }).first();
-  await row.getByRole("button", { name: "Upstreams" }).click();
-  const targets = page.getByRole("dialog", { name: /Candidate upstreams/ });
+  await row.getByRole("button", { name: "Routing settings" }).click();
+  const targets = page.getByRole("dialog", { name: /Routing settings/ });
   await expect(targets.getByText("No candidate upstreams yet")).toBeVisible();
 
   await targets.getByTestId("new-target-provider").selectOption(String(upstreamID));
@@ -155,8 +162,8 @@ test("narrows a global edge to key scope and back", async ({ page, request }) =>
   await login(page);
   await page.getByRole("link", { name: "Model services" }).click();
   const row = page.getByRole("row").filter({ hasText: "svc-narrow-" + suffix }).first();
-  await row.getByRole("button", { name: "Upstreams" }).click();
-  const targets = page.getByRole("dialog", { name: /Candidate upstreams/ });
+  await row.getByRole("button", { name: "Routing settings" }).click();
+  const targets = page.getByRole("dialog", { name: /Routing settings/ });
 
   const scope = targets.getByTestId(/^target-scope-/).first();
   const scopeID = targets.getByTestId(/^target-scope-id-/).first();

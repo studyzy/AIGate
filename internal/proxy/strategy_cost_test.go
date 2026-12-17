@@ -329,7 +329,7 @@ func TestCostBasedSelect(t *testing.T) {
 	// 冷却过滤在 selectCandidate 统一完成：策略本身不重复剔除冷却候选。
 	t.Run("cooldown filtering is left to selectCandidate", func(t *testing.T) {
 		in := RouteInput{
-			ServiceModel: &model.ServiceModel{ID: 7},
+			ServiceModel: &model.AIModel{ID: 7},
 			Candidates:   costCandidates(1, 2, 3),
 			Runtime: map[uint]CandidateRuntime{
 				1: {Cooldown: true},

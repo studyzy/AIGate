@@ -97,7 +97,7 @@ func newGuardrailEnv(
 }
 
 // bindMockModel 入库一个指向 mock 上游的模型并绑定到一枚新密钥。
-func bindMockModel(t *testing.T, e *env, modelID string) (*model.ProviderModel, *model.APIKey, string) {
+func bindMockModel(t *testing.T, e *env, modelID string) (*model.AIModel, *model.APIKey, string) {
 	t.Helper()
 	m := mustCreateProviderModel(t, e.store, newProviderModel(modelID, e.upstream.URL))
 	key, token := mustCreateKey(t, e.store, e.user.ID, 0, primary(m.ID, 0))
@@ -772,7 +772,7 @@ func TestGuardrailWebhookEvents(t *testing.T) {
 }
 
 // TestGuardrailWebhookEventEchoesDownstreamName：webhook 事件的 data.model 按回显口径
-// 报下游名 service_models.name，而不是上游 model_id（设计 §7 / 裁决 38）。
+// 报下游名 ai_model.name，而不是上游 model_id（设计 §7 / 裁决 38）。
 func TestGuardrailWebhookEventEchoesDownstreamName(t *testing.T) {
 	e, eng := newGuardrailEnv(t, respondConstantJSON(http.StatusOK, okChatBodyHello))
 	capture := installGuardrailEventCapture(t, e)

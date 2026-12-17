@@ -42,17 +42,18 @@ type APIKey struct {
 	UpdatedAt        time.Time  `gorm:"not null"`
 }
 
-// APIKeyServiceModel 密钥与下游模型的绑定：只表达可见性，与上游无关。
+// APIKeyServiceModel 密钥与下游模型（ai_model 的 down 行）的绑定：只表达可见性，与上游无关。
+// 列名 model_id 指向 ai_model.id；Go 字段名保留 ServiceModelID 以匹配调用方口径。
 type APIKeyServiceModel struct {
 	ID             uint      `gorm:"primaryKey"`
 	APIKeyID       uint      `gorm:"not null;uniqueIndex:uk_api_key_service_model"`
-	ServiceModelID uint      `gorm:"not null;uniqueIndex:uk_api_key_service_model;index:idx_api_key_service_models_service_model_id"`
+	ServiceModelID uint      `gorm:"column:model_id;not null;uniqueIndex:uk_api_key_service_model;index:idx_api_key_service_models_model_id"`
 	CreatedAt      time.Time `gorm:"not null"`
 }
 
 // ServiceModelBindingInfo 是密钥绑定的下游模型展示视图：只表达可见性。
 //
-// 能力声明取自下游名（service_models）——它们是「对外承诺」的口径，
+// 能力声明取自下游名（ai_model 的 down 行）——它们是「对外承诺」的口径，
 // 与实际路由到哪个上游无关。
 type ServiceModelBindingInfo struct {
 	ServiceModelID  uint   `json:"service_model_id"`
@@ -67,28 +68,36 @@ type ServiceModelBindingInfo struct {
 	EffortLevels    string `json:"effort_levels"`
 }
 
-// Candidate 是路由候选：由 service_model_targets 关联边 JOIN 上游构造。
+// Candidate 是路由候选：由 ai_model_targets 关联边 JOIN ai_model 构造。
 // 需要 ModelType（排除决策协议）与 Currency（比价），故不并入 ServiceModelBindingInfo
 // ——后者是对外展示视图，不应因路由需求而膨胀。
+//
+// 候选可指向 down 行（递归路由）：此时 IsDownstream=true、DownstreamID=该行 id，
+// ModelType 为空串（down 行的 protocol_type 恒为空）；up 行 IsDownstream=false、
+// DownstreamID=0、ModelType 为协议值。数据面据此区分二者（见设计 A2/评审修订）。
 type Candidate struct {
 	ProviderModelID uint
-	ModelID         string
-	ModelName       string
-	Provider        string
-	ModelType       string
-	Currency        string
-	Priority        int
-	Scope           string
-	ContextWindow   int
-	RPMLimit        int
-	TPMLimit        int
+	// DownstreamID 是候选指向的 down 行 id（仅 IsDownstream=true 时有意义）。
+	DownstreamID uint
+	// IsDownstream 标记候选是否为 down 行（递归解析：该行自身还有候选边）。
+	IsDownstream  bool
+	ModelID       string
+	ModelName     string
+	Provider      string
+	ModelType     string
+	Currency      string
+	Priority      int
+	Scope         string
+	ContextWindow int
+	RPMLimit      int
+	TPMLimit      int
 }
 
 // Resolved 是一次数据面请求解析出的目标模型。
 type Resolved struct {
 	ProviderModelID uint
 	ServiceModelID  uint
-	// ServiceModelName 是下游对外模型名（service_models.name）：响应体与 /v1/models 回显它，
+	// ServiceModelName 是下游对外模型名（ai_model.name 的 down 行）：响应体与 /v1/models 回显它，
 	// 与上游 model_id 刻意不同（裁决 38）。
 	ServiceModelName  string
 	ModelID           string
@@ -111,7 +120,7 @@ type Resolved struct {
 	MaxOutputTokens int
 	// Compat 模型级兼容选项（零值表示不做适配）。
 	Compat CompatOptions
-	// Candidates 是本次请求的候选集（按 (priority, provider_model_id) 排序），
+	// Candidates 是本次请求的候选集（按 (priority, upstream_id) 排序），
 	// 由解析链装配后交给候选集内 fallback 链使用。
 	Candidates []Candidate
 }
@@ -123,6 +132,10 @@ var (
 	ErrUnknownModel = errors.New("unknown model")
 	// ErrModelNotAllowed 表示下游名存在，但未绑定到该密钥。
 	ErrModelNotAllowed = errors.New("model not allowed for this key")
+	// ErrRoutingLoop 表示递归解析时当前路径成环（down 候选指向了路径上的某个 router）。
+	ErrRoutingLoop = errors.New("routing loop detected")
+	// ErrRoutingDepth 表示递归解析深度超过上限（4 层）。
+	ErrRoutingDepth = errors.New("routing depth limit exceeded")
 )
 
 // CreateAPIKeyWithServiceModels 创建密钥并在同一事务内写入其下游模型可见性绑定。
@@ -261,7 +274,7 @@ func (s *Store) DeleteAPIKey(ctx context.Context, id uint) error {
 			Delete(&GuardrailBinding{}).Error; err != nil {
 			return fmt.Errorf("delete guardrail bindings: %w", err)
 		}
-		if _, err := deleteServiceModelTargetsByScope(tx, RouterScopeKey, id); err != nil {
+		if _, err := deleteAIModelTargetsByScope(tx, RouterScopeKey, id); err != nil {
 			return err
 		}
 		if err := tx.Delete(&APIKey{}, id).Error; err != nil {
@@ -333,7 +346,7 @@ func (s *Store) ReplaceKeyServiceModels(ctx context.Context, keyID uint, service
 func (s *Store) HasAllModelsBinding(ctx context.Context, keyID uint) (bool, error) {
 	var n int64
 	if err := s.db.WithContext(ctx).Model(&APIKeyServiceModel{}).
-		Where("api_key_id = ? AND service_model_id = ?", keyID, 0).
+		Where("api_key_id = ? AND model_id = ?", keyID, 0).
 		Count(&n).Error; err != nil {
 		return false, fmt.Errorf("check all-models binding for key %d: %w", keyID, err)
 	}
@@ -349,7 +362,7 @@ func (s *Store) ListAllModelsBindingKeyIDs(ctx context.Context, keyIDs []uint) (
 	}
 	var ids []uint
 	if err := s.db.WithContext(ctx).Model(&APIKeyServiceModel{}).
-		Where("api_key_id IN ? AND service_model_id = ?", keyIDs, 0).
+		Where("api_key_id IN ? AND model_id = ?", keyIDs, 0).
 		Pluck("api_key_id", &ids).Error; err != nil {
 		return nil, fmt.Errorf("list all-models binding key ids: %w", err)
 	}
@@ -366,20 +379,20 @@ func (s *Store) ListKeyServiceModelBindings(
 	keyID uint,
 	onlyEnabled bool,
 ) ([]ServiceModelBindingInfo, error) {
-	q := s.db.WithContext(ctx).Model(&ServiceModel{}).
-		Joins("JOIN api_key_service_models ON api_key_service_models.service_model_id = service_models.id").
+	q := s.db.WithContext(ctx).Model(&AIModel{}).
+		Joins("JOIN api_key_service_models ON api_key_service_models.model_id = ai_model.id AND ai_model.model_type = ? AND api_key_service_models.model_id > 0", AIModelKindDown).
 		Where("api_key_service_models.api_key_id = ?", keyID)
 	if onlyEnabled {
-		q = q.Where("service_models.enabled = ?", true)
+		q = q.Where("ai_model.enabled = ?", true)
 	}
 	var infos []ServiceModelBindingInfo
-	err := q.Select("service_models.id AS service_model_id, service_models.name AS name," +
-		" service_models.name_key AS name_key, service_models.display_name AS display_name," +
-		" service_models.description AS description, service_models.enabled AS enabled," +
-		" service_models.context_window AS context_window," +
-		" service_models.max_output_tokens AS max_output_tokens," +
-		" service_models.supports_image AS supports_image, service_models.effort_levels AS effort_levels").
-		Order("service_models.id ASC").
+	err := q.Select("ai_model.id AS service_model_id, ai_model.name AS name," +
+		" ai_model.name_key AS name_key, ai_model.display_name AS display_name," +
+		" ai_model.description AS description, ai_model.enabled AS enabled," +
+		" ai_model.context_window AS context_window," +
+		" ai_model.max_output_tokens AS max_output_tokens," +
+		" ai_model.supports_image AS supports_image, ai_model.effort_levels AS effort_levels").
+		Order("ai_model.id ASC").
 		Scan(&infos).
 		Error
 	if err != nil {
@@ -388,11 +401,13 @@ func (s *Store) ListKeyServiceModelBindings(
 	return infos, nil
 }
 
-// ResolveProviderModelByID 按上游模型 ID 实时装配转发目标，不检查密钥绑定。
+// ResolveUpstreamByID 按上游模型 ID 实时装配转发目标，不检查密钥绑定。
 //
+// 只接受 model_type='up' 的行：down 行（或不存在）由 GetProviderModel 返回
+// ErrNotUpstreamModel（"not an upstream model"）。
 // 凭据只经 credential_id 取首条 header 密钥；凭据不可用时返回包装
 // ErrCredentialUnavailable 的错误，供解析链顺延下一个候选。
-func (s *Store) ResolveProviderModelByID(ctx context.Context, id uint) (*Resolved, error) {
+func (s *Store) ResolveUpstreamByID(ctx context.Context, id uint) (*Resolved, error) {
 	m, err := s.GetProviderModel(ctx, id)
 	if err != nil {
 		return nil, fmt.Errorf("get provider model %d: %w", id, err)
@@ -408,7 +423,7 @@ func (s *Store) LookupServiceModel(
 	ctx context.Context,
 	key *APIKey,
 	requested string,
-) (*ServiceModel, []Candidate, error) {
+) (*AIModel, []Candidate, error) {
 	requested = strings.TrimSpace(requested)
 	if requested == "" {
 		return nil, nil, ErrModelRequired
@@ -430,7 +445,7 @@ func (s *Store) LookupServiceModel(
 	if !all {
 		var n int64
 		if err := s.db.WithContext(ctx).Model(&APIKeyServiceModel{}).
-			Where("api_key_id = ? AND service_model_id = ?", key.ID, svc.ID).
+			Where("api_key_id = ? AND model_id = ?", key.ID, svc.ID).
 			Count(&n).Error; err != nil {
 			return nil, nil, fmt.Errorf("check service model permission: %w", err)
 		}
@@ -446,15 +461,15 @@ func (s *Store) LookupServiceModel(
 }
 
 // ListKeyServiceModels 列出密钥绑定的下游模型；onlyEnabled=true 时排除停用的下游名。
-func (s *Store) ListKeyServiceModels(ctx context.Context, keyID uint, onlyEnabled bool) ([]ServiceModel, error) {
-	q := s.db.WithContext(ctx).Model(&ServiceModel{}).
-		Joins("JOIN api_key_service_models ON api_key_service_models.service_model_id = service_models.id").
+func (s *Store) ListKeyServiceModels(ctx context.Context, keyID uint, onlyEnabled bool) ([]AIModel, error) {
+	q := s.db.WithContext(ctx).Model(&AIModel{}).
+		Joins("JOIN api_key_service_models ON api_key_service_models.model_id = ai_model.id AND ai_model.model_type = ? AND api_key_service_models.model_id > 0", AIModelKindDown).
 		Where("api_key_service_models.api_key_id = ?", keyID)
 	if onlyEnabled {
-		q = q.Where("service_models.enabled = ?", true)
+		q = q.Where("ai_model.enabled = ?", true)
 	}
-	var rows []ServiceModel
-	if err := q.Select("service_models.*").Order("service_models.id ASC").Find(&rows).Error; err != nil {
+	var rows []AIModel
+	if err := q.Select("ai_model.*").Order("ai_model.id ASC").Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list key service models: %w", err)
 	}
 	return rows, nil
@@ -462,7 +477,7 @@ func (s *Store) ListKeyServiceModels(ctx context.Context, keyID uint, onlyEnable
 
 // resolvedFromProviderModel 把命中的模型装配为转发目标，并实时解析上游鉴权密钥。
 // 密钥只经 CredentialID 取凭据首条 header 密钥；绑定行密钥与模型自身 api_key 均不参与。
-func (s *Store) resolvedFromProviderModel(ctx context.Context, m ProviderModel) (*Resolved, error) {
+func (s *Store) resolvedFromProviderModel(ctx context.Context, m AIModel) (*Resolved, error) {
 	apiKey, err := ResolveAPIKeyForModel(ctx, s, &m)
 	if err != nil {
 		return nil, err
@@ -472,7 +487,7 @@ func (s *Store) resolvedFromProviderModel(ctx context.Context, m ProviderModel) 
 		ModelID:           m.ModelID,
 		ModelName:         m.ModelName,
 		Provider:          m.Provider,
-		ModelType:         m.ModelType,
+		ModelType:         m.ProtocolType,
 		BillingMode:       m.BillingMode,
 		URL:               m.URL,
 		APIKey:            apiKey,
@@ -505,24 +520,24 @@ func (s *Store) ListKeyServiceModelBindingsByKeyIDs(
 	if len(keyIDs) == 0 {
 		return out, nil
 	}
-	q := s.db.WithContext(ctx).Model(&ServiceModel{}).
-		Joins("JOIN api_key_service_models ON api_key_service_models.service_model_id = service_models.id").
+	q := s.db.WithContext(ctx).Model(&AIModel{}).
+		Joins("JOIN api_key_service_models ON api_key_service_models.model_id = ai_model.id AND ai_model.model_type = ? AND api_key_service_models.model_id > 0", AIModelKindDown).
 		Where("api_key_service_models.api_key_id IN ?", keyIDs)
 	if onlyEnabled {
-		q = q.Where("service_models.enabled = ?", true)
+		q = q.Where("ai_model.enabled = ?", true)
 	}
 	var rows []struct {
 		ServiceModelBindingInfo
 		APIKeyID uint `gorm:"column:api_key_id"`
 	}
 	err := q.Select("api_key_service_models.api_key_id AS api_key_id," +
-		" service_models.id AS service_model_id, service_models.name AS name," +
-		" service_models.name_key AS name_key, service_models.display_name AS display_name," +
-		" service_models.description AS description, service_models.enabled AS enabled," +
-		" service_models.context_window AS context_window," +
-		" service_models.max_output_tokens AS max_output_tokens," +
-		" service_models.supports_image AS supports_image, service_models.effort_levels AS effort_levels").
-		Order("api_key_service_models.api_key_id ASC, service_models.id ASC").
+		" ai_model.id AS service_model_id, ai_model.name AS name," +
+		" ai_model.name_key AS name_key, ai_model.display_name AS display_name," +
+		" ai_model.description AS description, ai_model.enabled AS enabled," +
+		" ai_model.context_window AS context_window," +
+		" ai_model.max_output_tokens AS max_output_tokens," +
+		" ai_model.supports_image AS supports_image, ai_model.effort_levels AS effort_levels").
+		Order("api_key_service_models.api_key_id ASC, ai_model.id ASC").
 		Scan(&rows).
 		Error
 	if err != nil {
@@ -541,9 +556,9 @@ func (s *Store) ListServiceModelIDsByOwner(ctx context.Context, ownerID uint) ([
 	err := s.db.WithContext(ctx).Model(&APIKeyServiceModel{}).
 		Joins("JOIN api_keys ON api_keys.id = api_key_service_models.api_key_id").
 		Where("api_keys.user_id = ?", ownerID).
-		Where("api_key_service_models.service_model_id > ?", 0).
+		Where("api_key_service_models.model_id > ?", 0).
 		Distinct().
-		Pluck("api_key_service_models.service_model_id", &ids).Error
+		Pluck("api_key_service_models.model_id", &ids).Error
 	if err != nil {
 		return nil, fmt.Errorf("list service model ids by owner %d: %w", ownerID, err)
 	}

@@ -78,7 +78,7 @@ func TestE2E_MySQLFreshInit(t *testing.T) {
 
 	t.Run("1. init.sql creates every table of the GORM model set", func(t *testing.T) {
 		want := map[string]bool{
-			"users": true, "provider_models": true, "api_keys": true,
+			"users": true, "ai_model": true, "api_keys": true,
 			"llm_usage_logs": true, "daily_usage_summaries": true, "user_groups": true,
 			"settings": true, "credentials": true, "webhooks": true, "webhook_deliveries": true,
 			"response_states": true,
@@ -86,7 +86,7 @@ func TestE2E_MySQLFreshInit(t *testing.T) {
 			"billing_calendar": true, "currency_rates": true,
 			"mcp_servers": true, "api_key_mcp_servers": true, "mcp_tool_calls": true,
 			"guardrails": true, "guardrail_bindings": true, "guardrail_runs": true,
-			"service_models": true, "service_model_targets": true, "api_key_service_models": true,
+			"ai_model_targets": true, "api_key_service_models": true,
 			"api_key_model_rate_limits": true,
 		}
 		rows, err := freshDBHandle.Query("SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE()")
@@ -172,14 +172,14 @@ func TestE2E_MySQLFreshInit(t *testing.T) {
 		// 逐表执行 SELECT * LIMIT 0，确认表存在且可读；SELECT * 不会暴露缺列或列名漂移，
 		// 关键列在下面的显式列清单里另行校验。这一步覆盖那些本次没被写到的表（如 webhook_deliveries）。
 		for _, table := range []string{
-			"users", "provider_models", "api_keys", "llm_usage_logs",
+			"users", "ai_model", "api_keys", "llm_usage_logs",
 			"daily_usage_summaries", "user_groups", "settings", "credentials",
 			"webhooks", "webhook_deliveries", "response_states",
 			"ai_model_prices", "ai_model_price_rates", "ai_model_price_corrections",
 			"billing_calendar", "currency_rates",
 			"mcp_servers", "api_key_mcp_servers", "mcp_tool_calls",
 			"guardrails", "guardrail_bindings", "guardrail_runs",
-			"service_models", "service_model_targets", "api_key_service_models",
+			"ai_model_targets", "api_key_service_models",
 			"api_key_model_rate_limits",
 		} {
 			rows, err := freshDBHandle.Query("SELECT * FROM `" + table + "` LIMIT 0")
