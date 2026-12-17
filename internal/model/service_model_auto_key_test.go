@@ -26,18 +26,18 @@ func TestServiceModelTargetAutoCreatedPersists(t *testing.T) {
 	svc := mustCreateServiceModel(t, store, "svc-a")
 	pm := mustCreateProviderModel(t, store, "up-a")
 
-	tgt := &model.ServiceModelTarget{
-		ServiceModelID:  svc.ID,
-		ProviderModelID: pm.ID,
-		Scope:           model.RouterScopeGlobal,
-		Priority:        0,
-		Enabled:         true,
-		AutoCreated:     true,
+	tgt := &model.AIModelTarget{
+		RouterID:    svc.ID,
+		UpstreamID:  pm.ID,
+		Scope:       model.RouterScopeGlobal,
+		Priority:    0,
+		Enabled:     true,
+		AutoCreated: true,
 	}
-	if err := store.CreateServiceModelTarget(ctx, tgt); err != nil {
+	if err := store.CreateAIModelTarget(ctx, tgt); err != nil {
 		t.Fatalf("create target: %v", err)
 	}
-	rows, err := store.ListServiceModelTargets(ctx, svc.ID)
+	rows, err := store.ListAIModelTargets(ctx, svc.ID)
 	if err != nil || len(rows) != 1 || !rows[0].AutoCreated {
 		t.Fatalf("targets = %+v err=%v", rows, err)
 	}

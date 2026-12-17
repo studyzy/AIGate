@@ -201,11 +201,11 @@ var newTableUniqueKeys = map[string]map[string]map[string]bool{
 		"uk_ai_model_auto_key": {"auto_key": true},
 	},
 	"api_key_service_models": {
-		"uk_api_key_service_model": {"api_key_id": true, "service_model_id": true},
+		"uk_api_key_service_model": {"api_key_id": true, "model_id": true},
 	},
-	"service_model_targets": {
-		"uk_service_model_targets": {
-			"service_model_id": true, "provider_model_id": true, "scope": true, "scope_id": true,
+	"ai_model_targets": {
+		"uk_ai_model_targets": {
+			"router_id": true, "upstream_id": true, "scope": true, "scope_id": true,
 		},
 	},
 	"ai_model_prices": {
@@ -217,7 +217,7 @@ var newTableUniqueKeys = map[string]map[string]map[string]bool{
 		},
 	},
 	"api_key_model_rate_limits": {
-		"uk_api_key_model_rate_limits": {"api_key_id": true, "service_model_id": true},
+		"uk_api_key_model_rate_limits": {"api_key_id": true, "model_id": true},
 	},
 }
 

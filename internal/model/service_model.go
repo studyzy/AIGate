@@ -129,19 +129,28 @@ func (s *Store) checkNameKeyUnique(ctx context.Context, selfID uint, nameKey str
 	return nil
 }
 
-// GetServiceModel 按 ID 读取下游模型。
+// errNotDownstreamModel 表示命中的 ai_model 行不是下游模型（up 行）。
+var errNotDownstreamModel = errors.New("not a downstream model")
+
+// GetServiceModel 按 ID 读取下游模型；命中的行不是 down 行时返回 errNotDownstreamModel。
 func (s *Store) GetServiceModel(ctx context.Context, id uint) (*AIModel, error) {
 	var m AIModel
 	if err := s.db.WithContext(ctx).First(&m, id).Error; err != nil {
 		return nil, err
 	}
+	if !m.IsDown() {
+		return nil, errNotDownstreamModel
+	}
 	return &m, nil
 }
 
-// GetServiceModelByNameKey 按归一化后的名字精确匹配下游模型。
+// GetServiceModelByNameKey 按归一化后的名字精确匹配下游模型（只匹配 down 行：
+// up 行的 name_key 恒为空串，不过滤会把任意空名请求命中到 up 行）。
 func (s *Store) GetServiceModelByNameKey(ctx context.Context, nameKey string) (*AIModel, error) {
 	var m AIModel
-	if err := s.db.WithContext(ctx).Where("name_key = ?", NormalizeServiceModelName(nameKey)).First(&m).Error; err != nil {
+	if err := s.db.WithContext(ctx).
+		Where("name_key = ? AND model_type = ?", NormalizeServiceModelName(nameKey), AIModelKindDown).
+		First(&m).Error; err != nil {
 		return nil, err
 	}
 	return &m, nil
@@ -150,7 +159,8 @@ func (s *Store) GetServiceModelByNameKey(ctx context.Context, nameKey string) (*
 // ListServiceModels 列出全部下游模型（按 ID 升序）。
 func (s *Store) ListServiceModels(ctx context.Context) ([]AIModel, error) {
 	var rows []AIModel
-	if err := s.db.WithContext(ctx).Order("id ASC").Find(&rows).Error; err != nil {
+	if err := s.db.WithContext(ctx).Where("model_type = ?", AIModelKindDown).
+		Order("id ASC").Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list service models: %w", err)
 	}
 	return rows, nil
@@ -176,7 +186,9 @@ func (s *Store) UpdateServiceModel(ctx context.Context, id uint, fields map[stri
 		updates["name_key"] = nameKey
 	}
 	if len(updates) > 0 {
-		if err := s.db.WithContext(ctx).Model(&AIModel{}).Where("id = ?", id).Updates(updates).Error; err != nil {
+		if err := s.db.WithContext(ctx).Model(&AIModel{}).
+			Where("id = ? AND model_type = ?", id, AIModelKindDown).
+			Updates(updates).Error; err != nil {
 			if IsDuplicated(err) {
 				return nil, ErrNameKeyTaken
 			}

@@ -25,16 +25,19 @@ import (
 // ErrNoUsableTarget 表示最具体档已命中，但档内没有可用候选（不降档到更宽作用域）。
 var ErrNoUsableTarget = errors.New("no usable target in most specific scope")
 
-// ServiceModelTarget 下游模型到上游模型的关联边，承载作用域与顺序元数据。
-// 四元组 (service_model_id, provider_model_id, scope, scope_id) 唯一；
-// 定序统一按 (priority, provider_model_id)，同一档内 provider_model_id 不重复。
-type ServiceModelTarget struct {
-	ID              uint   `gorm:"primaryKey"`
-	ServiceModelID  uint   `gorm:"not null;uniqueIndex:uk_service_model_targets;index:idx_service_model_targets_service_model_id"`
-	ProviderModelID uint   `gorm:"not null;uniqueIndex:uk_service_model_targets;index:idx_service_model_targets_provider_model_id"`
-	Scope           string `gorm:"size:16;not null;default:'global';uniqueIndex:uk_service_model_targets"`
-	ScopeID         uint   `gorm:"not null;default:0;uniqueIndex:uk_service_model_targets;index:idx_service_model_targets_scope_id"`
-	Priority        int    `gorm:"not null;default:0"`
+// AIModelTarget 是 ai_model 的自关联边：router_id（下游模型）到 upstream_id（任意模型）。
+// 四元组 (router_id, upstream_id, scope, scope_id) 唯一；
+// 定序统一按 (priority, upstream_id)，同一档内 upstream_id 不重复。
+//
+// router_id 必须指向 model_type='down' 的行（CreateAIModelTarget 校验）；
+// upstream_id 可以是 up 或 down 行（down 行参与递归路由，由数据面解析）。
+type AIModelTarget struct {
+	ID         uint   `gorm:"primaryKey"`
+	RouterID   uint   `gorm:"not null;uniqueIndex:uk_ai_model_targets;index:idx_ai_model_targets_router_id"`
+	UpstreamID uint   `gorm:"not null;uniqueIndex:uk_ai_model_targets;index:idx_ai_model_targets_upstream_id"`
+	Scope      string `gorm:"size:16;not null;default:'global';uniqueIndex:uk_ai_model_targets"`
+	ScopeID    uint   `gorm:"not null;default:0;uniqueIndex:uk_ai_model_targets;index:idx_ai_model_targets_scope_id"`
+	Priority   int    `gorm:"not null;default:0"`
 	// 不带 default 标签：显式 false 必须原样落库（GORM 会跳过带默认值的零值字段）。
 	Enabled bool `gorm:"not null"`
 	// AutoCreated 标记该边由自动创建/维护流程产生；删除上游时只自动清理此类边。
@@ -45,38 +48,54 @@ type ServiceModelTarget struct {
 }
 
 // TableName 显式指定表名（与 sql/init.sql 一致）。
-func (ServiceModelTarget) TableName() string { return "service_model_targets" }
+func (AIModelTarget) TableName() string { return "ai_model_targets" }
 
-// CreateServiceModelTarget 创建关联边；作用域经 NormalizeRouterScope 规范化，
+// CreateAIModelTarget 创建关联边；router_id 必须是 down 行，作用域经 NormalizeRouterScope 规范化，
 // 四元组重复时原样返回唯一键冲突（调用方经 IsDuplicated 映射 409）。
-func (s *Store) CreateServiceModelTarget(ctx context.Context, t *ServiceModelTarget) error {
+func (s *Store) CreateAIModelTarget(ctx context.Context, t *AIModelTarget) error {
 	scope, scopeID, err := NormalizeRouterScope(t.Scope, t.ScopeID)
 	if err != nil {
 		return err
 	}
+	if err := s.ensureDownRouterExists(ctx, t.RouterID); err != nil {
+		return err
+	}
 	t.Scope, t.ScopeID = scope, scopeID
 	if err := s.db.WithContext(ctx).Create(t).Error; err != nil {
-		return fmt.Errorf("create service model target: %w", err)
+		return fmt.Errorf("create ai model target: %w", err)
 	}
 	return nil
 }
 
-// GetServiceModelTarget 按 ID 读取关联边。
-func (s *Store) GetServiceModelTarget(ctx context.Context, id uint) (*ServiceModelTarget, error) {
-	var t ServiceModelTarget
+// ensureDownRouterExists 校验 router_id 指向一条 down 行（up 行或不存在都拒绝为参数错误）。
+func (s *Store) ensureDownRouterExists(ctx context.Context, routerID uint) error {
+	var n int64
+	if err := s.db.WithContext(ctx).Model(&AIModel{}).
+		Where("id = ? AND model_type = ?", routerID, AIModelKindDown).Count(&n).Error; err != nil {
+		return fmt.Errorf("check ai model router: %w", err)
+	}
+	if n == 0 {
+		return invalidInput("router must be a downstream model")
+	}
+	return nil
+}
+
+// GetAIModelTarget 按 ID 读取关联边。
+func (s *Store) GetAIModelTarget(ctx context.Context, id uint) (*AIModelTarget, error) {
+	var t AIModelTarget
 	if err := s.db.WithContext(ctx).First(&t, id).Error; err != nil {
 		return nil, err
 	}
 	return &t, nil
 }
 
-// UpdateServiceModelTarget 按字段更新关联边；作用域变更时重新规范化。
-func (s *Store) UpdateServiceModelTarget(
+// UpdateAIModelTarget 按字段更新关联边；作用域变更时重新规范化。
+func (s *Store) UpdateAIModelTarget(
 	ctx context.Context,
 	id uint,
 	fields map[string]any,
-) (*ServiceModelTarget, error) {
-	existing, err := s.GetServiceModelTarget(ctx, id)
+) (*AIModelTarget, error) {
+	existing, err := s.GetAIModelTarget(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -102,30 +121,30 @@ func (s *Store) UpdateServiceModelTarget(
 	}
 	updates["scope"], updates["scope_id"] = scope, scopeID
 	if len(updates) > 0 {
-		if err := s.db.WithContext(ctx).Model(&ServiceModelTarget{}).Where("id = ?", id).Updates(updates).Error; err != nil {
-			return nil, fmt.Errorf("update service model target: %w", err)
+		if err := s.db.WithContext(ctx).Model(&AIModelTarget{}).Where("id = ?", id).Updates(updates).Error; err != nil {
+			return nil, fmt.Errorf("update ai model target: %w", err)
 		}
 	}
-	return s.GetServiceModelTarget(ctx, id)
+	return s.GetAIModelTarget(ctx, id)
 }
 
-// deleteServiceModelTargetsByScope 删除某作用域下指向 targetID 的全部关联边，返回删除行数。
+// deleteAIModelTargetsByScope 删除某作用域下指向 targetID 的全部关联边，返回删除行数。
 //
 // 仅供删除被引用实体（密钥 / 用户 / 分组）的同一事务内调用：作用域 ID 会随自增回收复用，
 // 悬空边会在新实体沿用旧 ID 时被 TargetsMatchScope 命中，劫持路由（Spec §7 / 裁决 34）。
-func deleteServiceModelTargetsByScope(db *gorm.DB, scope string, targetID uint) (int64, error) {
-	res := db.Where("scope = ? AND scope_id = ?", scope, targetID).Delete(&ServiceModelTarget{})
+func deleteAIModelTargetsByScope(db *gorm.DB, scope string, targetID uint) (int64, error) {
+	res := db.Where("scope = ? AND scope_id = ?", scope, targetID).Delete(&AIModelTarget{})
 	if res.Error != nil {
-		return 0, fmt.Errorf("delete service model targets for scope %q: %w", scope, res.Error)
+		return 0, fmt.Errorf("delete ai model targets for scope %q: %w", scope, res.Error)
 	}
 	return res.RowsAffected, nil
 }
 
-// DeleteServiceModelTarget 删除关联边；不存在时返回 gorm.ErrRecordNotFound。
-func (s *Store) DeleteServiceModelTarget(ctx context.Context, id uint) error {
-	res := s.db.WithContext(ctx).Where("id = ?", id).Delete(&ServiceModelTarget{})
+// DeleteAIModelTarget 删除关联边；不存在时返回 gorm.ErrRecordNotFound。
+func (s *Store) DeleteAIModelTarget(ctx context.Context, id uint) error {
+	res := s.db.WithContext(ctx).Where("id = ?", id).Delete(&AIModelTarget{})
 	if res.Error != nil {
-		return fmt.Errorf("delete service model target: %w", res.Error)
+		return fmt.Errorf("delete ai model target: %w", res.Error)
 	}
 	if res.RowsAffected == 0 {
 		return gorm.ErrRecordNotFound
@@ -133,23 +152,37 @@ func (s *Store) DeleteServiceModelTarget(ctx context.Context, id uint) error {
 	return nil
 }
 
-// ListServiceModelTargets 列出某下游模型的全部关联边，按 (priority, provider_model_id) 排序。
-func (s *Store) ListServiceModelTargets(ctx context.Context, serviceModelID uint) ([]ServiceModelTarget, error) {
-	var rows []ServiceModelTarget
-	if err := s.db.WithContext(ctx).Where("service_model_id = ?", serviceModelID).
-		Order("priority ASC, provider_model_id ASC, id ASC").Find(&rows).Error; err != nil {
-		return nil, fmt.Errorf("list service model targets: %w", err)
+// ListAIModelTargets 列出某路由（down 行）的全部关联边，按 (priority, upstream_id) 排序。
+func (s *Store) ListAIModelTargets(ctx context.Context, routerID uint) ([]AIModelTarget, error) {
+	var rows []AIModelTarget
+	if err := s.db.WithContext(ctx).Where("router_id = ?", routerID).
+		Order("priority ASC, upstream_id ASC, id ASC").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("list ai model targets: %w", err)
 	}
 	return rows, nil
 }
 
+// matchTargetsSelect 是 MatchTargets 的候选字段投影：
+// down 行的 protocol_type 为空串，不能让候选 ModelType 变空；用 CASE 只在 up 行取协议值。
+const matchTargetsSelect = "ai_model_targets.priority AS priority, ai_model_targets.scope AS scope," +
+	" ai_model.id AS provider_model_id," +
+	" CASE WHEN ai_model.model_type = 'down' THEN ai_model.id ELSE 0 END AS downstream_id," +
+	" ai_model.model_id AS model_id," +
+	" ai_model.model_name AS model_name, ai_model.provider AS provider," +
+	" CASE WHEN ai_model.model_type = 'up' THEN ai_model.protocol_type ELSE '' END AS model_type," +
+	" CASE WHEN ai_model.model_type = 'down' THEN 1 ELSE 0 END AS is_downstream," +
+	" ai_model.currency AS currency, ai_model.context_window AS context_window," +
+	" ai_model.rpm_limit AS rpm_limit, ai_model.tpm_limit AS tpm_limit"
+
 // MatchTargets 分档取候选：按 key > user > group > global 找最具体档，只返回该档内
-// 全部可用候选（targets.enabled 与上游 enabled 都为真），按 (priority, provider_model_id) 排序。
+// 全部可用候选（targets.enabled 与上游行 enabled 都为真），按 (priority, upstream_id) 排序。
+//
+// 候选可指向 down 行（递归路由，由数据面解析，见 IsDownstream/DownstreamID）。
 //
 // 「档命中」= 该 scope 存在命中此密钥的边（不论 enabled）；命中即定档，
 // 档内无可用候选返回 ErrNoUsableTarget，不再降档。
-func (s *Store) MatchTargets(ctx context.Context, serviceModelID uint, key *APIKey) ([]Candidate, error) {
-	edges, err := s.ListServiceModelTargets(ctx, serviceModelID)
+func (s *Store) MatchTargets(ctx context.Context, routerID uint, key *APIKey) ([]Candidate, error) {
+	edges, err := s.ListAIModelTargets(ctx, routerID)
 	if err != nil {
 		return nil, err
 	}
@@ -164,20 +197,15 @@ func (s *Store) MatchTargets(ctx context.Context, serviceModelID uint, key *APIK
 			continue
 		}
 		var out []Candidate
-		err := s.db.WithContext(ctx).Model(&ServiceModelTarget{}).
-			Joins("JOIN provider_models ON provider_models.id = service_model_targets.provider_model_id").
-			Where("service_model_targets.id IN ?", ids).
-			Where("service_model_targets.enabled = ? AND provider_models.enabled = ?", true, true).
-			Select("service_model_targets.priority AS priority, service_model_targets.scope AS scope," +
-				" provider_models.id AS provider_model_id, provider_models.model_id AS model_id," +
-				" provider_models.model_name AS model_name, provider_models.provider AS provider," +
-				" provider_models.model_type AS model_type, provider_models.currency AS currency," +
-				" provider_models.context_window AS context_window," +
-				" provider_models.rpm_limit AS rpm_limit, provider_models.tpm_limit AS tpm_limit").
-			Order("service_model_targets.priority ASC, service_model_targets.provider_model_id ASC").
+		err := s.db.WithContext(ctx).Model(&AIModelTarget{}).
+			Joins("JOIN ai_model ON ai_model.id = ai_model_targets.upstream_id").
+			Where("ai_model_targets.id IN ?", ids).
+			Where("ai_model_targets.enabled = ? AND ai_model.enabled = ?", true, true).
+			Select(matchTargetsSelect).
+			Order("ai_model_targets.priority ASC, ai_model_targets.upstream_id ASC").
 			Scan(&out).Error
 		if err != nil {
-			return nil, fmt.Errorf("match service model targets: %w", err)
+			return nil, fmt.Errorf("match ai model targets: %w", err)
 		}
 		if len(out) == 0 {
 			return nil, ErrNoUsableTarget

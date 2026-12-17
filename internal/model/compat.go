@@ -21,7 +21,7 @@ import (
 	"strings"
 )
 
-// 本文件定义模型级「兼容选项」（provider_models.compat_options，JSON 对象）。
+// 本文件定义模型级「兼容选项」（ai_model.compat_options，JSON 对象）。
 //
 // 背景：不同上游对同一协议的实现差异很大（默认输出上限、思考参数、图片、历史推理项等），
 // 而 Codex 这类 Agent 客户端对这些差异极其敏感。兼容选项把「为某个上游打的补丁」收敛成
@@ -56,7 +56,7 @@ const (
 	// FallbackOff 关闭换模型（默认，行为与旧版本逐字一致）。
 	FallbackOff = "off"
 	// FallbackOn 开启换模型：首字节写出之前，上游出现可用性问题（连接失败、429、5xx、529）
-	// 且重试用尽时，按候选集的 (priority, provider_model_id) 切到下一个上游模型。
+	// 且重试用尽时，按候选集的 (priority, upstream_id) 切到下一个上游模型。
 	FallbackOn = "on"
 )
 

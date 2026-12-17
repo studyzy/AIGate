@@ -49,7 +49,7 @@ func TestCreateProviderModelGroupAutoCreatesServiceModel(t *testing.T) {
 		svc.AutoKey == nil || *svc.AutoKey != model.AutoServiceModelKey("openai", "gpt-5") {
 		t.Fatalf("auto service model = %+v", svc)
 	}
-	targets, err := store.ListServiceModelTargets(ctx, svc.ID)
+	targets, err := store.ListAIModelTargets(ctx, svc.ID)
 	if err != nil || len(targets) != 2 {
 		t.Fatalf("targets = %+v err=%v", targets, err)
 	}
@@ -79,8 +79,8 @@ func TestAddProviderModelVariantAppendsAutoTarget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get service: %v", err)
 	}
-	targets, _ := store.ListServiceModelTargets(ctx, svc.ID)
-	if len(targets) != 2 || targets[1].ProviderModelID != created.ID || !targets[1].AutoCreated {
+	targets, _ := store.ListAIModelTargets(ctx, svc.ID)
+	if len(targets) != 2 || targets[1].UpstreamID != created.ID || !targets[1].AutoCreated {
 		t.Fatalf("targets = %+v", targets)
 	}
 }
@@ -105,7 +105,7 @@ func TestEnsureSkipsExistingManualSameNameServiceModel(t *testing.T) {
 		got.ContextWindow != 1 || got.AutoKey != nil {
 		t.Fatalf("existing manual service changed = %+v err=%v", got, err)
 	}
-	targets, _ := store.ListServiceModelTargets(ctx, existing.ID)
+	targets, _ := store.ListAIModelTargets(ctx, existing.ID)
 	if len(targets) != 0 {
 		t.Fatalf("manual service must not receive auto targets: %+v", targets)
 	}
@@ -156,8 +156,8 @@ func TestEnsureAfterAdminRenameStillMaintainsByAutoKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddProviderModelVariant: %v", err)
 	}
-	targets, _ := store.ListServiceModelTargets(ctx, svc.ID)
-	if len(targets) != 2 || targets[1].ProviderModelID != created.ID {
+	targets, _ := store.ListAIModelTargets(ctx, svc.ID)
+	if len(targets) != 2 || targets[1].UpstreamID != created.ID {
 		t.Fatalf("targets after rename = %+v", targets)
 	}
 	if n, _ := store.ListServiceModels(ctx); len(n) != 1 {
@@ -211,7 +211,7 @@ func TestEnsureAutoServiceModelForGroupIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get service: %v", err)
 	}
-	targets, err := store.ListServiceModelTargets(ctx, svc.ID)
+	targets, err := store.ListAIModelTargets(ctx, svc.ID)
 	if err != nil || len(targets) != 1 {
 		t.Fatalf("targets = %+v err=%v, want 1", targets, err)
 	}
@@ -266,8 +266,8 @@ func TestEnsurePreservesAutoServiceModelEdits(t *testing.T) {
 		got.EffortLevels != "low,high" || got.AutoKey == nil || *got.AutoKey != model.AutoServiceModelKey("p", "m") {
 		t.Fatalf("auto service fields overwritten = %+v", got)
 	}
-	targets, err := store.ListServiceModelTargets(ctx, svc.ID)
-	if err != nil || len(targets) != 2 || targets[1].ProviderModelID != created.ID || !targets[1].AutoCreated {
+	targets, err := store.ListAIModelTargets(ctx, svc.ID)
+	if err != nil || len(targets) != 2 || targets[1].UpstreamID != created.ID || !targets[1].AutoCreated {
 		t.Fatalf("targets = %+v err=%v", targets, err)
 	}
 	if n, _ := store.ListServiceModels(ctx); len(n) != 1 {
@@ -293,39 +293,39 @@ func TestEnsureAppendsOnlyMissingAutoEdges(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get auto service: %v", err)
 	}
-	targets, err := store.ListServiceModelTargets(ctx, svc.ID)
+	targets, err := store.ListAIModelTargets(ctx, svc.ID)
 	if err != nil || len(targets) != 2 {
 		t.Fatalf("initial targets = %+v err=%v", targets, err)
 	}
 	var secondTargetID uint
 	for _, tg := range targets {
-		if tg.ProviderModelID == rows[1].ID {
+		if tg.UpstreamID == rows[1].ID {
 			secondTargetID = tg.ID
 		}
 	}
 	if secondTargetID == 0 {
 		t.Fatalf("target for second row not found: %+v", targets)
 	}
-	if err := store.DeleteServiceModelTarget(ctx, secondTargetID); err != nil {
+	if err := store.DeleteAIModelTarget(ctx, secondTargetID); err != nil {
 		t.Fatalf("delete auto target: %v", err)
 	}
-	manual := &model.ServiceModelTarget{
-		ServiceModelID: svc.ID, ProviderModelID: rows[1].ID,
+	manual := &model.AIModelTarget{
+		RouterID: svc.ID, UpstreamID: rows[1].ID,
 		Scope: model.RouterScopeGlobal, Priority: 5, Enabled: false, AutoCreated: false,
 	}
-	if err := store.CreateServiceModelTarget(ctx, manual); err != nil {
+	if err := store.CreateAIModelTarget(ctx, manual); err != nil {
 		t.Fatalf("create manual edge: %v", err)
 	}
 	created, err := store.AddProviderModelVariant(ctx, rows[0].ID, 3, "", true)
 	if err != nil {
 		t.Fatalf("AddProviderModelVariant: %v", err)
 	}
-	targets, err = store.ListServiceModelTargets(ctx, svc.ID)
+	targets, err = store.ListAIModelTargets(ctx, svc.ID)
 	if err != nil || len(targets) != 3 {
 		t.Fatalf("targets after ensure = %+v err=%v, want 3", targets, err)
 	}
 	for _, tg := range targets {
-		switch tg.ProviderModelID {
+		switch tg.UpstreamID {
 		case rows[1].ID:
 			if tg.AutoCreated || tg.Enabled || tg.Priority != 5 {
 				t.Fatalf("existing edge overwritten = %+v", tg)
@@ -405,16 +405,16 @@ func TestDeleteProviderModelCleansAutoTargetsAndKeepsManualRefusal(t *testing.T)
 	if _, err := store.GetServiceModel(ctx, svc.ID); err != nil {
 		t.Fatalf("service model should remain: %v", err)
 	}
-	targets, _ := store.ListServiceModelTargets(ctx, svc.ID)
+	targets, _ := store.ListAIModelTargets(ctx, svc.ID)
 	if len(targets) != 0 {
 		t.Fatalf("auto targets not cleaned: %+v", targets)
 	}
 
 	pm := mustCreateProviderModel(t, store, "manual-up")
 	other := mustCreateServiceModel(t, store, "manual-svc")
-	manual := &model.ServiceModelTarget{ServiceModelID: other.ID, ProviderModelID: pm.ID,
+	manual := &model.AIModelTarget{RouterID: other.ID, UpstreamID: pm.ID,
 		Scope: model.RouterScopeGlobal, Enabled: true}
-	if err := store.CreateServiceModelTarget(ctx, manual); err != nil {
+	if err := store.CreateAIModelTarget(ctx, manual); err != nil {
 		t.Fatalf("create manual target: %v", err)
 	}
 	err := store.DeleteProviderModel(ctx, pm.ID)
@@ -439,7 +439,7 @@ func TestDeleteProviderModelGroupCleansAutoTargets(t *testing.T) {
 		t.Fatalf("DeleteProviderModelGroup: %v", err)
 	}
 	svc, _ := store.GetServiceModelByNameKey(ctx, "g-m")
-	targets, _ := store.ListServiceModelTargets(ctx, svc.ID)
+	targets, _ := store.ListAIModelTargets(ctx, svc.ID)
 	if len(targets) != 0 {
 		t.Fatalf("auto targets not cleaned: %+v", targets)
 	}
@@ -467,8 +467,8 @@ func TestRenameProviderModelSyncsAutoKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddProviderModelVariant after rename: %v", err)
 	}
-	targets, _ := store.ListServiceModelTargets(ctx, svc.ID)
-	if len(targets) != 2 || targets[1].ProviderModelID != created.ID {
+	targets, _ := store.ListAIModelTargets(ctx, svc.ID)
+	if len(targets) != 2 || targets[1].UpstreamID != created.ID {
 		t.Fatalf("targets after rename = %+v", targets)
 	}
 }
@@ -494,7 +494,7 @@ func TestBackfillAutoServiceModelsOnce(t *testing.T) {
 	if svc.AutoKey == nil {
 		t.Fatal("backfilled service must have auto_key")
 	}
-	targets, _ := store.ListServiceModelTargets(ctx, svc.ID)
+	targets, _ := store.ListAIModelTargets(ctx, svc.ID)
 	if len(targets) != 2 {
 		t.Fatalf("m1 targets = %+v", targets)
 	}
@@ -532,7 +532,7 @@ func TestBackfillSkipsManualNameConflict(t *testing.T) {
 	if err != nil || svc.AutoKey != nil {
 		t.Fatalf("manual service changed = %+v err=%v", svc, err)
 	}
-	targets, _ := store.ListServiceModelTargets(ctx, svc.ID)
+	targets, _ := store.ListAIModelTargets(ctx, svc.ID)
 	if len(targets) != 0 {
 		t.Fatalf("manual service got auto targets: %+v", targets)
 	}
@@ -588,7 +588,7 @@ func TestPreviewAutoEnsure(t *testing.T) {
 		len(res.CreatedTargets) != 1 || res.CreatedTargets[0] != third.ID {
 		t.Fatalf("preview existing group = %+v, want only third target", res)
 	}
-	targets, _ := store.ListServiceModelTargets(ctx, ensured.ServiceModel.ID)
+	targets, _ := store.ListAIModelTargets(ctx, ensured.ServiceModel.ID)
 	if len(targets) != 2 {
 		t.Fatalf("preview persisted targets: %+v", targets)
 	}
@@ -615,7 +615,7 @@ func TestPreviewAutoEnsure(t *testing.T) {
 	if got, err := store.GetServiceModelByNameKey(ctx, "manual-m"); err != nil || got.ID != manual.ID {
 		t.Fatalf("manual service changed = %+v err=%v", got, err)
 	}
-	targets, _ = store.ListServiceModelTargets(ctx, manual.ID)
+	targets, _ = store.ListAIModelTargets(ctx, manual.ID)
 	if len(targets) != 0 {
 		t.Fatalf("manual service got targets: %+v", targets)
 	}
@@ -624,16 +624,16 @@ func TestPreviewAutoEnsure(t *testing.T) {
 // autoTargetIDs 返回 service model 下全部自动候选边的上游 ID 集合。
 func autoTargetIDs(t *testing.T, store *model.Store, serviceModelID uint) map[uint]bool {
 	t.Helper()
-	targets, err := store.ListServiceModelTargets(testCtx(), serviceModelID)
+	targets, err := store.ListAIModelTargets(testCtx(), serviceModelID)
 	if err != nil {
-		t.Fatalf("ListServiceModelTargets(%d): %v", serviceModelID, err)
+		t.Fatalf("ListAIModelTargets(%d): %v", serviceModelID, err)
 	}
 	out := make(map[uint]bool, len(targets))
 	for _, tg := range targets {
 		if !tg.AutoCreated {
 			t.Fatalf("target %+v should be auto_created", tg)
 		}
-		out[tg.ProviderModelID] = true
+		out[tg.UpstreamID] = true
 	}
 	return out
 }

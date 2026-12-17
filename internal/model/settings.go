@@ -59,7 +59,7 @@ const DefaultUserKeyLimit = 5
 const DefaultPlatformCurrency = "CNY"
 
 // 路由策略的默认值：由 decision 策略的配置默认值使用
-// （路由配置存于 service_models.routing_strategy_args，不再来自 settings 列）。
+// （路由配置存于 ai_model.routing_strategy_args，不再来自 settings 列）。
 const (
 	DefaultAutoRouterMaxCandidates    = 8
 	DefaultAutoRouterMaxShortTokens   = 200
@@ -147,7 +147,7 @@ func (s *Store) UpdateGroup(ctx context.Context, id uint, fields map[string]any)
 // DeleteGroup 删除分组，并在同一事务内清除 scope=group 的路由关联边。
 func (s *Store) DeleteGroup(ctx context.Context, id uint) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if _, err := deleteServiceModelTargetsByScope(tx, RouterScopeGroup, id); err != nil {
+		if _, err := deleteAIModelTargetsByScope(tx, RouterScopeGroup, id); err != nil {
 			return err
 		}
 		if err := tx.Delete(&Group{}, id).Error; err != nil {

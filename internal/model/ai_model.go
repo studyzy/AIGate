@@ -17,6 +17,8 @@ import (
 	"encoding/json"
 	"strings"
 	"time"
+
+	"gorm.io/gorm"
 )
 
 // AIModelKind 是 ai_model 行的种类：上游模型（up）或下游对外模型服务（down）。
@@ -109,6 +111,27 @@ type AIModel struct {
 //
 // 不能依赖 GORM 默认复数化：显式声明把这条契约钉在类型上（改类型名不会静默改表名）。
 func (AIModel) TableName() string { return "ai_model" }
+
+// defaultUpstreamProtocol 补齐 up 行的协议默认值：空串按 openai-completions 落库，
+// 与 sql/init.sql 的 protocol_type 默认值一致（协议列在 up 行必须非空）。
+func defaultUpstreamProtocol(protocolType string) string {
+	if protocolType == "" {
+		return ModelTypeOpenAI
+	}
+	return protocolType
+}
+
+// BeforeCreate 是 GORM 入库前的兜底：up 行的 protocol_type 为空串时补默认协议。
+//
+// down 行不动——protocol_type 在 down 行恒为空串，是递归解析判定 down 节点的依据。
+// 协议列刻意不带 gorm default 标签（见 ProtocolType 注释），所以补齐只能在写入路径做；
+// 这里再兜一层，覆盖直接 tx.Create(&AIModel{ModelType: up}) 的写入路径（如组创建/变体）。
+func (m *AIModel) BeforeCreate(*gorm.DB) error {
+	if m.ModelType == AIModelKindUp {
+		m.ProtocolType = defaultUpstreamProtocol(m.ProtocolType)
+	}
+	return nil
+}
 
 // IsUp 报告该行是否为上游模型。
 func (m AIModel) IsUp() bool { return m.ModelType == AIModelKindUp }

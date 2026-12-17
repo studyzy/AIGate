@@ -22,12 +22,12 @@ import (
 	"gorm.io/gorm"
 )
 
-// APIKeyModelRateLimit 密钥 × 下游模型的限流配置：以 service_model_id 关联，
-// 下游名改名不影响配置；0 = 不限。
+// APIKeyModelRateLimit 密钥 × 下游模型的限流配置：以 model_id 关联 ai_model 的 down 行，
+// 下游名改名不影响配置；0 = 不限。Go 字段名保留 ServiceModelID 以匹配调用方口径。
 type APIKeyModelRateLimit struct {
 	ID             uint      `gorm:"primaryKey"`
 	APIKeyID       uint      `gorm:"not null;uniqueIndex:uk_api_key_model_rate_limits"`
-	ServiceModelID uint      `gorm:"not null;uniqueIndex:uk_api_key_model_rate_limits;index:idx_api_key_model_rate_limits_service_model_id"`
+	ServiceModelID uint      `gorm:"column:model_id;not null;uniqueIndex:uk_api_key_model_rate_limits;index:idx_api_key_model_rate_limits_model_id"`
 	RPMLimit       int       `gorm:"not null;default:0"` // 0 = 不限
 	TPMLimit       int       `gorm:"not null;default:0"` // 0 = 不限
 	CreatedAt      time.Time `gorm:"not null"`
@@ -45,7 +45,7 @@ func (s *Store) GetAPIKeyModelRateLimit(
 ) (*APIKeyModelRateLimit, error) {
 	var row APIKeyModelRateLimit
 	err := s.db.WithContext(ctx).
-		Where("api_key_id = ? AND service_model_id = ?", keyID, serviceModelID).
+		Where("api_key_id = ? AND model_id = ?", keyID, serviceModelID).
 		First(&row).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -60,7 +60,7 @@ func (s *Store) GetAPIKeyModelRateLimit(
 func (s *Store) ListAPIKeyModelRateLimits(ctx context.Context, keyID uint) ([]APIKeyModelRateLimit, error) {
 	var rows []APIKeyModelRateLimit
 	if err := s.db.WithContext(ctx).Where("api_key_id = ?", keyID).
-		Order("service_model_id ASC").Find(&rows).Error; err != nil {
+		Order("model_id ASC").Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list api key model rate limits: %w", err)
 	}
 	return rows, nil
@@ -78,7 +78,7 @@ func (s *Store) ListAPIKeyModelRateLimitsByKeyIDs(
 	}
 	var rows []APIKeyModelRateLimit
 	if err := s.db.WithContext(ctx).Where("api_key_id IN ?", keyIDs).
-		Order("api_key_id ASC, service_model_id ASC").Find(&rows).Error; err != nil {
+		Order("api_key_id ASC, model_id ASC").Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list api key model rate limits by key ids: %w", err)
 	}
 	for _, row := range rows {

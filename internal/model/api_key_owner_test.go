@@ -191,12 +191,12 @@ func TestCreateProviderModelHasNoSecretColumn(t *testing.T) {
 	for _, gone := range []string{"api_key", "user_key_required"} { // renamed:asserts-absence
 		var n int
 		if err := db.Raw(
-			"SELECT COUNT(*) FROM pragma_table_info('provider_models') WHERE name = ?", gone,
+			"SELECT COUNT(*) FROM pragma_table_info('ai_model') WHERE name = ?", gone,
 		).Scan(&n).Error; err != nil {
-			t.Fatalf("inspect provider_models columns: %v", err)
+			t.Fatalf("inspect ai_model columns: %v", err)
 		}
 		if n != 0 {
-			t.Errorf("provider_models still has the removed column %q", gone)
+			t.Errorf("ai_model still has the removed column %q", gone)
 		}
 	}
 }

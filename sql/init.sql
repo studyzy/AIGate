@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS `ai_model` (
     `enabled`             TINYINT(1)      NOT NULL DEFAULT 1,
     -- currency: model pricing currency (ISO 4217); '' = not configured, no monetary accounting
     `currency`            VARCHAR(3)      NOT NULL DEFAULT '',
-    -- enable_peak_pricing: switch peak/off-peak pricing on (peak_hours lives in ai_model_prices)
+    -- enable_peak_pricing: switch peak/off-peak pricing on (rates live in ai_model_price_rates)
     `enable_peak_pricing` TINYINT(1)      NOT NULL DEFAULT 0,
     -- use_upstream_cost: trust usage.cost reported by the upstream when > 0
     `use_upstream_cost`   TINYINT(1)      NOT NULL DEFAULT 1,
@@ -121,7 +121,7 @@ CREATE TABLE IF NOT EXISTS `llm_usage_logs` (
     `status_code`               BIGINT          NOT NULL DEFAULT 0,
     `latency`                   BIGINT          NOT NULL DEFAULT 0,
     -- Two monetary columns only (integer nanos, 1 unit = 1e9 nanos); no per-tier breakdown.
-    -- cost_vendor_nanos: amount in the model currency; the currency is provider_models.currency.
+    -- cost_vendor_nanos: amount in the model currency; the currency is ai_model.currency (up row).
     -- cost_platform_nanos: amount in settings.platform_currency, fixed at accounting time.
     `cost_vendor_nanos`         BIGINT          NOT NULL DEFAULT 0,
     `cost_platform_nanos`       BIGINT          NOT NULL DEFAULT 0,
@@ -200,7 +200,7 @@ CREATE TABLE IF NOT EXISTS `settings` (
 INSERT IGNORE INTO `settings` (`id`, `default_token_quota_rules`, `global_token_quota_rules`, `global_quota_scope`, `user_key_limit`, `updated_at`)
 VALUES (1, '[]', '[]', 'site', 5, NOW(3));
 
--- Upstream credentials: a set of secret items, referenced by provider_models.credential_id and resolved at forward time.
+-- Upstream credentials: a set of secret items, referenced by ai_model.credential_id (up rows) and resolved at forward time.
 -- secrets_json is encrypted per the master-key policy (AES-256-GCM, ciphertext prefix enc:v1:); plaintext JSON when no master key is configured.
 CREATE TABLE IF NOT EXISTS `credentials` (
     `id`           BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -430,7 +430,7 @@ CREATE TABLE IF NOT EXISTS `guardrails` (
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
 -- Guardrail bindings: where a guardrail applies. scope is site (target_id = 0),
--- model (service_models.id, the downstream name) or key (api_keys.id);
+-- model (ai_model.id of a down row, the downstream name) or key (api_keys.id);
 -- (guardrail_id, scope, target_id) is unique. The model scope is deliberately bound to the
 -- downstream dimension so a rule survives upstream candidate drift. Bindings are removed in the
 -- same transaction when the guardrail, its target service model, or its target key
@@ -472,49 +472,49 @@ CREATE TABLE IF NOT EXISTS `guardrail_runs` (
     KEY `idx_guardrail_runs_guardrail` (`guardrail_id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
--- Service model targets: downstream-to-upstream edges carrying scope and ordering.
--- The four-tuple is unique; ordering is (priority, provider_model_id).
-CREATE TABLE IF NOT EXISTS `service_model_targets` (
-    `id`                BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-    `service_model_id`  BIGINT UNSIGNED NOT NULL,
-    `provider_model_id` BIGINT UNSIGNED NOT NULL,
-    `scope`             VARCHAR(16)     NOT NULL DEFAULT 'global',
-    `scope_id`          BIGINT UNSIGNED NOT NULL DEFAULT 0,
-    `priority`          INT             NOT NULL DEFAULT 0,
-    `enabled`           TINYINT(1)      NOT NULL DEFAULT 1,
-    `auto_created`      TINYINT(1)      NOT NULL DEFAULT 0,
-    `created_at`        DATETIME(3)     NOT NULL,
-    `updated_at`        DATETIME(3)     NOT NULL,
+-- ai_model self edges: router_id (a model_type='down' row) to upstream_id (an up or down row),
+-- carrying scope and ordering. The four-tuple is unique; ordering is (priority, upstream_id).
+CREATE TABLE IF NOT EXISTS `ai_model_targets` (
+    `id`          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `router_id`   BIGINT UNSIGNED NOT NULL,
+    `upstream_id` BIGINT UNSIGNED NOT NULL,
+    `scope`       VARCHAR(16)     NOT NULL DEFAULT 'global',
+    `scope_id`    BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    `priority`    INT             NOT NULL DEFAULT 0,
+    `enabled`     TINYINT(1)      NOT NULL DEFAULT 1,
+    `auto_created` TINYINT(1)     NOT NULL DEFAULT 0,
+    `created_at`  DATETIME(3)     NOT NULL,
+    `updated_at`  DATETIME(3)     NOT NULL,
     PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_service_model_targets` (`service_model_id`, `provider_model_id`, `scope`, `scope_id`),
-    KEY `idx_service_model_targets_service_model_id` (`service_model_id`),
-    KEY `idx_service_model_targets_provider_model_id` (`provider_model_id`),
-    KEY `idx_service_model_targets_scope_id` (`scope_id`)
+    UNIQUE KEY `uk_ai_model_targets` (`router_id`, `upstream_id`, `scope`, `scope_id`),
+    KEY `idx_ai_model_targets_router_id` (`router_id`),
+    KEY `idx_ai_model_targets_upstream_id` (`upstream_id`),
+    KEY `idx_ai_model_targets_scope_id` (`scope_id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
--- Per-key grants of downstream service models (visibility only, no upstream key material).
+-- Per-key grants of downstream ai_model rows (visibility only, no upstream key material).
 CREATE TABLE IF NOT EXISTS `api_key_service_models` (
-    `id`               BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-    `api_key_id`       BIGINT UNSIGNED NOT NULL,
-    `service_model_id` BIGINT UNSIGNED NOT NULL,
-    `created_at`       DATETIME(3)     NOT NULL,
+    `id`         BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `api_key_id` BIGINT UNSIGNED NOT NULL,
+    `model_id`   BIGINT UNSIGNED NOT NULL,
+    `created_at` DATETIME(3)     NOT NULL,
     PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_api_key_service_model` (`api_key_id`, `service_model_id`),
-    KEY `idx_api_key_service_models_service_model_id` (`service_model_id`)
+    UNIQUE KEY `uk_api_key_service_model` (`api_key_id`, `model_id`),
+    KEY `idx_api_key_service_models_model_id` (`model_id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
--- Per-key rate limits scoped to a downstream service model (0 = unlimited). Keyed by
--- service_model_id so renaming the downstream name does not lose the configuration;
--- rows are removed in the same transaction when the key or the service model is deleted.
+-- Per-key rate limits scoped to a downstream ai_model row (0 = unlimited). Keyed by model_id
+-- so renaming the downstream name does not lose the configuration; rows are removed in the
+-- same transaction when the key or the model row is deleted.
 CREATE TABLE IF NOT EXISTS `api_key_model_rate_limits` (
-    `id`               BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-    `api_key_id`       BIGINT UNSIGNED NOT NULL,
-    `service_model_id` BIGINT UNSIGNED NOT NULL,
-    `rpm_limit`        INT             NOT NULL DEFAULT 0,
-    `tpm_limit`        INT             NOT NULL DEFAULT 0,
-    `created_at`       DATETIME(3)     NOT NULL,
-    `updated_at`       DATETIME(3)     NOT NULL,
+    `id`         BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `api_key_id` BIGINT UNSIGNED NOT NULL,
+    `model_id`   BIGINT UNSIGNED NOT NULL,
+    `rpm_limit`  INT             NOT NULL DEFAULT 0,
+    `tpm_limit`  INT             NOT NULL DEFAULT 0,
+    `created_at` DATETIME(3)     NOT NULL,
+    `updated_at` DATETIME(3)     NOT NULL,
     PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_api_key_model_rate_limits` (`api_key_id`, `service_model_id`),
-    KEY `idx_api_key_model_rate_limits_service_model_id` (`service_model_id`)
+    UNIQUE KEY `uk_api_key_model_rate_limits` (`api_key_id`, `model_id`),
+    KEY `idx_api_key_model_rate_limits_model_id` (`model_id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;

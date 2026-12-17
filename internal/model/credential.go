@@ -268,7 +268,7 @@ func (s *Store) CredentialNameExists(ctx context.Context, name string, excludeID
 	return n > 0, nil
 }
 
-// CredentialRefCounts 批量返回每个凭据被 provider_models 与 mcp_servers 引用的行数。
+// CredentialRefCounts 批量返回每个凭据被 ai_model 的 up 行与 mcp_servers 引用的行数。
 func (s *Store) CredentialRefCounts(ctx context.Context) (modelRefs, mcpRefs map[uint]int64, err error) {
 	modelRefs = make(map[uint]int64)
 	mcpRefs = make(map[uint]int64)

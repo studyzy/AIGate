@@ -87,13 +87,13 @@ func mustCreateRouteTarget(
 	scopeID uint,
 	priority int,
 	enabled bool,
-) *model.ServiceModelTarget {
+) *model.AIModelTarget {
 	t.Helper()
-	target := &model.ServiceModelTarget{
-		ServiceModelID: svcID, ProviderModelID: upstreamID,
+	target := &model.AIModelTarget{
+		RouterID: svcID, UpstreamID: upstreamID,
 		Scope: scope, ScopeID: scopeID, Priority: priority, Enabled: enabled,
 	}
-	if err := store.CreateServiceModelTarget(testCtx(), target); err != nil {
+	if err := store.CreateAIModelTarget(testCtx(), target); err != nil {
 		t.Fatalf("create target: %v", err)
 	}
 	return target
@@ -257,25 +257,99 @@ func TestMatchTargetsNoScopeHit(t *testing.T) {
 	}
 }
 
+// TestAIModelTargetRequiresDownRouter 校验 router_id 必须指向一条 down 行：
+// 用 up 行当 router 创建关联边必须在创建前被拒绝（invalid input），不落库。
+func TestAIModelTargetRequiresDownRouter(t *testing.T) {
+	f := newMatchTargetsFixture(t)
+	up := mustCreateRouteUpstream(t, f.store, "up-as-router", nil)
+	upstream := mustCreateRouteUpstream(t, f.store, "up-as-upstream", nil)
+
+	target := &model.AIModelTarget{
+		RouterID: up.ID, UpstreamID: upstream.ID,
+		Scope: model.RouterScopeGlobal, Enabled: true,
+	}
+	err := f.store.CreateAIModelTarget(testCtx(), target)
+	if err == nil {
+		t.Fatalf("CreateAIModelTarget with up router succeeded, want error")
+	}
+	if !model.IsValidationError(err) {
+		t.Fatalf("err = %v, want validation error", err)
+	}
+	if target.ID != 0 {
+		t.Errorf("target ID = %d, want 0 (must not be persisted)", target.ID)
+	}
+	if got, lerr := f.store.ListAIModelTargets(testCtx(), up.ID); lerr != nil {
+		t.Fatalf("ListAIModelTargets: %v", lerr)
+	} else if len(got) != 0 {
+		t.Errorf("targets for up router = %d, want 0", len(got))
+	}
+
+	// down 行当 router 正常通过，边指向 up 行。
+	edge := &model.AIModelTarget{
+		RouterID: f.svc.ID, UpstreamID: upstream.ID,
+		Scope: model.RouterScopeGlobal, Enabled: true,
+	}
+	if err := f.store.CreateAIModelTarget(testCtx(), edge); err != nil {
+		t.Fatalf("CreateAIModelTarget with down router: %v", err)
+	}
+	if edge.ID == 0 {
+		t.Errorf("target ID = 0, want persisted")
+	}
+}
+
+// TestMatchTargetsJoinsAIModel 候选边指向 up 行与 down 行时都能取到候选：
+// up 行的 ModelType 是协议值、IsDownstream=false；down 行 ModelType 为空串、
+// IsDownstream=true 且 DownstreamID 为该行 ID（递归解析据此区分）。
+func TestMatchTargetsJoinsAIModel(t *testing.T) {
+	f := newMatchTargetsFixture(t)
+	up := mustCreateRouteUpstream(t, f.store, "gpt-4o", func(m *model.AIModel) {
+		m.ProtocolType = model.ModelTypeAnthropic
+	})
+	down := mustCreateRouteServiceModel(t, f.store, "nested-downstream")
+
+	// 一条边指向 up 行，一条边指向 down 行；priority 决定顺序。
+	mustCreateRouteTarget(t, f.store, f.svc.ID, up.ID, model.RouterScopeGlobal, 0, 1, true)
+	mustCreateRouteTarget(t, f.store, f.svc.ID, down.ID, model.RouterScopeGlobal, 0, 2, true)
+
+	got, err := f.store.MatchTargets(testCtx(), f.svc.ID, f.key)
+	if err != nil {
+		t.Fatalf("MatchTargets: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("got %d candidates, want 2", len(got))
+	}
+	upCand, downCand := got[0], got[1]
+	switch {
+	case upCand.ProviderModelID != up.ID || upCand.IsDownstream || upCand.DownstreamID != 0:
+		t.Errorf("up candidate = %+v, want upstream %d / not downstream", upCand, up.ID)
+	case upCand.ModelType != model.ModelTypeAnthropic:
+		t.Errorf("up candidate model_type = %q, want protocol %q", upCand.ModelType, model.ModelTypeAnthropic)
+	case downCand.ProviderModelID != down.ID || !downCand.IsDownstream || downCand.DownstreamID != down.ID:
+		t.Errorf("down candidate = %+v, want downstream %d", downCand, down.ID)
+	case downCand.ModelType != "":
+		t.Errorf("down candidate model_type = %q, want empty string", downCand.ModelType)
+	}
+}
+
 // TestTargetsMatchScope 固定边作用域的命中口径，尤其是 group 档下未分组密钥不匹配。
 func TestTargetsMatchScope(t *testing.T) {
 	key := &model.APIKey{ID: 7, UserID: 8, GroupID: 9}
 	cases := []struct {
 		name   string
-		target model.ServiceModelTarget
+		target model.AIModelTarget
 		key    *model.APIKey
 		want   bool
 	}{
-		{"key hit", model.ServiceModelTarget{Scope: model.RouterScopeKey, ScopeID: 7}, key, true},
-		{"key miss", model.ServiceModelTarget{Scope: model.RouterScopeKey, ScopeID: 70}, key, false},
-		{"user hit", model.ServiceModelTarget{Scope: model.RouterScopeUser, ScopeID: 8}, key, true},
-		{"user miss", model.ServiceModelTarget{Scope: model.RouterScopeUser, ScopeID: 80}, key, false},
-		{"group hit", model.ServiceModelTarget{Scope: model.RouterScopeGroup, ScopeID: 9}, key, true},
-		{"group miss", model.ServiceModelTarget{Scope: model.RouterScopeGroup, ScopeID: 90}, key, false},
-		{"group ungrouped key", model.ServiceModelTarget{Scope: model.RouterScopeGroup, ScopeID: 0},
+		{"key hit", model.AIModelTarget{Scope: model.RouterScopeKey, ScopeID: 7}, key, true},
+		{"key miss", model.AIModelTarget{Scope: model.RouterScopeKey, ScopeID: 70}, key, false},
+		{"user hit", model.AIModelTarget{Scope: model.RouterScopeUser, ScopeID: 8}, key, true},
+		{"user miss", model.AIModelTarget{Scope: model.RouterScopeUser, ScopeID: 80}, key, false},
+		{"group hit", model.AIModelTarget{Scope: model.RouterScopeGroup, ScopeID: 9}, key, true},
+		{"group miss", model.AIModelTarget{Scope: model.RouterScopeGroup, ScopeID: 90}, key, false},
+		{"group ungrouped key", model.AIModelTarget{Scope: model.RouterScopeGroup, ScopeID: 0},
 			&model.APIKey{ID: 7, UserID: 8}, false},
-		{"global ignores scope id", model.ServiceModelTarget{Scope: model.RouterScopeGlobal, ScopeID: 99}, key, true},
-		{"unknown scope", model.ServiceModelTarget{Scope: "elsewhere", ScopeID: 7}, key, false},
+		{"global ignores scope id", model.AIModelTarget{Scope: model.RouterScopeGlobal, ScopeID: 99}, key, true},
+		{"unknown scope", model.AIModelTarget{Scope: "elsewhere", ScopeID: 7}, key, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -30,7 +30,7 @@ import (
 func countRouteTargets(t *testing.T, store *Store, where string, args ...any) int64 {
 	t.Helper()
 	var n int64
-	if err := store.db.Model(&ServiceModelTarget{}).Where(where, args...).Count(&n).Error; err != nil {
+	if err := store.db.Model(&AIModelTarget{}).Where(where, args...).Count(&n).Error; err != nil {
 		t.Fatalf("count service model targets (%s): %v", where, err)
 	}
 	return n
@@ -55,11 +55,11 @@ func internalTestRouteTarget(
 	scopeID uint,
 ) uint {
 	t.Helper()
-	edge := &ServiceModelTarget{
-		ServiceModelID: svcID, ProviderModelID: upstreamID,
+	edge := &AIModelTarget{
+		RouterID: svcID, UpstreamID: upstreamID,
 		Scope: scope, ScopeID: scopeID, Enabled: true,
 	}
-	if err := store.CreateServiceModelTarget(context.Background(), edge); err != nil {
+	if err := store.CreateAIModelTarget(context.Background(), edge); err != nil {
 		t.Fatalf("create route target (%s %d): %v", scope, scopeID, err)
 	}
 	return edge.ID

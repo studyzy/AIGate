@@ -187,7 +187,7 @@ func TestAPIKeyModelRateLimit_DeleteServiceModelCascade(t *testing.T) {
 	if len(rows) != 1 || rows[0].ServiceModelID != kept.ID {
 		t.Errorf("级联后限流行 = %+v, want only the kept service model %d", rows, kept.ID)
 	}
-	if n := countRows(t, db, &model.APIKeyModelRateLimit{}, "service_model_id = ?", deleted.ID); n != 0 {
+	if n := countRows(t, db, &model.APIKeyModelRateLimit{}, "model_id = ?", deleted.ID); n != 0 {
 		t.Errorf("删除下游模型后残留 %d 条限流行", n)
 	}
 }
