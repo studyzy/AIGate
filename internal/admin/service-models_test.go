@@ -764,6 +764,47 @@ func TestDeleteServiceModelCascades(t *testing.T) {
 	}
 }
 
+// TestDeleteServiceModelReferencedByTarget 覆盖管理面 409：downB 是 downA 的候选目标时
+// 删除 downB 被拒（引用保护），detach 边后可删。
+func TestDeleteServiceModelReferencedByTarget(t *testing.T) {
+	withStrategies(t)
+	srv, _, token := newAdminServer(t)
+	downB := createServiceModelBody(t, srv, token, serviceModelBody("Referenced-Down-B"))
+	downA := createServiceModelBody(t, srv, token, serviceModelBody("Referencing-Down-A"))
+
+	status, body := doRequest(t, srv, http.MethodPost, "/admin/service-models/"+itoa(downA.ID)+"/targets", token,
+		map[string]any{"provider_model_id": downB.ID})
+	assertStatus(t, status, http.StatusCreated, body)
+
+	status, body = doRequest(t, srv, http.MethodDelete, "/admin/service-models/"+itoa(downB.ID), token, nil)
+	if status != http.StatusConflict {
+		t.Fatalf("delete referenced service model = %d, want 409 (body=%s)", status, body)
+	}
+	if !strings.Contains(string(body), "target of 1 service model") {
+		t.Fatalf("409 body = %s, want a reference-protection message", body)
+	}
+	// 行未被删除。
+	status, body = doRequest(t, srv, http.MethodGet, "/admin/service-models/"+itoa(downB.ID), token, nil)
+	assertStatus(t, status, http.StatusOK, body)
+
+	// detach 引用边后删除成功。
+	status, body = doRequest(t, srv, http.MethodGet, "/admin/service-models/"+itoa(downA.ID)+"/targets", token, nil)
+	assertStatus(t, status, http.StatusOK, body)
+	list := mustDecode[struct {
+		Targets []struct {
+			ID uint `json:"id"`
+		} `json:"targets"`
+	}](t, body)
+	if len(list.Targets) != 1 {
+		t.Fatalf("doing targets = %+v, want 1", list.Targets)
+	}
+	status, body = doRequest(t, srv, http.MethodDelete,
+		"/admin/service-models/"+itoa(downA.ID)+"/targets/"+itoa(list.Targets[0].ID), token, nil)
+	assertStatus(t, status, http.StatusNoContent, body)
+	status, body = doRequest(t, srv, http.MethodDelete, "/admin/service-models/"+itoa(downB.ID), token, nil)
+	assertStatus(t, status, http.StatusNoContent, body)
+}
+
 // 上游模型删除与下游模型删除互不干扰：删除上游不清理 scope=model 的下游护栏绑定。
 func TestDeleteProviderModelKeepsDownstreamGuardrailBindings(t *testing.T) {
 	withStrategies(t)

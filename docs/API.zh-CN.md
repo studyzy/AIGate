@@ -119,9 +119,9 @@ Tencent Cloud AIGate 是自托管的 LLM API 网关。对外提供五个层面�
 `key` > `user` > `group` > `global` 取该档全部边；由下游名的 `routing_strategy` /
 `routing_strategy_args` 选出候选（内置策略：`decision`、`simple-shuffle`、`least-busy`、
 `latency-based`、`usage-based`、`cost-based`，见 §3.11）。并列与策略出错时按
-`(priority, provider_model_id)` 排序取首个候选。同一作用域档内优先级只是排序提示，
+`(priority, upstream_id)` 排序取首个候选。同一作用域档内优先级只是排序提示，
 不是硬分档或唯一约束，多个上游可以同优先级。候选集同时就是 fallback 链：上游重试用尽失败且选中上游的
-`compat_options.fallback` 为 `on` 时，按 `(priority, provider_model_id)` 尝试下一个候选。
+`compat_options.fallback` 为 `on` 时，按 `(priority, upstream_id)` 尝试下一个候选。
 
 一条候选边可以指向 `up` 行（直接转发目标），**也可以指向另一条 `down` 行**（递归路由）：该
 `down` 候选按它自己的路由策略与候选边再解析一次。递归口径：当前路径上重复出现某个 router 时
@@ -580,7 +580,7 @@ response.created → response.in_progress
 | `repair_history` | bool | `openai-responses` 模型：直通前修复历史——去掉其他上游格式或前缀与类型不符的 item id（会话中途切换模型后严格上游会拒绝）、修复或丢弃非法工具参数、重命名重复 `call_id`、丢弃 `__unknown_tool__` 占位调用、展开被序列化为 `[{type=text, text=…}]` 的助手文本。`messages` 路线恒做这些修复，并额外丢弃未配对的调用/结果。 |
 | `max_retries` | integer | 全部数据面路线：**向客户端写出任何字节之前**，对连接失败、`429`、`5xx`、`529` 的重试次数（0–5，退避 1 秒、3 秒）。请求体可重放；被放弃的响应体会读空并关闭。`4xx` 永不重试。 |
 | `stream_idle_timeout_seconds` | integer | `messages` 路线：两次上游 SSE 事件之间允许的最长静默（0–3600，`0` 不限）；超时以 `response.failed` 结束。 |
-| `fallback` | string | `off`（默认）或 `on`。为 `on` 时，重试用尽仍失败的请求会在**同一下游服务模型的候选集内**按 `(priority, provider_model_id)` 切到下一个候选（排除已试过的），候选集即最具体匹配作用域档的关联边。只在**首字节写出之前**生效；`4xx` 永不换模型；`context_window` 放不下同一份历史的目标会被跳过。实际使用的上游经 `X-AIGate-Fallback-Model` 响应头告知，`X-AIGate-Routed-Model` 同步更新为它。 |
+| `fallback` | string | `off`（默认）或 `on`。为 `on` 时，重试用尽仍失败的请求会在**同一下游服务模型的候选集内**按 `(priority, upstream_id)` 切到下一个候选（排除已试过的），候选集即最具体匹配作用域档的关联边。只在**首字节写出之前**生效；`4xx` 永不换模型；`context_window` 放不下同一份历史的目标会被跳过。实际使用的上游经 `X-AIGate-Fallback-Model` 响应头告知，`X-AIGate-Routed-Model` 同步更新为它。 |
 | `breaker_threshold` | integer | **60 秒窗口内**连续多少次可用性失败后打开该模型的熔断（0–100，`0` 表示不熔断）。熔断打开期间该模型完全不参与转发（含 fallback 候选）。一次成功、距上次失败超过 60 秒的失败、以及冷却期结束都会清零计数（因此每天失败两次的模型不会被熔断，持续挂掉的上游在冷却后仍能得到探测）。 |
 | `breaker_cooldown_seconds` | integer | 熔断打开后的冷却时长（0–3600；配置了 `breaker_threshold` 时默认 30）。必须与 `breaker_threshold` 同时配置。 |
 
@@ -2466,7 +2466,7 @@ curl -X POST http://127.0.0.1:8080/admin/currency-rates \
 | `PUT /admin/service-models/{id}` | 局部更新；未出现字段不变。策略配置重新校验，规范化结果写回。 |
 | `DELETE /admin/service-models/{id}` | 删除：`204`。同一事务内清掉它的关联边、密钥绑定与 `guardrail_bindings.scope=model` 绑定。 |
 | `GET /admin/service-models/strategies` | 可用策略及其配置字段：`{"strategies": [...]}`。数据面未装配时返回 `503`。 |
-| `POST /admin/service-models/{id}/preview` | 用一个真实密钥跑一次该服务模型的策略判断，不发出转发请求：`{"api_key_id", "request": {...}}` → `{"service_model_id", "strategy", "provider_model_id", "model_id", "model_name", "cause", "detail"}`。`cause` 为 `single_candidate` / `short_circuit` / `llm_classifier` / `simple_shuffle` / `least_busy` / `latency_based` / `usage_based` / `cost_based` / `first_candidate` 之一（`first_candidate`：策略未给出可用结论时按 `(priority, provider_model_id)` 取首个候选）。`decision` 策略会真实调用决策模型。 |
+| `POST /admin/service-models/{id}/preview` | 用一个真实密钥跑一次该服务模型的策略判断，不发出转发请求：`{"api_key_id", "request": {...}}` → `{"service_model_id", "strategy", "provider_model_id", "model_id", "model_name", "cause", "detail"}`。`cause` 为 `single_candidate` / `short_circuit` / `llm_classifier` / `simple_shuffle` / `least_busy` / `latency_based` / `usage_based` / `cost_based` / `first_candidate` 之一（`first_candidate`：策略未给出可用结论时按 `(priority, upstream_id)` 取首个候选）。`decision` 策略会真实调用决策模型。 |
 | `GET /admin/service-models/{id}/targets` | 列出关联边：`{"targets": [...]}`。 |
 | `POST /admin/service-models/{id}/targets` | 新建关联边：`{"provider_model_id", "scope", "scope_id", "priority", "enabled"}` → `201`。`provider_model_id` 可以是 `up` 行或另一条 `down` 行（`ai_model.id`）。四元组重复 → `409 this upstream model is already a target in the same scope`；`provider_model_id` 不存在 → `400 upstream model N not found`。 |
 | `PUT /admin/service-models/{id}/targets/{target_id}` | 局部更新属于服务模型 `{id}` 的边；属于别的服务模型的边返回 `404 target not found`。 |
@@ -2519,7 +2519,7 @@ curl -X POST http://127.0.0.1:8080/admin/currency-rates \
 有效候选也仍返回 `cost_based`）。`simple-shuffle`、`least-busy`、`latency-based`、`usage-based`
 这四个过滤策略先做上游限额过滤，仅在过滤后恰好只剩一个有效候选时返回 `single_candidate`；
 唯一候选若已超上游限额会被过滤掉并回退到 `first_candidate`。策略无法给出可用结论时（包括所有
-候选都超上游限额、决策模型失败等），网关按 `(priority, provider_model_id)` 排序回退到首个候选，
+候选都超上游限额、决策模型失败等），网关按 `(priority, upstream_id)` 排序回退到首个候选，
 `cause` 为 `first_candidate`。
 
 **运行态指标与冷却。** 运行态感知策略还会读取每个上游的在途尝试数、最近的 TTFT/总延迟样本与健康

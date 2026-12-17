@@ -342,3 +342,50 @@ func TestDeleteServiceModelUnknownID(t *testing.T) {
 		t.Fatalf("delete unknown = %v, want ErrServiceModelNotFound", err)
 	}
 }
+
+// TestDeleteServiceModelReferencedAsTarget 覆盖「下游当上游」的引用保护：
+// downA 的候选边指向 downB 时删除 downB 必须拒绝（ServiceModelTargetRefsError），
+// 该行及其出边不被改动；detach 边后删除成功。
+func TestDeleteServiceModelReferencedAsTarget(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+
+	downB := mustCreateServiceModel(t, store, "referenced-down-b")
+	downA := mustCreateServiceModel(t, store, "referencing-down-a")
+	up := mustCreateProviderModel(t, store, "referenced-up")
+	if err := store.CreateAIModelTarget(ctx, &model.AIModelTarget{
+		RouterID: downB.ID, UpstreamID: up.ID, Enabled: true,
+	}); err != nil {
+		t.Fatalf("create target: %v", err)
+	}
+	edge := &model.AIModelTarget{
+		RouterID: downA.ID, UpstreamID: downB.ID, Enabled: true,
+	}
+	if err := store.CreateAIModelTarget(ctx, edge); err != nil {
+		t.Fatalf("create referencing target: %v", err)
+	}
+
+	err := store.DeleteServiceModel(ctx, downB.ID)
+	var refErr *model.ServiceModelTargetRefsError
+	if !errors.As(err, &refErr) || refErr.Count != 1 {
+		t.Fatalf("DeleteServiceModel(downB) = %v, want ServiceModelTargetRefsError{1}", err)
+	}
+	// 拒绝时事务回滚：downB 仍在，其出边也未被删。
+	if _, err := store.GetServiceModel(ctx, downB.ID); err != nil {
+		t.Fatalf("downB must survive a refused delete: %v", err)
+	}
+	if rows, err := store.ListAIModelTargets(ctx, downB.ID); err != nil || len(rows) != 1 {
+		t.Fatalf("downB targets after refused delete = %d, err %v, want 1", len(rows), err)
+	}
+
+	// detach 引用边后删除成功。
+	if err := store.DeleteAIModelTarget(ctx, edge.ID); err != nil {
+		t.Fatalf("detach target: %v", err)
+	}
+	if err := store.DeleteServiceModel(ctx, downB.ID); err != nil {
+		t.Fatalf("DeleteServiceModel after detach: %v", err)
+	}
+	if _, err := store.GetServiceModel(ctx, downB.ID); !model.IsNotFound(err) {
+		t.Fatalf("downB after delete = %v, want not found", err)
+	}
+}

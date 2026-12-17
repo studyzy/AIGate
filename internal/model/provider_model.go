@@ -251,14 +251,30 @@ var ErrServiceModelNotFound = errors.New("service model not found")
 //
 // 为什么级联而不是拒绝：这些行都是「从属于该下游名」的附属数据（候选边、可见性、限流、
 // 护栏作用域），下游名消失后它们没有任何独立意义，留着只会变成幽灵引用。
-// 反过来，上游模型（provider model）仍被手工候选边引用时删除必须拒绝（见
-// DeleteProviderModel / ProviderModelTargetRefsError），因为上游是独立实体、可能同时服务多个下游名。
+// 反过来，该下游行若作为其他路由的候选目标（incoming 边，即「下游当上游」），删除必须拒绝
+// （见 ServiceModelTargetRefsError）：这些边属于别的路由的配置，静默删掉等于改了别人的路由，
+// 悬空边还会在 ID 复用后指向无关的行。与 DeleteProviderModel 的引用保护同一口径。
 //
 // 历史用量行（llm_usage_logs / daily_usage_summaries）刻意保留：它们是账，不随配置删除。
 func (s *Store) DeleteServiceModel(ctx context.Context, id uint) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// 只删除以该下游行为 router 的边；指向该行的 upstream 边（「下游当上游」）
-		// 属于其他路由的配置，随行删除后成为悬空边，由数据面 JOIN 的 enabled 过滤挡掉。
+		// 指向该行的 upstream 边（「下游当上游」）属于其他路由的配置：有则拒绝删除，
+		// 由管理员先 detach（拒绝时事务回滚，该行引用的出边等也不会被改动）。
+		// 只对 down 行做此保护：up 行有自己的自动服务模型边（upstream_id 指向它），
+		// 传错 kind 的 up id 必须仍按「不是下游模型」返回 not found。
+		var rows []AIModel
+		if err := tx.Where("id = ? AND model_type = ?", id, AIModelKindDown).Limit(1).Find(&rows).Error; err != nil {
+			return fmt.Errorf("load service model: %w", err)
+		}
+		if len(rows) > 0 {
+			var refs int64
+			if err := tx.Model(&AIModelTarget{}).Where("upstream_id = ?", id).Count(&refs).Error; err != nil {
+				return fmt.Errorf("count service model targets: %w", err)
+			}
+			if refs > 0 {
+				return &ServiceModelTargetRefsError{Count: refs}
+			}
+		}
 		if err := tx.Where("router_id = ?", id).Delete(&AIModelTarget{}).Error; err != nil {
 			return fmt.Errorf("delete service model targets: %w", err)
 		}

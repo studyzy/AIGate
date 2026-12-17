@@ -365,6 +365,41 @@ func TestPreviewDecisionOnlyServiceModel(t *testing.T) {
 	}
 }
 
+// TestPreviewResolvesDownCandidate 覆盖预览与数据面一致的递归解析：
+// svc 的候选是 down 行（downB → upP）时，预览报告最终 up 的 provider_model_id / model_id，
+// 而不是 down 行的空 model_id；Cause 是外层策略的判定原因，内层原因记在 Detail["down_cause"]。
+func TestPreviewResolvesDownCandidate(t *testing.T) {
+	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
+	up := mustCreateProviderModel(t, e.store, newProviderModel("final-up-model", e.upstream.URL))
+
+	downB := mustCreateDown(t, e.store, "down-b")
+	mustAddTarget(t, e.store, downB.ID, up.ID, 0)
+	svc := mustCreateDown(t, e.store, "svc-a")
+	mustAddTarget(t, e.store, svc.ID, downB.ID, 0)
+	key, _ := mustCreateKey(t, e.store, e.user.ID, 0)
+	mustBindServiceModels(t, e.store, key.ID, svc.ID)
+
+	h := proxy.NewHandler(e.store, e.usage, 429)
+	out, err := h.Preview(ctx(), svc.ID, key.ID, map[string]any{
+		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("Preview: %v", err)
+	}
+	if out.ServiceModelID != svc.ID || out.Strategy != "simple-shuffle" {
+		t.Fatalf("Preview = %+v, want service_model_id=%d simple-shuffle", out, svc.ID)
+	}
+	if out.ProviderModelID != up.ID || out.ModelID != "final-up-model" || out.ModelName != "name-final-up-model" {
+		t.Fatalf("Preview = %+v, want final up row %d / final-up-model", out, up.ID)
+	}
+	if out.Cause != "single_candidate" {
+		t.Fatalf("Cause = %q, want outer single_candidate", out.Cause)
+	}
+	if out.Detail["down_cause"] != "single_candidate" {
+		t.Fatalf("Detail = %+v, want down_cause=single_candidate", out.Detail)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // 递归解析（down 候选 → 二次路由）
 // ---------------------------------------------------------------------------
@@ -412,6 +447,39 @@ func TestResolveRecursiveDownCandidate(t *testing.T) {
 	}
 	if !strings.Contains(body, `"model":"down-a"`) {
 		t.Fatalf("response body must echo the outermost downstream name down-a: %s", body)
+	}
+}
+
+// TestResolveDownCandidateKeepsOuterCause：down 候选递归解析命中后，
+// 路由器层报告的 cause 仍是外层 hop 的判定原因（single_candidate），不被内层覆盖；
+// 内层原因单独保留在 Detail["down_cause"]。多跳 downA → downB → upP 时，
+// Preview 暴露外层 cause 与 Detail["down_cause"]。
+func TestResolveDownCandidateKeepsOuterCause(t *testing.T) {
+	e := newEnv(t, respondConstantJSON(http.StatusOK, okChatBody))
+	up := mustCreateProviderModel(t, e.store, newProviderModel("final-up-model", e.upstream.URL))
+
+	downB := mustCreateDown(t, e.store, "down-b")
+	mustAddTarget(t, e.store, downB.ID, up.ID, 0)
+	downA := mustCreateDown(t, e.store, "down-a")
+	mustAddTarget(t, e.store, downA.ID, downB.ID, 0)
+	key, _ := mustCreateKey(t, e.store, e.user.ID, 0)
+	mustBindServiceModels(t, e.store, key.ID, downA.ID)
+
+	h := proxy.NewHandler(e.store, e.usage, 429)
+	out, err := h.Preview(ctx(), downA.ID, key.ID, map[string]any{
+		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("Preview: %v", err)
+	}
+	if out.ProviderModelID != up.ID || out.ModelID != "final-up-model" {
+		t.Fatalf("Preview = %+v, want final up %d / final-up-model", out, up.ID)
+	}
+	if out.Cause != "single_candidate" {
+		t.Fatalf("router cause = %q, want outer single_candidate", out.Cause)
+	}
+	if out.Detail["down_cause"] != "single_candidate" {
+		t.Fatalf("Detail = %+v, want inner cause recorded in down_cause", out.Detail)
 	}
 }
 

@@ -298,6 +298,13 @@ func (e *ProviderModelTargetRefsError) Error() string {
 	return fmt.Sprintf("provider model is referenced by %d service model target(s)", e.Count)
 }
 
+// ServiceModelTargetRefsError 表示下游模型仍被其他路由作为候选目标（incoming 边）引用，拒绝删除。
+type ServiceModelTargetRefsError struct{ Count int64 }
+
+func (e *ServiceModelTargetRefsError) Error() string {
+	return fmt.Sprintf("service model is a target of %d service model(s)", e.Count)
+}
+
 // CreateProviderModelWithAutoServiceModel 单事务内创建上游行、补零值并 ensure 自动路由实例。
 func (s *Store) CreateProviderModelWithAutoServiceModel(
 	ctx context.Context, m *AIModel, zeroPatch map[string]any,

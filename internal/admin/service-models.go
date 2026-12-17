@@ -660,6 +660,12 @@ func applyServiceModelValidation(ctx context.Context, m *model.AIModel) string {
 
 // writeServiceModelError 把 model 层错误映射成 HTTP 响应。
 func writeServiceModelError(w http.ResponseWriter, err error) {
+	var refErr *model.ServiceModelTargetRefsError
+	if errors.As(err, &refErr) {
+		httpx.WriteError(w, http.StatusConflict,
+			fmt.Sprintf("this service model is a target of %d service model(s); detach it before deleting", refErr.Count))
+		return
+	}
 	switch {
 	case errors.Is(err, model.ErrServiceModelNotFound), errors.Is(err, model.ErrNotDownstreamModel):
 		httpx.WriteError(w, http.StatusNotFound, "service model not found")

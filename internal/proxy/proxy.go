@@ -725,6 +725,34 @@ func (h *Handler) resolveRouter(
 
 	// 顺延顺序为「选中目标优先 + 候选集其余按 (priority, upstream_id)」。
 	// down 候选与 up 候选在同一条候选集内比较时，用 candidateKey 判等（down 的键是 down:<id>）。
+	order := candidateOrder(candidates, chosen)
+	res, innerCause, rerr := h.resolveCandidateOrder(ctx, key, reqBody, kind, router, depth, path, order)
+	if rerr != nil {
+		return nil, "", rerr
+	}
+	if innerCause != "" {
+		if result.Detail == nil {
+			result.Detail = make(map[string]any, 1)
+		}
+		result.Detail["down_cause"] = string(innerCause)
+	}
+	res.ServiceModelID = router.ID
+	res.ServiceModelName = router.Name
+	// 候选集只登记最外层 router 的候选：内层候选集属于递归下来的那个 down 模型，
+	// 不能覆盖掉外层 fallback / 限流预留使用的候选集。
+	if depth == 0 {
+		res.Candidates = candidates
+	}
+
+	slog.Debug("service model routing decision",
+		"key_id", key.ID, "service_model_id", router.ID, "provider_model_id", res.ProviderModelID,
+		"cause", result.Cause, "down_cause", string(innerCause), "model", res.ModelID, "depth", depth)
+	return res, autoCause(result.Cause), nil
+}
+
+// candidateOrder 返回候选的顺延顺序：选中目标优先，其余按候选集原序（priority, upstream_id）。
+// down 候选与 up 候选在同一条候选集内比较时，用 candidateKey 判等（down 的键是 down:<id>）。
+func candidateOrder(candidates []model.Candidate, chosen model.Candidate) []model.Candidate {
 	order := make([]model.Candidate, 0, len(candidates))
 	order = append(order, chosen)
 	for _, c := range candidates {
@@ -732,7 +760,23 @@ func (h *Handler) resolveRouter(
 			order = append(order, c)
 		}
 	}
-	var res *model.Resolved
+	return order
+}
+
+// resolveCandidateOrder 沿顺延顺序装配目标：up 候选经 ResolveUpstreamByID；down 候选先查环与
+// 深度守卫，再以该 down 行为 router 递归解析（只看 global 作用域），返回最终 up 目标。
+// 凭据不可用或子路由无可解析目标时顺延下一候选；环、超深与加载失败直接返回错误。
+// innerCause 是递归层的判定原因（仅 down 候选命中时非空），不覆盖调用方本层策略的 cause。
+func (h *Handler) resolveCandidateOrder(
+	ctx context.Context,
+	key *model.APIKey,
+	reqBody map[string]any,
+	kind IngressKind,
+	router *model.AIModel,
+	depth int,
+	path map[uint]bool,
+	order []model.Candidate,
+) (*model.Resolved, autoCause, error) {
 	for _, c := range order {
 		if c.IsDownstream {
 			if path[c.DownstreamID] {
@@ -754,9 +798,7 @@ func (h *Handler) resolveRouter(
 			next[down.ID] = true
 			subRes, subCause, rerr := h.resolveRouter(ctx, key, reqBody, kind, down, depth+1, next)
 			if rerr == nil {
-				res = subRes
-				result.Cause = string(subCause)
-				break
+				return subRes, subCause, nil
 			}
 			if errors.Is(rerr, model.ErrCredentialUnavailable) || errors.Is(rerr, model.ErrNoUsableTarget) {
 				// 子 down 候选无可解析目标（全部禁用/被过滤）与凭据不可用同口径：跳过它看外层下一候选。
@@ -768,8 +810,7 @@ func (h *Handler) resolveRouter(
 		}
 		candidateRes, rerr := h.store.ResolveUpstreamByID(ctx, c.ProviderModelID)
 		if rerr == nil {
-			res = candidateRes
-			break
+			return candidateRes, "", nil
 		}
 		if errors.Is(rerr, model.ErrCredentialUnavailable) {
 			slog.Warn("candidate credential unavailable, advancing to next candidate",
@@ -780,23 +821,9 @@ func (h *Handler) resolveRouter(
 			"error", rerr, "service_model_id", router.ID, "provider_model_id", c.ProviderModelID)
 		return nil, "", rerr
 	}
-	if res == nil {
-		slog.Error("all routing candidates have unavailable credentials",
-			"service_model_id", router.ID, "key_id", key.ID)
-		return nil, "", model.ErrCredentialUnavailable
-	}
-	res.ServiceModelID = router.ID
-	res.ServiceModelName = router.Name
-	// 候选集只登记最外层 router 的候选：内层候选集属于递归下来的那个 down 模型，
-	// 不能覆盖掉外层 fallback / 限流预留使用的候选集。
-	if depth == 0 {
-		res.Candidates = candidates
-	}
-
-	slog.Debug("service model routing decision",
-		"key_id", key.ID, "service_model_id", router.ID, "provider_model_id", res.ProviderModelID,
-		"cause", result.Cause, "model", res.ModelID, "depth", depth)
-	return res, autoCause(result.Cause), nil
+	slog.Error("all routing candidates have unavailable credentials",
+		"service_model_id", router.ID, "key_id", key.ID)
+	return nil, "", model.ErrCredentialUnavailable
 }
 
 // checkQuota 做配额检查；超限时已写出错误响应并返回 false。

@@ -37,6 +37,10 @@ const decisionQuestionName = "auto"
 const autoRoutedHeader = "X-AIGate-Routed-Model"
 
 // autoCause 是一次路由的判定原因，用于日志与排障。
+//
+// 多跳递归（down 候选 → 子路由 → … → up）时，路由器层报告的 cause 始终是最外层 hop 的
+// 判定原因（本层策略的结论）；被递归的子 hop 的 cause（内层原因）不覆盖它，另行记在
+// 解析结果的 Detail["down_cause"]（预览接口原样回传）与日志的 down_cause 字段。
 type autoCause string
 
 const (

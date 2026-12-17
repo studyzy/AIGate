@@ -119,7 +119,7 @@ specific matching scope tier, `key` > `user` > `group` > `global`; the selected 
 chosen by the service model's `routing_strategy` / `routing_strategy_args` (built-ins:
 `decision`, `simple-shuffle`, `least-busy`, `latency-based`, `usage-based` and `cost-based`;
 see §3.11). Ties and any strategy error fall back to the first candidate ordered by
-`(priority, provider_model_id)`. Within one scope tier, priority is only an ordering hint,
+`(priority, upstream_id)`. Within one scope tier, priority is only an ordering hint,
 not a hard tier or a uniqueness constraint, so several upstreams may share a priority. The
 candidate set is also the fallback chain: when an
 upstream fails after retries and the selected upstream's `compat_options.fallback` is `on`,
@@ -618,7 +618,7 @@ A model's `compat_options` (see §3.1 `POST /admin/provider-models`) adapts `/v1
 | `repair_history` | bool | `openai-responses` models: repair history before passthrough — drop item ids in foreign formats or with a prefix that does not match the item type (strict upstreams reject them after a mid-session model switch), repair or drop malformed tool arguments, rename duplicate `call_id`s, drop `__unknown_tool__` placeholder calls and unwrap serialized `[{type=text, text=…}]` assistant text. The `messages` route always applies these repairs and also drops unpaired calls/results. |
 | `max_retries` | integer | Every data-plane route: retries (0–5, backoff 1 s then 3 s) on connection errors, `429`, `5xx` and `529` **before any byte reaches the client**. Request bodies are replayed; abandoned response bodies are drained and closed. `4xx` is never retried. |
 | `stream_idle_timeout_seconds` | integer | `messages` route: longest silence between upstream SSE events (0–3600, `0` = unlimited); on timeout the stream ends with `response.failed`. |
-| `fallback` | string | `off` (default) or `on`. When `on`, a request that still fails after `max_retries` is retried against the next candidate in the **same downstream service model's candidate set** (ordered by `(priority, provider_model_id)`, excluding the one already tried), the candidate set being the most specific matching scope tier's edges. Only happens **before the first byte is written**; `4xx` never falls back; a target whose `context_window` cannot hold the same history is skipped. The upstream actually used is in the `X-AIGate-Fallback-Model` response header, and `X-AIGate-Routed-Model` is updated to it. |
+| `fallback` | string | `off` (default) or `on`. When `on`, a request that still fails after `max_retries` is retried against the next candidate in the **same downstream service model's candidate set** (ordered by `(priority, upstream_id)`, excluding the one already tried), the candidate set being the most specific matching scope tier's edges. Only happens **before the first byte is written**; `4xx` never falls back; a target whose `context_window` cannot hold the same history is skipped. The upstream actually used is in the `X-AIGate-Fallback-Model` response header, and `X-AIGate-Routed-Model` is updated to it. |
 | `breaker_threshold` | integer | Open a per-model circuit breaker after this many consecutive availability failures **within a 60 s window** (0–100, `0` = disabled). While open, the model is skipped entirely — including as a fallback target. The counter is cleared by a success, by a failure more than 60 s after the previous one, and by the cooldown elapsing (so a model that fails twice a day is never tripped, and an upstream that stays down still gets a probe after its cooldown). |
 | `breaker_cooldown_seconds` | integer | How long the breaker stays open (0–3600, default 30 when `breaker_threshold` is set). Requires `breaker_threshold`. |
 
@@ -2596,7 +2596,7 @@ auto-created instances look like ordinary service models in the response.
 | `PUT /admin/service-models/{id}` | Partial update; absent fields unchanged. Strategy config is re-validated; normalised config is written back. |
 | `DELETE /admin/service-models/{id}` | Delete: `204`. In the same transaction clears its target edges, key bindings and `guardrail_bindings.scope=model` bindings. |
 | `GET /admin/service-models/strategies` | Available strategies and their config fields: `{"strategies": [...]}`. `503` when the data plane is not wired. |
-| `POST /admin/service-models/{id}/preview` | Run this service model's strategy for a real key without sending a forwarding request: `{"api_key_id", "request": {...}}` → `{"service_model_id", "strategy", "provider_model_id", "model_id", "model_name", "cause", "detail"}`. `cause` is one of `single_candidate` / `short_circuit` / `llm_classifier` / `simple_shuffle` / `least_busy` / `latency_based` / `usage_based` / `cost_based` / `first_candidate` (`first_candidate`: the strategy produced no usable answer, so the first candidate by `(priority, provider_model_id)` is used). For the `decision` strategy this really calls the decision model. |
+| `POST /admin/service-models/{id}/preview` | Run this service model's strategy for a real key without sending a forwarding request: `{"api_key_id", "request": {...}}` → `{"service_model_id", "strategy", "provider_model_id", "model_id", "model_name", "cause", "detail"}`. `cause` is one of `single_candidate` / `short_circuit` / `llm_classifier` / `simple_shuffle` / `least_busy` / `latency_based` / `usage_based` / `cost_based` / `first_candidate` (`first_candidate`: the strategy produced no usable answer, so the first candidate by `(priority, upstream_id)` is used). For the `decision` strategy this really calls the decision model. |
 | `GET /admin/service-models/{id}/targets` | List edges: `{"targets": [...]}`. |
 | `POST /admin/service-models/{id}/targets` | Create an edge: `{"provider_model_id", "scope", "scope_id", "priority", "enabled"}` → `201`. `provider_model_id` may reference an `up` row or another `down` row (`ai_model.id`). Duplicate four-tuple → `409 this upstream model is already a target in the same scope`; unknown `provider_model_id` → `400 upstream model N not found`. |
 | `PUT /admin/service-models/{id}/targets/{target_id}` | Partial update of an edge owned by service model `{id}`; a target belonging to another service model yields `404 target not found`. |
@@ -2666,7 +2666,7 @@ first and return `single_candidate` only when exactly one eligible candidate rem
 candidate that is over its upstream limit is filtered out and the request falls through to
 `first_candidate`. If a strategy cannot produce a usable answer (including all candidates being
 over their upstream limits, or a decision-model failure), the gateway falls back to the first
-candidate by `(priority, provider_model_id)` with cause `first_candidate`.
+candidate by `(priority, upstream_id)` with cause `first_candidate`.
 
 **Runtime metrics and cooldown.** Runtime-aware strategies also read per-upstream inflight
 attempts, recent TTFT/total latency samples and health cooldown, merged with the current-window
