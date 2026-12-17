@@ -41,7 +41,7 @@ export function modelConfigInconsistent(rows: ProviderModel[]): boolean {
   if (rows.length < 2) return false;
   const sig = (r: ProviderModel) =>
     stableStringify([
-      r.model_name, r.model_type, r.billing_mode, r.quota_day, r.currency,
+      r.model_name, r.protocol_type, r.billing_mode, r.quota_day, r.currency,
       r.enable_peak_pricing, r.use_upstream_cost, r.context_window, r.max_output_tokens,
       r.supports_image, r.effort_levels, r.custom_http_headers ?? null, r.compat_options ?? {},
     ]);

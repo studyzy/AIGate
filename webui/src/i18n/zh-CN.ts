@@ -84,7 +84,7 @@ export const zhCN: Record<MessageKey, string> = {
   "strategy.decision.title": "决策模型路由",
   "strategy.decision.description": "由决策模型判断哪个候选最便宜且仍能处理该请求。",
   "strategy.decision.field.decision_model_id.title": "决策模型",
-  "strategy.decision.field.decision_model_id.description": "model_type 为决策协议的 provider_models 行。",
+  "strategy.decision.field.decision_model_id.description": "protocol_type 为决策协议的 ai_model 行。",
   "strategy.decision.field.max_candidates.title": "最大候选数",
   "strategy.decision.field.max_candidates.description": "超过该数量的候选按价格升序截断。",
   "strategy.decision.field.short_circuit_enabled.title": "简单请求短路",

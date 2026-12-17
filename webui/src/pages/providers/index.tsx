@@ -186,7 +186,7 @@ export function ProvidersPage() {
                     <span className="min-w-0">
                       <span className="block truncate text-sm font-medium">{group.key || t("provider.unnamed")}</span>
                       <span className="block truncate text-xs text-slate-500">
-                        {[...new Set(group.models.map((m) => m.model_type))].join(", ")}
+                        {[...new Set(group.models.map((m) => m.protocol_type))].join(", ")}
                       </span>
                     </span>
                   </button>

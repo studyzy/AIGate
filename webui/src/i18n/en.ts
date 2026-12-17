@@ -83,7 +83,7 @@ export const en = {
   "strategy.decision.title": "Decision model routing",
   "strategy.decision.description": "Asks a decision model which candidate is the cheapest that can still handle the request.",
   "strategy.decision.field.decision_model_id.title": "Decision model",
-  "strategy.decision.field.decision_model_id.description": "A provider_models row whose model_type is a decision protocol.",
+  "strategy.decision.field.decision_model_id.description": "An ai_model row whose protocol_type is a decision protocol.",
   "strategy.decision.field.max_candidates.title": "Max candidates",
   "strategy.decision.field.max_candidates.description": "Candidates beyond this are truncated by ascending price.",
   "strategy.decision.field.short_circuit_enabled.title": "Short-circuit simple requests",

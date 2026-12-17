@@ -72,7 +72,7 @@ function makeModel(overrides: Partial<ProviderModel> = {}): ProviderModel {
     model_name: "Mock",
     url: "http://127.0.0.1:19090/v1",
     credential_id: 1,
-    model_type: "openai-completions",
+    protocol_type: "openai-completions",
     billing_mode: "per_token",
     custom_http_headers: null,
     quota_day: 0,

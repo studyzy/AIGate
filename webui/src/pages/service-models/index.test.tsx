@@ -44,7 +44,7 @@ const UPSTREAM: ProviderModel = {
   model_name: "GPT-4o snapshot",
   url: "https://api.openai.com/v1",
   credential_id: 1,
-  model_type: "openai-completions",
+  protocol_type: "openai-completions",
   billing_mode: "per_token",
   custom_http_headers: null,
   quota_day: 0,

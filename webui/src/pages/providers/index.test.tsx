@@ -34,7 +34,7 @@ function row(over: Partial<ProviderModel>): ProviderModel {
     model_name: "GPT-4o",
     url: "http://up/v1",
     credential_id: 1,
-    model_type: "openai-completions",
+    protocol_type: "openai-completions",
     billing_mode: "per_token",
     custom_http_headers: null,
     compat_options: {},
