@@ -40,10 +40,15 @@ affected tables) and SQLite picks the schema up through AutoMigrate.
 - **WebUI model-service page.** Row actions split into Routing settings / Preview / Edit /
   Delete; the Routing settings drawer combines strategy, params and candidate edges, the Edit
   drawer keeps basic info + capabilities only, the new model-service drawer configures
-  everything in one form, and the preview diagram shows candidate upstream instances → routing
-  strategy + params → downstream model. Strategy args get a visual editor (weight rows, a
-  decision-model dropdown), and the decision-routing candidate picker selects downstream
-  models directly.
+  everything in one form. Strategy args get a visual editor: `simple-shuffle` `weights` is a
+  row editor (upstream picker over all `/admin/provider-models` rows + weight 1..10000;
+  out-of-range rows are dropped) and `decision_model_id` is a dropdown of decision-protocol
+  upstream rows (`kind !== "down"` and `protocol_type` in `openai-decisions`/`systemone`, with
+  an empty-state hint). The candidate-edge picker still lists upstream rows only (targets may
+  reference a `down` row via the API, resolved recursively by the data plane). The preview
+  diagram shows candidate upstream cards → hit strategy + params → downstream model, with
+  cause + `#provider_model_id` in the result strip, no selected-card styling, and
+  loading/error/empty states for the candidate edges.
 
 ### Added
 

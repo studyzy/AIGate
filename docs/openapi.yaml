@@ -2119,7 +2119,7 @@ paths:
         仍被 MCP 服务器引用时返回 409，文案
         `credential is referenced by %d mcp server(s); detach them before deleting`；
         仍被上游模型（`ai_model.credential_id`，`model_type='up'` 行）引用时返回 409
-        `credential is referenced by %d model(s); detach them before deleting`（`ai_model.credential_id`，`model_type='up'` 行）。需先解除引用。
+        `credential is referenced by %d model(s); detach them before deleting`。需先解除引用。
       security:
         - bearerAuth: []
       responses:

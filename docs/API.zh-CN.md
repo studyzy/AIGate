@@ -125,8 +125,8 @@ Tencent Cloud AIGate 是自托管的 LLM API 网关。对外提供五个层面�
 
 一条候选边可以指向 `up` 行（直接转发目标），**也可以指向另一条 `down` 行**（递归路由）：该
 `down` 候选按它自己的路由策略与候选边再解析一次。递归口径：当前路径上重复出现某个 router 时
-返回 `400 routing loop detected`；相对请求的下游名嵌套超过 4 层时返回
-`400 routing depth limit exceeded`。递归跳转只考虑 `global` 作用域边（`down` 候选的
+返回 `400 routing loop detected`；相对请求的下游名嵌套**超过 4 层**（more than 4 nested
+levels）时返回 `400 routing depth limit exceeded`。递归跳转只考虑 `global` 作用域边（`down` 候选的
 key / user / group 档不再重新评估，因为请求密钥并未绑定那个下游名）；密钥仍必须绑定**请求的**
 服务模型（否则 `model not allowed for this key`）。fallback 链走到 `down` 候选时同样递归解析。
 响应体与 `Resolved` 身份字段保留**最外层**请求的下游名，`X-AIGate-Routed-Model` 报最终选中的
@@ -218,6 +218,8 @@ curl http://127.0.0.1:8080/v1/chat/completions \
 | 400 | `model not allowed for this key` | 下游名存在且启用，但该密钥未绑定它。 |
 | 400 | `no available upstream model for this model` | 最具体作用域档内无可用候选（如该档上游全停用）。不降档到更宽作用域。 |
 | 400 | `routing strategy is not available` | 下游名的 `routing_strategy` 未注册（配置错误）。 |
+| 400 | `routing loop detected` | `down` 候选重新进入当前解析路径上的 router。 |
+| 400 | `routing depth limit exceeded` | 相对请求的下游名递归嵌套超过 4 层。 |
 | 429 / 403 | `Global token quota exceeded` / `Model daily token quota exceeded` / `User token quota exceeded` / `Key token quota exceeded` | 配额校验拒绝请求。状态码取 `-quota-exceeded-status`（默认 `429`），并带 `Retry-After` 头。响应体还标出计量口径：`unit`（`token` / `cost`），金额规则另带 `currency` —— 见 §3.10。 |
 | 429 | `Key rate limit exceeded (rpm\|tpm)` / `Key model rate limit exceeded (rpm\|tpm)` / `Upstream model rate limit exceeded` | 限流桶已满。恒为 `429` 并带 `Retry-After`（秒，≥ 1），与 `-quota-exceeded-status` 无关；见下文「429 限流」。 |
 | 500 | `internal server error` | 模型解析失败（数据库错误），或所有候选的凭据都缺失/禁用/解密失败。 |

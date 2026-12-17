@@ -226,6 +226,8 @@ The response uses `Content-Type: text/event-stream` with `Cache-Control: no-cach
 | 400 | `model not allowed for this key` | The service model exists and is enabled, but the key is not bound to it. |
 | 400 | `no available upstream model for this model` | No usable candidate in the most specific scope tier (e.g. all its upstreams are disabled). Never falls back to a wider tier. |
 | 400 | `routing strategy is not available` | The service model's `routing_strategy` names no registered strategy (configuration error). |
+| 400 | `routing loop detected` | A `down` candidate re-enters a router already on the current resolution path. |
+| 400 | `routing depth limit exceeded` | Recursive resolution exceeds 4 nested levels under the requested router. |
 | 429 / 403 | `Global token quota exceeded` / `Model daily token quota exceeded` / `User token quota exceeded` / `Key token quota exceeded` | A quota check rejected the request. The status is `-quota-exceeded-status` (default `429`) and a `Retry-After` header is set. The body also names the measurement: `unit` (`token` or `cost`) and, for cost rules, `currency` — see §3.10. |
 | 429 | `Key rate limit exceeded (rpm\|tpm)` / `Key model rate limit exceeded (rpm\|tpm)` / `Upstream model rate limit exceeded` | A rate limit bucket is full. Always `429` with `Retry-After` (seconds, ≥ 1), unrelated to `-quota-exceeded-status`; see "429 rate limiting" below. |
 | 500 | `internal server error` | Failed to resolve the model (database error), or every candidate's credential is missing/disabled/undecryptable. |

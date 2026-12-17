@@ -45,18 +45,21 @@ mysql -h 127.0.0.1 -P 3306 -u root \
 mysql -h 127.0.0.1 -P 3306 -u root aigate < sql/init.sql
 ```
 
-`sql/init.sql` creates every table (26 tables: `users`, `provider_models`,
+`sql/init.sql` creates every table (25 tables: `users`, `ai_model`,
 `api_keys`, `llm_usage_logs`, `daily_usage_summaries`, `user_groups`,
 `settings`, `credentials`, `webhooks`, `webhook_deliveries`, `response_states`,
 `ai_model_prices`, `ai_model_price_rates`, `ai_model_price_corrections`,
-`billing_calendar`, `currency_rates`, `service_models`, `service_model_targets`,
+`billing_calendar`, `currency_rates`, `ai_model_targets`,
 `api_key_service_models`, `api_key_model_rate_limits`, `mcp_servers`,
 `api_key_mcp_servers`, `mcp_tool_calls`, `guardrails`, `guardrail_bindings`,
 `guardrail_runs`) and seeds the
 singleton `settings` row used for global defaults.
-`provider_models` holds upstream deployments, `service_models` the public
-downstream names, `service_model_targets` the routing edges and
-`api_key_service_models` key visibility; `api_key_model_rate_limits` holds the
+`ai_model` holds both kinds of model row, distinguished by `model_type` (`up`
+for upstream deployments, `down` for public downstream names); the protocol
+column is `protocol_type` (empty on `down` rows). `ai_model_targets` holds the
+routing edges (`router_id` = `down` row, `upstream_id` = `up` or `down` row) and
+`api_key_service_models` key visibility (column `model_id`);
+`api_key_model_rate_limits` holds the
 per-key, per-downstream-model rate limits; `ai_model_price_rates` holds extension
 rate rows and `ai_model_price_corrections` the price-correction audit. The three
 `mcp_*` tables are the MCP gateway's server registry, per-key grants and tool-call
@@ -192,9 +195,9 @@ groups are checked with no mixing:
 1. Key overall — `api_keys.rpm_limit` / `tpm_limit`.
 2. Key × downstream service model — `api_key_model_rate_limits`, exposed on the admin
    key API as `model_rpm_limit` / `model_tpm_limit` maps keyed by the downstream
-   `service_models.name`.
-3. Upstream provider model — `provider_models.rpm_limit` / `tpm_limit`, counted against
-   the `provider_model_id` actually selected.
+   `ai_model.name` (a `down` row).
+3. Upstream provider model — `ai_model.rpm_limit` / `tpm_limit` on the selected `up` row,
+   counted against the `provider_model_id` actually selected.
 
 `0` means unlimited (the default for every field). RPM is counted once per request and
 is never refunded; TPM reserves an input estimate plus an output reserve (default
@@ -255,7 +258,7 @@ per-instance only, alongside the in-process rate limiter.
 ## Secret encryption
 
 Two columns hold secrets: `credentials.secrets_json` (the upstream credentials; every
-`provider_models` row references one by `credential_id`) and `webhooks.secret`.
+upstream `ai_model` row references one by `credential_id`) and `webhooks.secret`.
 Model rows carry no key of their own. Both columns are covered by the same policy.
 
 | State | Behaviour |
@@ -526,8 +529,13 @@ on 0.3.0 or 0.4.0 schemas. **0.4.0 is fresh-install only** from 0.2.x/0.3.x — 
 `sql/init.sql`; the auto-service-model script below is the one that applies to a 0.4.0
 schema.
 
+> Historical note: at the time of this script the model schema was `provider_models` /
+> `service_models`. On the current (merged `ai_model`) release the only supported install
+> path is a fresh `sql/init.sql` (0.4.0+ fresh-install policy); the script below is kept for
+> its historical upgrade window only.
+
 ```bash
-mysql -u... -p dbname < sql/20261216-rate-limit.sql     # api_keys / provider_models rpm_limit + tpm_limit, api_key_model_rate_limits
+mysql -u... -p dbname < sql/20261216-rate-limit.sql     # (historical, pre-0.3.0) api_keys / provider_models rpm_limit + tpm_limit, api_key_model_rate_limits
 ```
 
 It is an **upgrade-only, non-idempotent** script (`ALTER TABLE ... ADD COLUMN` plus
@@ -537,6 +545,11 @@ columns/tables and rewrites no existing rows, so with no limits configured (all 
 unlimited) data-plane behaviour is unchanged.
 
 ### Auto service model schema upgrade (MySQL only; 0.4.0 schema → auto-service-model release)
+
+> Historical note: this script targets the 0.4.0 schema, whose model tables were
+> `provider_models` and `service_models` / `service_model_targets`. The current release
+> merges them into `ai_model` + `ai_model_targets`; import the current `sql/init.sql` on a
+> fresh database instead of running these incremental scripts.
 
 The auto-created service model feature adds `service_models.auto_key` (`CHAR(64) NULL` with
 unique key `uk_service_models_auto_key`), `service_model_targets.auto_created` (`TINYINT(1)
