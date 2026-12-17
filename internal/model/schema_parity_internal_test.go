@@ -30,8 +30,8 @@ import (
 const initSQLPath = "../../sql/init.sql"
 
 // TestInitSQLRenameIsComplete 断言表改名在 MySQL 建表脚本两侧都完成：
-// provider_models 必须存在、旧表名不得残留；只服务已删 BYOK 结构的两个列
-// （provider_models.api_key 与已退役的 BYOK 开关列）同样不得残留。
+// ai_model 必须存在、旧表名不得残留；只服务已删 BYOK 结构的两个列
+// （ai_model.api_key 与已退役的 BYOK 开关列）同样不得残留。
 //
 // 两张旧表与 settings 的 auto_router_* 列属 Task 12 的删除清单，
 // 其断言在 TestInitSQLDropsLegacyStructures（legacy_structure_internal_test.go）。
@@ -44,17 +44,17 @@ const initSQLPath = "../../sql/init.sql"
 func TestInitSQLRenameIsComplete(t *testing.T) {
 	tables := initSQLTables(t)
 
-	if _, ok := tables["provider_models"]; !ok {
-		t.Error("sql/init.sql 缺少表 provider_models")
+	if _, ok := tables["ai_model"]; !ok {
+		t.Error("sql/init.sql 缺少表 ai_model")
 	}
 	if _, ok := tables["ai"+"_models"]; ok {
-		t.Error("sql/init.sql 仍定义旧表 ai_models（应为 provider_models）") // renamed:asserts-absence
+		t.Error("sql/init.sql 仍定义旧表 ai_models（应为 ai_model）") // renamed:asserts-absence
 	}
 
 	// 已无读写者的两列：与 GORM 字段一起删除，保持双向精确比对。
 	for _, gone := range []struct{ table, column string }{
-		{"provider_models", "api_key"},
-		{"provider_models", "user_key_required"}, // renamed:asserts-absence
+		{"ai_model", "api_key"},
+		{"ai_model", "user_key_required"}, // renamed:asserts-absence
 	} {
 		cols, ok := tables[gone.table]
 		if !ok {
@@ -197,9 +197,8 @@ func TestInitSQLMatchesModels(t *testing.T) {
 // 下游实体表与计费快照表的唯一约束：表名 → 唯一键名 → 列集合。
 // TestInitSQLMatchesModels 只比对表与列、不解析 UNIQUE KEY，故在此单独钉住。
 var newTableUniqueKeys = map[string]map[string]map[string]bool{
-	"service_models": {
-		"uk_service_models_name_key": {"name_key": true},
-		"uk_service_models_auto_key": {"auto_key": true},
+	"ai_model": {
+		"uk_ai_model_auto_key": {"auto_key": true},
 	},
 	"api_key_service_models": {
 		"uk_api_key_service_model": {"api_key_id": true, "service_model_id": true},

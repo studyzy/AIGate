@@ -20,11 +20,11 @@ import (
 	"aigate/internal/model"
 )
 
-// TestProviderModelTableName 钉住上游模型的表名：GORM 默认按类型名复数化得到
-// provider_models，但显式 TableName 才是契约（sql/init.sql 与裸 SQL 都按它写）。
+// TestProviderModelTableName 钉住合并后单表的表名：GORM 默认按类型名复数化会得到另一个
+// 名字，但显式 TableName 才是契约（sql/init.sql 与裸 SQL 都按它写）。
 func TestProviderModelTableName(t *testing.T) {
-	if got := (model.ProviderModel{}).TableName(); got != "provider_models" {
-		t.Fatalf("ProviderModel.TableName() = %q, want provider_models", got)
+	if got := (model.AIModel{}).TableName(); got != "ai_model" {
+		t.Fatalf("AIModel.TableName() = %q, want ai_model", got)
 	}
 }
 
@@ -35,7 +35,7 @@ func TestProviderModelTableName(t *testing.T) {
 // 技术债并让「模型行不保存密钥」这一不变量在 schema 上不成立（列名见
 // schema_parity_internal_test.go 的 TestInitSQLRenameIsComplete）。
 func TestProviderModelHasNoSecretColumns(t *testing.T) {
-	typ := reflect.TypeOf(model.ProviderModel{})
+	typ := reflect.TypeOf(model.AIModel{})
 	for _, gone := range []string{"APIKey", "UserKeyRequired"} {
 		if _, ok := typ.FieldByName(gone); ok {
 			t.Errorf("ProviderModel still declares the removed field %q", gone)

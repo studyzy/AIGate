@@ -384,7 +384,7 @@ func TestDeleteProviderModelPrice_RejectsWhenUsed(t *testing.T) {
 func TestDeleteProviderModel_CascadesPrices(t *testing.T) {
 	s := newTestStore(t)
 	ctx := testCtx()
-	m := &model.ProviderModel{ModelID: "m", URL: "https://x", Currency: "CNY"}
+	m := &model.AIModel{ModelID: "m", URL: "https://x", Currency: "CNY"}
 	if err := s.CreateProviderModel(ctx, m); err != nil {
 		t.Fatal(err)
 	}
@@ -404,7 +404,7 @@ func TestDeleteProviderModel_CascadesPrices(t *testing.T) {
 func TestDeleteProviderModel_CascadesPricesWithReferencingUsage(t *testing.T) {
 	s, dsn := newTestStoreAt(t)
 	ctx := testCtx()
-	m := &model.ProviderModel{ModelID: "m", URL: "https://x", Currency: "CNY"}
+	m := &model.AIModel{ModelID: "m", URL: "https://x", Currency: "CNY"}
 	if err := s.CreateProviderModel(ctx, m); err != nil {
 		t.Fatal(err)
 	}
@@ -443,11 +443,11 @@ func TestDeleteProviderModel_CascadesPricesWithReferencingUsage(t *testing.T) {
 func TestDeleteProviderModel_CascadesRates(t *testing.T) {
 	s, dsn := newTestStoreAt(t)
 	ctx := testCtx()
-	m := &model.ProviderModel{ModelID: "m", URL: "https://x", Currency: "CNY"}
+	m := &model.AIModel{ModelID: "m", URL: "https://x", Currency: "CNY"}
 	if err := s.CreateProviderModel(ctx, m); err != nil {
 		t.Fatal(err)
 	}
-	other := &model.ProviderModel{ModelID: "other", URL: "https://x", Currency: "CNY"}
+	other := &model.AIModel{ModelID: "other", URL: "https://x", Currency: "CNY"}
 	if err := s.CreateProviderModel(ctx, other); err != nil {
 		t.Fatal(err)
 	}

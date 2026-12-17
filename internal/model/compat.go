@@ -277,7 +277,7 @@ func EncodeCompatOptions(o CompatOptions) (string, error) {
 }
 
 // GetCompatOptions 解析落库的兼容选项；历史行为一致起见，解析失败按零值处理并由写入侧保证合法。
-func (m ProviderModel) GetCompatOptions() CompatOptions {
+func (m AIModel) GetCompatOptions() CompatOptions {
 	o, err := ParseCompatOptions([]byte(m.CompatOptions))
 	if err != nil {
 		return CompatOptions{}

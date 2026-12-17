@@ -38,7 +38,7 @@ func TestCreateServiceModelNameKeyUnique(t *testing.T) {
 	store := newTestStore(t)
 	ctx := testCtx()
 
-	first := &model.ServiceModel{Name: "a/b", Enabled: true}
+	first := &model.AIModel{Name: "a/b", Enabled: true}
 	if err := store.CreateServiceModel(ctx, first); err != nil {
 		t.Fatalf("create service model %q: %v", first.Name, err)
 	}
@@ -46,7 +46,7 @@ func TestCreateServiceModelNameKeyUnique(t *testing.T) {
 		t.Fatalf("name_key = %q, want %q", first.NameKey, "a-b")
 	}
 	for _, name := range []string{"a-b", "A-B"} {
-		err := store.CreateServiceModel(ctx, &model.ServiceModel{Name: name, Enabled: true})
+		err := store.CreateServiceModel(ctx, &model.AIModel{Name: name, Enabled: true})
 		if !errors.Is(err, model.ErrNameKeyTaken) {
 			t.Errorf("create %q: err = %v, want ErrNameKeyTaken", name, err)
 		}
@@ -65,11 +65,11 @@ func TestUpdateServiceModelRecomputesNameKey(t *testing.T) {
 	store := newTestStore(t)
 	ctx := testCtx()
 
-	first := &model.ServiceModel{Name: "a/b", Enabled: true}
+	first := &model.AIModel{Name: "a/b", Enabled: true}
 	if err := store.CreateServiceModel(ctx, first); err != nil {
 		t.Fatalf("create first service model: %v", err)
 	}
-	second := &model.ServiceModel{Name: "other", Enabled: true}
+	second := &model.AIModel{Name: "other", Enabled: true}
 	if err := store.CreateServiceModel(ctx, second); err != nil {
 		t.Fatalf("create second service model: %v", err)
 	}
@@ -106,7 +106,7 @@ func TestTargetUniqueConstraint(t *testing.T) {
 	store := newTestStore(t)
 	ctx := testCtx()
 
-	svc := &model.ServiceModel{Name: "routed", Enabled: true}
+	svc := &model.AIModel{Name: "routed", Enabled: true}
 	if err := store.CreateServiceModel(ctx, svc); err != nil {
 		t.Fatalf("create service model: %v", err)
 	}
@@ -133,7 +133,7 @@ func TestCreateDisabledServiceModelAndTarget(t *testing.T) {
 	store := newTestStore(t)
 	ctx := testCtx()
 
-	svc := &model.ServiceModel{Name: "off", Enabled: false}
+	svc := &model.AIModel{Name: "off", Enabled: false}
 	if err := store.CreateServiceModel(ctx, svc); err != nil {
 		t.Fatalf("create disabled service model: %v", err)
 	}
@@ -167,7 +167,7 @@ func TestUpdateServiceModelFieldTypesAndNoMutation(t *testing.T) {
 	store := newTestStore(t)
 	ctx := testCtx()
 
-	svc := &model.ServiceModel{Name: "original", Enabled: true}
+	svc := &model.AIModel{Name: "original", Enabled: true}
 	if err := store.CreateServiceModel(ctx, svc); err != nil {
 		t.Fatalf("create service model: %v", err)
 	}
@@ -202,7 +202,7 @@ func TestUpdateServiceModelTargetFieldTypesAndNoMutation(t *testing.T) {
 	store := newTestStore(t)
 	ctx := testCtx()
 
-	svc := &model.ServiceModel{Name: "scoped", Enabled: true}
+	svc := &model.AIModel{Name: "scoped", Enabled: true}
 	if err := store.CreateServiceModel(ctx, svc); err != nil {
 		t.Fatalf("create service model: %v", err)
 	}
@@ -267,7 +267,7 @@ func TestDeleteServiceModelCascades(t *testing.T) {
 	owner := mustCreateUser(t, store, "cascade-owner")
 	up := mustCreateProviderModel(t, store, "cascade-up")
 
-	svc := &model.ServiceModel{Name: "Cascade-Downstream", Enabled: true, RoutingStrategy: "decision"}
+	svc := &model.AIModel{Name: "Cascade-Downstream", Enabled: true, RoutingStrategy: "decision"}
 	if err := store.CreateServiceModel(ctx, svc); err != nil {
 		t.Fatalf("create service model: %v", err)
 	}

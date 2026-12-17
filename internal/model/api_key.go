@@ -325,7 +325,7 @@ func (s *Store) ListKeyServiceModelBindings(
 	keyID uint,
 	onlyEnabled bool,
 ) ([]ServiceModelBindingInfo, error) {
-	q := s.db.WithContext(ctx).Model(&ServiceModel{}).
+	q := s.db.WithContext(ctx).Model(&AIModel{}).
 		Joins("JOIN api_key_service_models ON api_key_service_models.service_model_id = service_models.id").
 		Where("api_key_service_models.api_key_id = ?", keyID)
 	if onlyEnabled {
@@ -366,7 +366,7 @@ func (s *Store) LookupServiceModel(
 	ctx context.Context,
 	key *APIKey,
 	requested string,
-) (*ServiceModel, []Candidate, error) {
+) (*AIModel, []Candidate, error) {
 	requested = strings.TrimSpace(requested)
 	if requested == "" {
 		return nil, nil, ErrModelRequired
@@ -398,14 +398,14 @@ func (s *Store) LookupServiceModel(
 }
 
 // ListKeyServiceModels 列出密钥绑定的下游模型；onlyEnabled=true 时排除停用的下游名。
-func (s *Store) ListKeyServiceModels(ctx context.Context, keyID uint, onlyEnabled bool) ([]ServiceModel, error) {
-	q := s.db.WithContext(ctx).Model(&ServiceModel{}).
+func (s *Store) ListKeyServiceModels(ctx context.Context, keyID uint, onlyEnabled bool) ([]AIModel, error) {
+	q := s.db.WithContext(ctx).Model(&AIModel{}).
 		Joins("JOIN api_key_service_models ON api_key_service_models.service_model_id = service_models.id").
 		Where("api_key_service_models.api_key_id = ?", keyID)
 	if onlyEnabled {
 		q = q.Where("service_models.enabled = ?", true)
 	}
-	var rows []ServiceModel
+	var rows []AIModel
 	if err := q.Select("service_models.*").Order("service_models.id ASC").Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list key service models: %w", err)
 	}
@@ -414,7 +414,7 @@ func (s *Store) ListKeyServiceModels(ctx context.Context, keyID uint, onlyEnable
 
 // resolvedFromProviderModel 把命中的模型装配为转发目标，并实时解析上游鉴权密钥。
 // 密钥只经 CredentialID 取凭据首条 header 密钥；绑定行密钥与模型自身 api_key 均不参与。
-func (s *Store) resolvedFromProviderModel(ctx context.Context, m ProviderModel) (*Resolved, error) {
+func (s *Store) resolvedFromProviderModel(ctx context.Context, m AIModel) (*Resolved, error) {
 	apiKey, err := ResolveAPIKeyForModel(ctx, s, &m)
 	if err != nil {
 		return nil, err
@@ -424,7 +424,7 @@ func (s *Store) resolvedFromProviderModel(ctx context.Context, m ProviderModel) 
 		ModelID:           m.ModelID,
 		ModelName:         m.ModelName,
 		Provider:          m.Provider,
-		ModelType:         m.ModelType,
+		ModelType:         m.ProtocolType,
 		BillingMode:       m.BillingMode,
 		URL:               m.URL,
 		APIKey:            apiKey,
@@ -457,7 +457,7 @@ func (s *Store) ListKeyServiceModelBindingsByKeyIDs(
 	if len(keyIDs) == 0 {
 		return out, nil
 	}
-	q := s.db.WithContext(ctx).Model(&ServiceModel{}).
+	q := s.db.WithContext(ctx).Model(&AIModel{}).
 		Joins("JOIN api_key_service_models ON api_key_service_models.service_model_id = service_models.id").
 		Where("api_key_service_models.api_key_id IN ?", keyIDs)
 	if onlyEnabled {

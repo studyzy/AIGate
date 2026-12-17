@@ -172,13 +172,13 @@ func TestCreateProviderModelHasNoSecretColumn(t *testing.T) {
 	ctx := testCtx()
 	withMasterKey(t, testMasterKey)
 
-	m := &model.ProviderModel{
-		Provider:  "test-provider",
-		ModelID:   "no-secret-model",
-		URL:       "https://upstream.test/v1",
-		ModelType: model.ModelTypeOpenAI,
-		QuotaDay:  -1,
-		Enabled:   true,
+	m := &model.AIModel{
+		Provider:     "test-provider",
+		ModelID:      "no-secret-model",
+		URL:          "https://upstream.test/v1",
+		ProtocolType: model.ModelTypeOpenAI,
+		QuotaDay:     -1,
+		Enabled:      true,
 	}
 	if err := store.CreateProviderModel(ctx, m); err != nil {
 		t.Fatalf("CreateProviderModel: %v", err)

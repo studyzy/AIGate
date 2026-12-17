@@ -314,7 +314,7 @@ func mustModelWithCredential(
 	store *model.Store,
 	modelID string,
 	credID uint,
-) *model.ProviderModel {
+) *model.AIModel {
 	t.Helper()
 	m := newTestProviderModel(modelID)
 	m.CredentialID = credID

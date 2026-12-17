@@ -23,14 +23,14 @@ import (
 // matchTargetsFixture 是分档取候选测试的共享夹具：一个下游模型与一个带用户/分组的密钥。
 type matchTargetsFixture struct {
 	store *model.Store
-	svc   *model.ServiceModel
+	svc   *model.AIModel
 	key   *model.APIKey
 }
 
 func newMatchTargetsFixture(t *testing.T) matchTargetsFixture {
 	t.Helper()
 	store := newTestStore(t)
-	svc := &model.ServiceModel{Name: "routed", Enabled: true}
+	svc := &model.AIModel{Name: "routed", Enabled: true}
 	if err := store.CreateServiceModel(testCtx(), svc); err != nil {
 		t.Fatalf("create service model: %v", err)
 	}
@@ -43,9 +43,9 @@ func newMatchTargetsFixture(t *testing.T) matchTargetsFixture {
 }
 
 // mustCreateRouteServiceModel 在同一 store 内再造一个下游模型，用于隔离第二个场景。
-func mustCreateRouteServiceModel(t *testing.T, store *model.Store, name string) *model.ServiceModel {
+func mustCreateRouteServiceModel(t *testing.T, store *model.Store, name string) *model.AIModel {
 	t.Helper()
-	svc := &model.ServiceModel{Name: name, Enabled: true}
+	svc := &model.AIModel{Name: name, Enabled: true}
 	if err := store.CreateServiceModel(testCtx(), svc); err != nil {
 		t.Fatalf("create service model %q: %v", name, err)
 	}
@@ -57,8 +57,8 @@ func mustCreateRouteUpstream(
 	t *testing.T,
 	store *model.Store,
 	modelID string,
-	mutate func(*model.ProviderModel),
-) *model.ProviderModel {
+	mutate func(*model.AIModel),
+) *model.AIModel {
 	t.Helper()
 	m := newTestProviderModel(modelID)
 	if mutate != nil {
@@ -211,10 +211,10 @@ func TestMatchTargetsStableOrder(t *testing.T) {
 // TestMatchTargetsJoinsUpstreamFields 候选必须带上游字段与边上的作用域/顺序元数据。
 func TestMatchTargetsJoinsUpstreamFields(t *testing.T) {
 	f := newMatchTargetsFixture(t)
-	up := mustCreateRouteUpstream(t, f.store, "gpt-4o", func(m *model.ProviderModel) {
+	up := mustCreateRouteUpstream(t, f.store, "gpt-4o", func(m *model.AIModel) {
 		m.ModelName = "GPT-4o"
 		m.Provider = "openai"
-		m.ModelType = model.ModelTypeAnthropic
+		m.ProtocolType = model.ModelTypeAnthropic
 		m.Currency = "USD"
 		m.ContextWindow = 128000
 	})

@@ -15,7 +15,6 @@ package model
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -51,69 +50,16 @@ func ValidBillingMode(m string) bool {
 	return m == BillingModePerToken || m == BillingModeInputOnly
 }
 
-// ProviderModel 上游模型配置。
-type ProviderModel struct {
-	ID        uint   `gorm:"primaryKey"`
-	Provider  string `gorm:"size:64;not null;default:''"`
-	ModelID   string `gorm:"size:191;not null;default:''"` // 透传给上游的原始模型 ID
-	ModelName string `gorm:"size:191;not null;default:''"`
-	URL       string `gorm:"size:512;not null;default:''"`
-	// CredentialID 上游凭据引用；>0 时转发用凭据的首条 header 密钥实时解析。
-	// 模型行**不保存**任何密钥：双通道（模型 api_key / 绑定 api_key）已随 BYOK 一并删除。
-	CredentialID      uint   `gorm:"not null;default:0;index"`
-	ModelType         string `gorm:"size:32;not null;default:'openai-completions'"`
-	BillingMode       string `gorm:"size:32;not null;default:'per_token'"`
-	CustomHTTPHeaders string `gorm:"type:text;not null"` // JSON 对象字符串
-	QuotaDay          int    `gorm:"not null;default:-1"`
-	// RPMLimit / TPMLimit 上游模型每分钟请求数 / token 上限；0 = 不限。
-	RPMLimit int  `gorm:"not null;default:0"`
-	TPMLimit int  `gorm:"not null;default:0"`
-	Enabled  bool `gorm:"not null;default:true"`
-	// Currency 模型计价币种（ISO 4217 三位大写）；空串表示未配置，不参与金额记账。
-	Currency string `gorm:"size:3;not null;default:''"`
-	// EnablePeakPricing 是否启用峰谷定价；关闭时仅使用基础价与 period='' 的通配费率行。
-	EnablePeakPricing bool `gorm:"not null;default:false"`
-	// UseUpstreamCost 是否优先采信上游自报的 usage.cost（>0 时直接采信，不再自算）。
-	UseUpstreamCost bool `gorm:"not null;default:true"`
-	// ContextWindow 上下文窗口 token 数；0 表示未配置。纯能力声明，不参与转发判定。
-	ContextWindow int `gorm:"not null;default:0"`
-	// MaxOutputTokens 模型单次最多能产出多少 token；0 表示未配置。
-	// 纯能力声明：经 /v1/models 告知调用方，不参与网关的任何强制逻辑（输出上限只由密钥级决定）。
-	MaxOutputTokens int `gorm:"not null;default:0"`
-	// SupportsImage 是否支持图片输入；纯能力声明，不拦截含图请求。
-	SupportsImage bool `gorm:"not null;default:false"`
-	// EffortLevels 支持的 reasoning_effort 等级，逗号分隔（如 "low,medium,high"）；空串表示未配置。
-	// 纯能力声明，不按等级校验请求。
-	EffortLevels string `gorm:"size:128;not null;default:''"`
-	// CompatOptions 模型级兼容选项（JSON 对象字符串，见 compat.go）；空串或 "{}" 表示未配置。
-	CompatOptions string    `gorm:"type:text;not null"`
-	CreatedAt     time.Time `gorm:"not null"`
-	UpdatedAt     time.Time `gorm:"not null"`
-}
-
-// TableName 显式指定表名（与 sql/init.sql 一致）。
-//
-// 不能依赖 GORM 默认复数化：改名后默认值是 provider_models，与裸 SQL 字面量必须逐字一致，
-// 显式声明把这条契约钉在类型上（改类型名不会静默改表名）。
-func (ProviderModel) TableName() string { return "provider_models" }
-
-// GetCustomHTTPHeaders 解析自定义请求头配置。
-func (m ProviderModel) GetCustomHTTPHeaders() map[string]string {
-	s := strings.TrimSpace(m.CustomHTTPHeaders)
-	if s == "" {
-		return nil
-	}
-	var out map[string]string
-	if err := json.Unmarshal([]byte(s), &out); err != nil || len(out) == 0 {
-		return nil
-	}
-	return out
-}
-
 // CreateProviderModel 创建上游模型。
 //
 // 模型行不含任何密钥列（凭据经 CredentialID 关联），因此创建路径没有任何加密步骤。
-func (s *Store) CreateProviderModel(ctx context.Context, m *ProviderModel) error {
+func (s *Store) CreateProviderModel(ctx context.Context, m *AIModel) error {
+	// 上游模型在单表里以 model_type='up' 落库；协议列为空时按默认协议补齐，
+	// 与 sql/init.sql 的 protocol_type 默认值保持一致（down 行不经过此处）。
+	m.ModelType = AIModelKindUp
+	if m.ProtocolType == "" {
+		m.ProtocolType = ModelTypeOpenAI
+	}
 	if err := s.db.WithContext(ctx).Create(m).Error; err != nil {
 		return fmt.Errorf("create provider model: %w", err)
 	}
@@ -121,8 +67,8 @@ func (s *Store) CreateProviderModel(ctx context.Context, m *ProviderModel) error
 }
 
 // GetProviderModel 按 ID 查询上游模型。
-func (s *Store) GetProviderModel(ctx context.Context, id uint) (*ProviderModel, error) {
-	var m ProviderModel
+func (s *Store) GetProviderModel(ctx context.Context, id uint) (*AIModel, error) {
+	var m AIModel
 	if err := s.db.WithContext(ctx).First(&m, id).Error; err != nil {
 		return nil, err
 	}
@@ -130,8 +76,8 @@ func (s *Store) GetProviderModel(ctx context.Context, id uint) (*ProviderModel, 
 }
 
 // ListProviderModels 列出全部上游模型（按 ID 升序）。
-func (s *Store) ListProviderModels(ctx context.Context) ([]ProviderModel, error) {
-	var models []ProviderModel
+func (s *Store) ListProviderModels(ctx context.Context) ([]AIModel, error) {
+	var models []AIModel
 	if err := s.db.WithContext(ctx).Order("id ASC").Find(&models).Error; err != nil {
 		return nil, fmt.Errorf("list provider models: %w", err)
 	}
@@ -139,7 +85,7 @@ func (s *Store) ListProviderModels(ctx context.Context) ([]ProviderModel, error)
 }
 
 // predictModelIdentity 根据更新字段预测更新后的 (provider, model_id)；字段值不是字符串时返回 ok=false。
-func predictModelIdentity(before ProviderModel, fields map[string]any) (provider, modelID string, ok bool) {
+func predictModelIdentity(before AIModel, fields map[string]any) (provider, modelID string, ok bool) {
 	provider, modelID = before.Provider, before.ModelID
 	for _, key := range []string{"provider", "Provider"} {
 		if v, exists := fields[key]; exists {
@@ -166,11 +112,11 @@ func predictModelIdentity(before ProviderModel, fields map[string]any) (provider
 //
 // 若本次改动包含上游身份字段 provider/model_id，同一事务内按
 // syncAutoServiceModelAfterRenameTx 的语义维护自动路由实例归属与候选边（见该函数注释）。
-func (s *Store) UpdateProviderModel(ctx context.Context, id uint, fields map[string]any) (*ProviderModel, error) {
-	var out ProviderModel
+func (s *Store) UpdateProviderModel(ctx context.Context, id uint, fields map[string]any) (*AIModel, error) {
+	var out AIModel
 	var err error
 	for attempt := 0; attempt < 10; attempt++ {
-		out = ProviderModel{}
+		out = AIModel{}
 		err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			renamesIdentity := false
 			for _, key := range []string{"provider", "Provider", "model_id", "ModelID"} {
@@ -179,7 +125,7 @@ func (s *Store) UpdateProviderModel(ctx context.Context, id uint, fields map[str
 					break
 				}
 			}
-			var before ProviderModel
+			var before AIModel
 			var predictedProvider, predictedModelID string
 			predictedIdentity := false
 			lockedPairs := map[[2]string]bool{}
@@ -220,7 +166,7 @@ func (s *Store) UpdateProviderModel(ctx context.Context, id uint, fields map[str
 				}
 			}
 			if len(fields) > 0 {
-				if err := tx.Model(&ProviderModel{}).Where("id = ?", id).Updates(fields).Error; err != nil {
+				if err := tx.Model(&AIModel{}).Where("id = ?", id).Updates(fields).Error; err != nil {
 					return fmt.Errorf("update provider model: %w", err)
 				}
 			}
@@ -302,7 +248,7 @@ func (s *Store) DeleteServiceModel(ctx context.Context, id uint) error {
 			Delete(&GuardrailBinding{}).Error; err != nil {
 			return fmt.Errorf("delete guardrail bindings: %w", err)
 		}
-		res := tx.Delete(&ServiceModel{}, id)
+		res := tx.Delete(&AIModel{}, id)
 		if res.Error != nil {
 			return fmt.Errorf("delete service model: %w", res.Error)
 		}
@@ -350,7 +296,7 @@ func (s *Store) DeleteProviderModel(ctx context.Context, id uint) error {
 		if err := tx.Where("provider_model_id = ?", id).Delete(&AIModelPrice{}).Error; err != nil {
 			return fmt.Errorf("delete model prices: %w", err)
 		}
-		if err := tx.Delete(&ProviderModel{}, id).Error; err != nil {
+		if err := tx.Delete(&AIModel{}, id).Error; err != nil {
 			return fmt.Errorf("delete provider model: %w", err)
 		}
 		return nil

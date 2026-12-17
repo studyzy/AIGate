@@ -355,7 +355,7 @@ func ensureGuardrailTargetExists(tx *gorm.DB, b GuardrailBinding) error {
 // ensureServiceModelExists 校验下游模型存在（scope=model 的绑定目标）。
 func ensureServiceModelExists(tx *gorm.DB, id uint) error {
 	var n int64
-	if err := tx.Model(&ServiceModel{}).Where("id = ?", id).Count(&n).Error; err != nil {
+	if err := tx.Model(&AIModel{}).Where("id = ?", id).Count(&n).Error; err != nil {
 		return fmt.Errorf("check service model: %w", err)
 	}
 	if n == 0 {

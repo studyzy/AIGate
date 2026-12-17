@@ -54,8 +54,8 @@ func internalTestGuardrail(t *testing.T, store *Store, name string) uint {
 // internalTestModel 入库一个模型并返回其 ID。
 func internalTestModel(t *testing.T, store *Store, modelID string) uint {
 	t.Helper()
-	m := &ProviderModel{Provider: "test-provider", ModelID: modelID, ModelName: modelID, URL: "https://upstream.test/v1",
-		ModelType: ModelTypeOpenAI, QuotaDay: -1, Enabled: true}
+	m := &AIModel{Provider: "test-provider", ModelID: modelID, ModelName: modelID, URL: "https://upstream.test/v1",
+		ProtocolType: ModelTypeOpenAI, QuotaDay: -1, Enabled: true}
 	if err := store.CreateProviderModel(context.Background(), m); err != nil {
 		t.Fatalf("create provider model %q: %v", modelID, err)
 	}
@@ -65,7 +65,7 @@ func internalTestModel(t *testing.T, store *Store, modelID string) uint {
 // internalTestServiceModel 入库一个下游模型并返回其 ID（scope=model 绑定的 target_id 口径）。
 func internalTestServiceModel(t *testing.T, store *Store, name string) uint {
 	t.Helper()
-	svc := &ServiceModel{Name: name, Enabled: true}
+	svc := &AIModel{Name: name, Enabled: true}
 	if err := store.CreateServiceModel(context.Background(), svc); err != nil {
 		t.Fatalf("create service model %q: %v", name, err)
 	}
@@ -121,7 +121,7 @@ func TestDeleteProviderModelKeepsGuardrailBindings(t *testing.T) {
 	guardrailID := internalTestGuardrail(t, store, "model-scope")
 	deletedModelID := internalTestModel(t, store, "to-delete")
 	// 下游 ID 与待删上游 ID 相同，确保用例真的覆盖「ID 撞车」这一路径。
-	svc := &ServiceModel{ID: deletedModelID, Name: "downstream-collision", Enabled: true}
+	svc := &AIModel{ID: deletedModelID, Name: "downstream-collision", Enabled: true}
 	if err := store.CreateServiceModel(ctx, svc); err != nil {
 		t.Fatalf("create colliding service model: %v", err)
 	}
