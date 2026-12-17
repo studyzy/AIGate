@@ -69,6 +69,17 @@ func TestGetProvider_OpenAIResponses(t *testing.T) {
 	}
 }
 
+// TestGetProvider_OpenAIEmbeddings 验证 openai-embeddings 分发到 *OpenAIProvider（其 Embedding 实现）。
+func TestGetProvider_OpenAIEmbeddings(t *testing.T) {
+	p := provider.GetProvider(protocol.TypeOpenAIEmbeddings)
+	if p == nil {
+		t.Fatalf("GetProvider returned nil for %q", protocol.TypeOpenAIEmbeddings)
+	}
+	if got, want := fmt.Sprintf("%T", p), "*provider.OpenAIProvider"; got != want {
+		t.Fatalf("GetProvider(%q) returned %s, want %s", protocol.TypeOpenAIEmbeddings, got, want)
+	}
+}
+
 // TestGetProvider_DefaultUnknown verifies that GetProvider returns OpenAIProvider for unknown types.
 func TestGetProvider_DefaultUnknown(t *testing.T) {
 	p := provider.GetProvider("unknown-provider")

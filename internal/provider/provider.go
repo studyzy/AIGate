@@ -201,6 +201,9 @@ func GetProvider(modelType string) Provider {
 		return &GeminiProvider{}
 	case protocol.TypeOpenAIResponses:
 		return &OpenAIResponsesProvider{}
+	case protocol.TypeOpenAIEmbeddings:
+		// 嵌入协议只有 OpenAI 兼容实现（转发时拼 /embeddings）；chat 入口已在协议守卫拒绝它。
+		return &OpenAIProvider{}
 	default:
 		return &OpenAIProvider{}
 	}

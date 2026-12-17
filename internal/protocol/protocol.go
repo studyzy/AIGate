@@ -31,6 +31,8 @@ const (
 	// TypeGeminiGenerateContent 是 Google 生成式语言 API（URL 含 /v1beta，
 	// 转发时拼 /models/{model}:generateContent；流式用 :streamGenerateContent?alt=sse）。
 	TypeGeminiGenerateContent = "gemini-generate-content"
+	// TypeOpenAIEmbeddings 是 OpenAI 兼容嵌入协议（URL 含 /v1，转发时拼 /embeddings）。
+	TypeOpenAIEmbeddings = "openai-embeddings"
 )
 
 // DecisionFormat 标识上游决策协议说哪种线上格式。
