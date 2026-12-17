@@ -278,9 +278,9 @@ func TestResolvedCarriesRateLimits(t *testing.T) {
 		t.Fatalf("CreateProviderModel: %v", err)
 	}
 
-	resolved, err := store.ResolveProviderModelByID(ctx, up.ID)
+	resolved, err := store.ResolveUpstreamByID(ctx, up.ID)
 	if err != nil {
-		t.Fatalf("ResolveProviderModelByID: %v", err)
+		t.Fatalf("ResolveUpstreamByID: %v", err)
 	}
 	if resolved.RPMLimit != 12 || resolved.TPMLimit != 12000 {
 		t.Errorf("Resolved = %+v, want RPMLimit 12 / TPMLimit 12000", resolved)

@@ -374,15 +374,6 @@ func (s *Store) ResolveUpstreamByID(ctx context.Context, id uint) (*Resolved, er
 	return s.resolvedFromProviderModel(ctx, *m)
 }
 
-// ResolveProviderModelByID 是 ResolveUpstreamByID 的兼容别名（Task 5 前供既有调用点）。
-//
-// Deprecated: 新代码用 ResolveUpstreamByID。
-// TODO(Task 5): 把 proxy/router_resolve.go 的 Decide 与 internal/guardrail/internalcall.go 的
-// 调用点替换为 ResolveUpstreamByID（或按新语义处理），然后删除这个别名。
-func (s *Store) ResolveProviderModelByID(ctx context.Context, id uint) (*Resolved, error) {
-	return s.ResolveUpstreamByID(ctx, id)
-}
-
 // LookupServiceModel 按「归一化名 → name_key → 权限 → 分档候选」取出下游模型与候选集。
 //
 // 模型层只取数：策略选择与 Resolved 装配在 proxy 层完成（model 不 import proxy）。

@@ -209,7 +209,7 @@ func ensureBindingTargets(t *testing.T, store *model.Store) {
 	t.Helper()
 	ctx := context.Background()
 	if _, err := store.GetServiceModel(ctx, testModelID); err != nil {
-		m := &model.ServiceModel{ID: testModelID, Name: "binding-target-downstream", Enabled: true}
+		m := &model.AIModel{ID: testModelID, Name: "binding-target-downstream", Enabled: true}
 		if err := store.CreateServiceModel(ctx, m); err != nil {
 			t.Fatalf("create binding target service model: %v", err)
 		}

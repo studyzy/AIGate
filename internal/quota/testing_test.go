@@ -156,14 +156,15 @@ func mustCreateUser(t *testing.T, store *model.Store, name string) *model.User {
 }
 
 // mustCreateModel 入库一个模型配置。
-func mustCreateModel(t *testing.T, store *model.Store, modelID string, quotaDay int) *model.ProviderModel {
+func mustCreateModel(t *testing.T, store *model.Store, modelID string, quotaDay int) *model.AIModel {
 	t.Helper()
-	m := &model.ProviderModel{
+	m := &model.AIModel{
 		Provider:          "test-provider",
 		ModelID:           modelID,
 		ModelName:         "name-" + modelID,
 		URL:               "https://upstream.test/v1",
-		ModelType:         model.ModelTypeOpenAI,
+		ModelType:         model.AIModelKindUp,
+		ProtocolType:      model.ModelTypeOpenAI,
 		CustomHTTPHeaders: "{}",
 		QuotaDay:          quotaDay,
 		Enabled:           true,

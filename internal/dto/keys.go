@@ -64,7 +64,7 @@ type KeyMCPServerGrant struct {
 
 // BindingRequest 是密钥绑定请求体的一项：只表达「该密钥可见哪个下游模型」。
 //
-// 下游模型（service_models）是稳定的对外名；具体路由到哪个上游由该下游名的
+// 下游模型（ai_model 的 down 行）是稳定的对外名；具体路由到哪个上游由该下游名的
 // 关联边与策略决定，与密钥绑定无关。因此这里没有 role/sort_order/api_key。
 type BindingRequest struct {
 	ServiceModelID uint `json:"service_model_id"`

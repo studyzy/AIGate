@@ -523,8 +523,8 @@ func TestDecisionStrategyConfigDefaults(t *testing.T) {
 	}
 }
 
-// 策略描述把 decision_model_id 指向 provider_models；ValidateConfig 仍不做表引用检查。
-func TestDecisionStrategyDescribeReferencesProviderModels(t *testing.T) {
+// 策略描述把 decision_model_id 指向 ai_model 行；ValidateConfig 仍不做表引用检查。
+func TestDecisionStrategyDescribeReferencesAIModel(t *testing.T) {
 	s, err := proxy.StrategyByName("decision")
 	if err != nil {
 		t.Fatalf("strategy missing: %v", err)
@@ -535,8 +535,8 @@ func TestDecisionStrategyDescribeReferencesProviderModels(t *testing.T) {
 			continue
 		}
 		found = true
-		if !strings.Contains(f.Description, "provider_models") || strings.Contains(f.Description, "ai_models") { // renamed:asserts-absence
-			t.Fatalf("decision_model_id description = %q, want provider_models and no ai_models", f.Description) // renamed:asserts-absence
+		if !strings.Contains(f.Description, "ai_model") || strings.Contains(f.Description, "provider_models") {
+			t.Fatalf("decision_model_id description = %q, want ai_model and no provider_models", f.Description)
 		}
 	}
 	if !found {
