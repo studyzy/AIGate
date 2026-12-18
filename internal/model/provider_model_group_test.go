@@ -119,7 +119,7 @@ func TestProviderModelGroup_CreateUpdateDelete(t *testing.T) {
 	}
 
 	deleted, err := store.DeleteProviderModelGroup(ctx, rows[0].ID)
-	if err != nil || len(deleted) != 2 {
+	if err != nil || len(deleted.ProviderModelIDs) != 2 {
 		t.Fatalf("DeleteProviderModelGroup = %v deleted=%v", err, deleted)
 	}
 	if _, err := store.GetProviderModel(ctx, rows[0].ID); err == nil {
@@ -415,7 +415,7 @@ func TestProviderModelGroup_DeleteCascadesPricesWithReferencingUsage(t *testing.
 	}
 
 	deleted, err := store.DeleteProviderModelGroup(ctx, rows[0].ID)
-	if err != nil || len(deleted) != 2 {
+	if err != nil || len(deleted.ProviderModelIDs) != 2 {
 		t.Fatalf("DeleteProviderModelGroup with referencing usage = %v deleted=%v", err, deleted)
 	}
 	for _, r := range priced {

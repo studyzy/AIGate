@@ -294,8 +294,11 @@ func handleDeleteModelGroup(store *model.Store, src *billing.StoreSource) http.H
 			writeLookupError(w, err, "model")
 			return
 		}
-		for _, rowID := range deleted {
+		for _, rowID := range deleted.ProviderModelIDs {
 			invalidateModel(src, rowID)
+		}
+		for _, svcID := range deleted.ServiceModelIDs {
+			invalidateModel(src, svcID)
 		}
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}

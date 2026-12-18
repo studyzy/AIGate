@@ -198,14 +198,24 @@ func (s *Store) UpdateProviderModelGroup(ctx context.Context, id uint, fields ma
 	return out, err
 }
 
+// DeletedProviderModelGroup 是 DeleteProviderModelGroup 的删除结果：
+// ProviderModelIDs 为被删除的组内上游行；ServiceModelIDs 为同一事务内级联删除的
+// 空自动下游模型 ID（归零且无入边才删除）。
+type DeletedProviderModelGroup struct {
+	ProviderModelIDs []uint
+	ServiceModelIDs  []uint
+}
+
 // DeleteProviderModelGroup 事务内删除组内全部变体及其价目快照与费率行；先清理自动候选边，
 // 任一行仍被手工 targets 引用则拒绝（不删任何行）。
 //
 // 级联删除是明确契约：即使历史 llm_usage_logs.price_id 引用了组内价目，也会连同快照与
 // 费率行一起删除；用量明细行与 append-only 的 ai_model_price_corrections 审计行保留。
 // 仅直接删除单份价目的 DeleteProviderModelPriceGroup 在存在引用时返回 ErrPriceInUse。
-func (s *Store) DeleteProviderModelGroup(ctx context.Context, id uint) ([]uint, error) {
-	var deleted []uint
+// 组删除后，若组内变体的自动下游模型候选边归零且没有其他路由以其为候选目标，则在同一
+// 事务内级联删除该自动下游模型（ServiceModelIDs 返回其 ID）。
+func (s *Store) DeleteProviderModelGroup(ctx context.Context, id uint) (DeletedProviderModelGroup, error) {
+	var out DeletedProviderModelGroup
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		_, rows, err := findProviderModelGroupTx(tx, id)
 		if err != nil {
@@ -214,6 +224,12 @@ func (s *Store) DeleteProviderModelGroup(ctx context.Context, id uint) ([]uint, 
 		ids := make([]uint, 0, len(rows))
 		for _, r := range rows {
 			ids = append(ids, r.ID)
+		}
+		var affected []uint
+		if err := tx.Model(&AIModelTarget{}).
+			Where("upstream_id IN ? AND auto_created = ?", ids, true).
+			Distinct("router_id").Pluck("router_id", &affected).Error; err != nil {
+			return fmt.Errorf("collect auto group targets: %w", err)
 		}
 		if err := tx.Where("upstream_id IN ? AND auto_created = ?", ids, true).
 			Delete(&AIModelTarget{}).Error; err != nil {
@@ -242,10 +258,15 @@ func (s *Store) DeleteProviderModelGroup(ctx context.Context, id uint) ([]uint, 
 		if err := tx.Where("id IN ? AND model_type = ?", ids, AIModelKindUp).Delete(&AIModel{}).Error; err != nil {
 			return fmt.Errorf("delete group provider models: %w", err)
 		}
-		deleted = ids
+		serviceIDs, err := deleteEmptyAutoServiceModelTx(tx, affected)
+		if err != nil {
+			return err
+		}
+		out.ProviderModelIDs = ids
+		out.ServiceModelIDs = serviceIDs
 		return nil
 	})
-	return deleted, err
+	return out, err
 }
 
 // CreateProviderModelPriceGroup 事务内为组内每行追加同一条价目快照与扩展费率行（ProviderModelID 各自对应）。

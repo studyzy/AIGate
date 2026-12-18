@@ -450,28 +450,61 @@ func TestDeleteProviderModelCleansAutoTargetsAndKeepsManualRefusal(t *testing.T)
 	if err := store.DeleteProviderModel(ctx, rows[0].ID); err != nil {
 		t.Fatalf("DeleteProviderModel: %v", err)
 	}
-	if _, err := store.GetServiceModel(ctx, svc.ID); err != nil {
-		t.Fatalf("service model should remain: %v", err)
-	}
-	targets, _ := store.ListAIModelTargets(ctx, svc.ID)
-	if len(targets) != 0 {
-		t.Fatalf("auto targets not cleaned: %+v", targets)
+	if _, err := store.GetServiceModel(ctx, svc.ID); err == nil {
+		t.Fatal("empty auto service model should be cascade-deleted")
 	}
 
-	pm := mustCreateProviderModel(t, store, "manual-up")
+	// 自动下游仍有另一条候选边时不删除它。
+	rows2 := []model.AIModel{{
+		Provider: "other", ModelID: "m2", ModelName: "M2", URL: "https://up/v1", CredentialID: 1,
+		ProtocolType: model.ModelTypeOpenAI, QuotaDay: -1, Enabled: true,
+	}}
+	if err := store.CreateProviderModelGroup(ctx, rows2, nil); err != nil {
+		t.Fatalf("create group: %v", err)
+	}
+	svc2, _ := store.GetServiceModelByNameKey(ctx, "other-m2")
+	extra := mustCreateProviderModel(t, store, "extra")
+	if err := store.CreateAIModelTarget(ctx, &model.AIModelTarget{
+		RouterID: svc2.ID, UpstreamID: extra.ID, Scope: model.RouterScopeGlobal, Enabled: true,
+	}); err != nil {
+		t.Fatalf("create extra target: %v", err)
+	}
+	if err := store.DeleteProviderModel(ctx, rows2[0].ID); err != nil {
+		t.Fatalf("DeleteProviderModel with remaining edge: %v", err)
+	}
+	if _, err := store.GetServiceModel(ctx, svc2.ID); err != nil {
+		t.Fatalf("auto service model with remaining edge should remain: %v", err)
+	}
+
+	// 删除被手工边引用的上游仍 409，且其自动下游保留。
+	pmRows := []model.AIModel{{
+		Provider: "manual", ModelID: "up", ModelName: "Up", URL: "https://up/v1", CredentialID: 1,
+		ProtocolType: model.ModelTypeOpenAI, QuotaDay: -1, Enabled: true,
+	}}
+	if err := store.CreateProviderModelGroup(ctx, pmRows, nil); err != nil {
+		t.Fatalf("create group: %v", err)
+	}
+	pm := &pmRows[0]
+	pmSvc, err := store.GetServiceModelByNameKey(ctx, "manual-up")
+	if err != nil {
+		t.Fatalf("get auto service for manual-up: %v", err)
+	}
 	other := mustCreateServiceModel(t, store, "manual-svc")
 	manual := &model.AIModelTarget{RouterID: other.ID, UpstreamID: pm.ID,
 		Scope: model.RouterScopeGlobal, Enabled: true}
 	if err := store.CreateAIModelTarget(ctx, manual); err != nil {
 		t.Fatalf("create manual target: %v", err)
 	}
-	err := store.DeleteProviderModel(ctx, pm.ID)
+	err = store.DeleteProviderModel(ctx, pm.ID)
 	var refErr *model.ProviderModelTargetRefsError
 	if !errors.As(err, &refErr) || refErr.Count != 1 {
 		t.Fatalf("DeleteProviderModel err = %v, want ProviderModelTargetRefsError{1}", err)
 	}
 	if _, gerr := store.GetProviderModel(ctx, pm.ID); gerr != nil {
 		t.Fatalf("provider model should still exist: %v", gerr)
+	}
+	if _, gerr := store.GetServiceModel(ctx, pmSvc.ID); gerr != nil {
+		t.Fatalf("auto service model of refused upstream should remain: %v", gerr)
 	}
 }
 
@@ -483,13 +516,19 @@ func TestDeleteProviderModelGroupCleansAutoTargets(t *testing.T) {
 	if err := store.CreateProviderModelGroup(ctx, rows, nil); err != nil {
 		t.Fatalf("create group: %v", err)
 	}
-	if _, err := store.DeleteProviderModelGroup(ctx, rows[0].ID); err != nil {
+	svc, err := store.GetServiceModelByNameKey(ctx, "g-m")
+	if err != nil {
+		t.Fatalf("get auto service: %v", err)
+	}
+	deleted, err := store.DeleteProviderModelGroup(ctx, rows[0].ID)
+	if err != nil {
 		t.Fatalf("DeleteProviderModelGroup: %v", err)
 	}
-	svc, _ := store.GetServiceModelByNameKey(ctx, "g-m")
-	targets, _ := store.ListAIModelTargets(ctx, svc.ID)
-	if len(targets) != 0 {
-		t.Fatalf("auto targets not cleaned: %+v", targets)
+	if len(deleted.ProviderModelIDs) != 1 {
+		t.Fatalf("provider model ids = %v, want 1", deleted.ProviderModelIDs)
+	}
+	if _, err := store.GetServiceModel(ctx, svc.ID); err == nil {
+		t.Fatal("empty auto service model should be cascade-deleted")
 	}
 }
 
