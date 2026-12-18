@@ -454,3 +454,71 @@ func syncAutoServiceModelAfterRenameTx(
 	}
 	return ensureAutoServiceModelGroupByKeyTx(tx, newProvider, newModelID)
 }
+
+// deleteEmptyAutoServiceModelTx 在调用方事务内级联删除 routerIDs 中「候选边已归零」的自动下游模型。
+//
+// 只处理 ai_model 中 model_type='down' 且 auto_key IS NOT NULL 的行；手工创建的下游模型
+// （auto_key IS NULL）永远保留。级联清理顺序与 DeleteServiceModel 一致（候选边、密钥绑定、
+// 密钥级模型限流、scope=model 护栏绑定、down 行本身）。若该下游仍被其他路由作为候选目标
+// （incoming 边），则跳过并告警，不破坏其他路由。返回被删除的自动下游 ID（已去重）。
+func deleteEmptyAutoServiceModelTx(tx *gorm.DB, routerIDs []uint) ([]uint, error) {
+	if len(routerIDs) == 0 {
+		return nil, nil
+	}
+	seen := make(map[uint]bool, len(routerIDs))
+	deleted := make([]uint, 0, len(routerIDs))
+	for _, routerID := range routerIDs {
+		if routerID == 0 || seen[routerID] {
+			continue
+		}
+		seen[routerID] = true
+		var svc AIModel
+		err := currentRead(tx.Where("id = ? AND model_type = ?", routerID, AIModelKindDown)).First(&svc).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("load auto service model %d: %w", routerID, err)
+		}
+		if svc.AutoKey == nil {
+			continue
+		}
+		var edges int64
+		if err := tx.Model(&AIModelTarget{}).Where("router_id = ?", routerID).Count(&edges).Error; err != nil {
+			return nil, fmt.Errorf("count auto service model targets %d: %w", routerID, err)
+		}
+		if edges > 0 {
+			continue
+		}
+		var incoming int64
+		if err := tx.Model(&AIModelTarget{}).Where("upstream_id = ?", routerID).Count(&incoming).Error; err != nil {
+			return nil, fmt.Errorf("count incoming targets for auto service model %d: %w", routerID, err)
+		}
+		if incoming > 0 {
+			slog.Warn("auto service model kept: still targeted by other routers",
+				"router_id", routerID, "incoming", incoming)
+			continue
+		}
+		if err := tx.Where("router_id = ?", routerID).Delete(&AIModelTarget{}).Error; err != nil {
+			return nil, fmt.Errorf("delete auto service model targets %d: %w", routerID, err)
+		}
+		if err := tx.Where("model_id = ?", routerID).Delete(&APIKeyServiceModel{}).Error; err != nil {
+			return nil, fmt.Errorf("delete auto service model key bindings %d: %w", routerID, err)
+		}
+		if err := tx.Where("model_id = ?", routerID).Delete(&APIKeyModelRateLimit{}).Error; err != nil {
+			return nil, fmt.Errorf("delete auto service model rate limits %d: %w", routerID, err)
+		}
+		if err := tx.Where("scope = ? AND target_id = ?", GuardrailScopeModel, routerID).
+			Delete(&GuardrailBinding{}).Error; err != nil {
+			return nil, fmt.Errorf("delete auto service model guardrail bindings %d: %w", routerID, err)
+		}
+		res := tx.Where("id = ? AND model_type = ?", routerID, AIModelKindDown).Delete(&AIModel{})
+		if res.Error != nil {
+			return nil, fmt.Errorf("delete auto service model %d: %w", routerID, res.Error)
+		}
+		if res.RowsAffected > 0 {
+			deleted = append(deleted, routerID)
+		}
+	}
+	return deleted, nil
+}
