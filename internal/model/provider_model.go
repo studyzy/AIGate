@@ -319,6 +319,12 @@ func (s *Store) DeleteServiceModel(ctx context.Context, id uint) error {
 // 下游模型删除时的绑定清理属 DeleteServiceModel。
 func (s *Store) DeleteProviderModel(ctx context.Context, id uint) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var affected []uint
+		if err := tx.Model(&AIModelTarget{}).
+			Where("upstream_id = ? AND auto_created = ?", id, true).
+			Distinct("router_id").Pluck("router_id", &affected).Error; err != nil {
+			return fmt.Errorf("collect auto service model targets: %w", err)
+		}
 		if err := tx.Where("upstream_id = ? AND auto_created = ?", id, true).
 			Delete(&AIModelTarget{}).Error; err != nil {
 			return fmt.Errorf("delete auto service model targets: %w", err)
@@ -346,6 +352,9 @@ func (s *Store) DeleteProviderModel(ctx context.Context, id uint) error {
 		}
 		if res.RowsAffected == 0 {
 			return ErrNotUpstreamModel
+		}
+		if _, err := deleteEmptyAutoServiceModelTx(tx, affected); err != nil {
+			return err
 		}
 		return nil
 	})
