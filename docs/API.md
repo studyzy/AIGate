@@ -958,9 +958,12 @@ model group or a new variant is created. Renaming `provider` / `model_id` throug
 `PUT /admin/provider-models/{id}` follows the rename rules in §3.11 (the old group keeps its
 auto-created instance while other rows share the old identity; renaming the last row migrates
 the ownership key; a destination key clash falls back to the destination instance with a
-warning). Deleting a model or a variant row first removes only its `auto_created=true`
-target edges; remaining manual edges still reject the delete with `409`, and the auto-created
-service model itself is retained.
+warning). Deleting a model or a variant row first removes its `auto_created=true`
+target edges; remaining manual edges still reject the delete with `409` and the auto-created
+service model itself is retained in that case. Otherwise, if no manual edge remains and the
+auto-created service model is left with zero targets and no other router targets it, it is
+cascade-deleted together with its dependent rows (key bindings, key-level rate limits,
+`scope=model` guardrail bindings) in the same transaction.
 
 #### POST /admin/provider-models
 
@@ -1077,11 +1080,13 @@ Response `200 OK` — the updated model object.
 
 #### DELETE /admin/provider-models/{id}
 
-Deletes an upstream provider model. In the same transaction, only target edges created by the
+Deletes an upstream provider model. In the same transaction, target edges created by the
 auto-creation flow (`auto_created=true`) are removed first. If any **manual** target edge still
 references the row, nothing is deleted and the request fails with `409`; detach those targets
-first. The group's auto-created service model is **retained** (delete it explicitly if it is no
-longer wanted).
+first. If removing those edges leaves an auto-created service model (`auto_key` non-null) with
+zero remaining target edges and no other router targets it, that service model and its dependent
+rows (key bindings, key-level rate limits, `scope=model` guardrail bindings) are
+**cascade-deleted** in the same transaction. Manual service models (`auto_key` null) are untouched.
 
 Deletion **cascades** the model's price snapshots and their rate rows in the same transaction,
 even when historical `llm_usage_logs.price_id` rows reference those snapshots; the usage rows
@@ -1274,7 +1279,9 @@ those snapshots; the usage rows and `ai_model_price_corrections` audit rows are 
 the auto-creation flow (`auto_created=true`) are removed first; if any **manual** target edge
 still references a variant, nothing is deleted and the request fails with
 `409 provider model is referenced by N service model target(s); detach them before deleting`.
-The group's auto-created service model is retained.
+If removing those edges leaves an auto-created service model (`auto_key` non-null) with zero
+remaining target edges and no other router targets it, that service model and its dependent rows
+are **cascade-deleted** in the same transaction.
 
 Response `200 OK`:
 
@@ -2635,7 +2642,7 @@ auto-created instances look like ordinary service models in the response.
 | `GET /admin/service-models/{id}/targets` | List edges: `{"targets": [...]}`. |
 | `POST /admin/service-models/{id}/targets` | Create an edge: `{"provider_model_id", "scope", "scope_id", "priority", "enabled"}` → `201`. `provider_model_id` may reference an `up` row or another `down` row (`ai_model.id`). Duplicate four-tuple → `409 this upstream model is already a target in the same scope`; unknown `provider_model_id` → `400 upstream model N not found`. |
 | `PUT /admin/service-models/{id}/targets/{target_id}` | Partial update of an edge owned by service model `{id}`; a target belonging to another service model yields `404 target not found`. |
-| `DELETE /admin/service-models/{id}/targets/{target_id}` | Delete an edge: `204`. |
+| `DELETE /admin/service-models/{id}/targets/{target_id}` | Delete an edge: `204`. If the service model is auto-created (`auto_key` non-null) and removing this edge leaves it with zero targets and no other router targets it, the auto-created service model and its dependent rows are cascade-deleted in the same transaction. |
 
 **Strategies are pluggable.** `GET /admin/service-models/strategies` publishes each strategy's
 config field list so a client can render a form without hardcoding any strategy. Fields carry

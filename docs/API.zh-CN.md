@@ -1044,9 +1044,11 @@ curl -X PUT http://127.0.0.1:8080/admin/provider-models/1 \
 
 #### DELETE /admin/provider-models/{id}
 
-删除上游模型。同一事务内先只清理由自动创建流程产生的关联边（`auto_created=true`）；若仍有
-**手工**关联边引用该行，则什么都不删并返回 `409`，需先解除这些手工边。该模型组的自动服务
-模型会**保留**（不再需要时请显式删除）。
+删除上游模型。同一事务内先清理由自动创建流程产生的关联边（`auto_created=true`）；若仍有
+**手工**关联边引用该行，则什么都不删并返回 `409`，需先解除这些手工边。若删边后某个自动创建的
+服务模型（`auto_key` 非空）的候选边归零、且没有其他路由以其为候选目标，则在同一事务内**级联
+删除**该自动服务模型及其附属数据（密钥绑定、密钥级模型限流、`scope=model` 护栏绑定）；手工创建的
+服务模型（`auto_key` 为空）不在此列。
 
 删除会在同一事务内**级联**清理该模型的价目快照与费率行，即使历史 `llm_usage_logs.price_id`
 引用了这些快照；用量明细行与 `ai_model_price_corrections` 纠错审计行保留。直接调用
@@ -1203,7 +1205,7 @@ ensure；名称冲突只跳过并告警（见 §3.11）。
 
 ##### DELETE /admin/provider-model-groups/{id}
 
-在一个事务内删除组内全部变体及其全部价目快照与费率行。删除会**级联**清理，即使历史 `llm_usage_logs.price_id` 引用了这些快照；用量明细行与 `ai_model_price_corrections` 纠错审计行保留（直接调用 `DELETE /admin/provider-model-groups/{id}/prices/{price_id}` 与 `DELETE /admin/model-prices/{id}` 仍保留 `409` 已计费用量保护）。自动创建流程产生的关联边（`auto_created=true`）先被清理；只要任一变体仍被**手工**关联边引用，就不删除任何行并返回 `409 provider model is referenced by N service model target(s); detach them before deleting`。该模型组的自动服务模型保留。
+在一个事务内删除组内全部变体及其全部价目快照与费率行。删除会**级联**清理，即使历史 `llm_usage_logs.price_id` 引用了这些快照；用量明细行与 `ai_model_price_corrections` 纠错审计行保留（直接调用 `DELETE /admin/provider-model-groups/{id}/prices/{price_id}` 与 `DELETE /admin/model-prices/{id}` 仍保留 `409` 已计费用量保护）。自动创建流程产生的关联边（`auto_created=true`）先被清理；只要任一变体仍被**手工**关联边引用，就不删除任何行并返回 `409 provider model is referenced by N service model target(s); detach them before deleting`。组删除后若某自动创建的服务模型（`auto_key` 非空）的候选边归零且没有其他路由以其为候选目标，则在同一事务内**级联删除**该自动服务模型及其附属数据。
 
 响应 `200 OK`：
 
@@ -2498,7 +2500,7 @@ curl -X POST http://127.0.0.1:8080/admin/currency-rates \
 | `GET /admin/service-models/{id}/targets` | 列出关联边：`{"targets": [...]}`。 |
 | `POST /admin/service-models/{id}/targets` | 新建关联边：`{"provider_model_id", "scope", "scope_id", "priority", "enabled"}` → `201`。`provider_model_id` 可以是 `up` 行或另一条 `down` 行（`ai_model.id`）。四元组重复 → `409 this upstream model is already a target in the same scope`；`provider_model_id` 不存在 → `400 upstream model N not found`。 |
 | `PUT /admin/service-models/{id}/targets/{target_id}` | 局部更新属于服务模型 `{id}` 的边；属于别的服务模型的边返回 `404 target not found`。 |
-| `DELETE /admin/service-models/{id}/targets/{target_id}` | 删除关联边：`204`。 |
+| `DELETE /admin/service-models/{id}/targets/{target_id}` | 删除关联边：`204`。若 `{id}` 是自动创建的服务模型（`auto_key` 非空）且删边后候选边归零、没有其他路由以其为候选目标，则在同一事务内级联删除该自动服务模型及其附属数据。 |
 
 **策略是可插拔的。** `GET /admin/service-models/strategies` 下发每种策略的配置字段，
 客户端据此渲染表单，不需要硬编码任何策略。字段含 `key`、`type`
@@ -2592,7 +2594,10 @@ curl -X POST http://127.0.0.1:8080/admin/currency-rates \
   接管该行，旧实例保留（成为孤儿）并记录 warning。若旧身份没有自动实例，则只 ensure 目的地组。
   重命名不会修改手工边、实例名、策略、策略参数与能力声明；除上述情形删除被重命名行的
   `auto_created` 边外，不把自动边从一个服务模型搬到另一个服务模型。删除上游模型、变体行或模型
-  组时，先只清理其 `auto_created=true` 关联边，仍有手工边时返回 `409`，自动服务模型**保留**。
+  组时，先清理其 `auto_created=true` 关联边；仍有手工边时返回 `409` 且该上游的自动服务模型保留；
+  否则（无手工边）在同一事务内，若某自动服务模型（`auto_key` 非空）的候选边归零且没有其他路由以其为
+  候选目标，则级联删除该自动服务模型及其附属数据（密钥绑定、密钥级模型限流、`scope=model` 护栏绑定）。
+  手工创建的服务模型（`auto_key` 为空）不在此列。
   删掉自动服务模型会移除其归属；之后新增上游/变体/模型组（或重新导入）可能按默认值重建它，但
   一次性回填标记置位后不会复活它。
 - **一次性启动回填。** 启动时检查内部标记 `settings.auto_service_model_backfill_v1`
