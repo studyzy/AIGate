@@ -972,6 +972,64 @@ func TestConcurrentCreateProviderModelWithAutoServiceModelSameGroup(t *testing.T
 	}
 }
 
+// TestDeleteProviderModelCascadeRemovesDependentRows 断言级联删除自动下游模型时，连带清理
+// 它的密钥绑定、密钥级模型限流与 scope=model 护栏绑定（与 DeleteServiceModel 同口径）。
+func TestDeleteProviderModelCascadeRemovesDependentRows(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+	owner := mustCreateUser(t, store, "cascade-auto-owner")
+	rows := []model.AIModel{{
+		Provider: "dep", ModelID: "m", ModelName: "M", URL: "https://up/v1", CredentialID: 1,
+		ProtocolType: model.ModelTypeOpenAI, QuotaDay: -1, Enabled: true,
+	}}
+	if err := store.CreateProviderModelGroup(ctx, rows, nil); err != nil {
+		t.Fatalf("create group: %v", err)
+	}
+	svc, err := store.GetServiceModelByNameKey(ctx, "dep-m")
+	if err != nil {
+		t.Fatalf("get auto service: %v", err)
+	}
+	key, _ := newAPIKey(t, owner.ID)
+	if err := store.CreateAPIKeyWithServiceModelsAndRateLimits(ctx, key, []uint{svc.ID},
+		[]model.APIKeyModelRateLimit{{ServiceModelID: svc.ID, RPMLimit: 10, TPMLimit: 100}}); err != nil {
+		t.Fatalf("create key with bindings and rate limits: %v", err)
+	}
+	guardrail := mustCreateGuardrail(t, store, "cascade-auto-guard")
+	if err := store.ReplaceGuardrailBindings(ctx, guardrail.ID, []model.GuardrailBinding{
+		{GuardrailID: guardrail.ID, Scope: model.GuardrailScopeModel, TargetID: svc.ID, Enabled: true},
+	}); err != nil {
+		t.Fatalf("replace guardrail bindings: %v", err)
+	}
+
+	if err := store.DeleteProviderModel(ctx, rows[0].ID); err != nil {
+		t.Fatalf("DeleteProviderModel: %v", err)
+	}
+	if _, err := store.GetServiceModel(ctx, svc.ID); err == nil {
+		t.Fatal("empty auto service model should be cascade-deleted")
+	}
+	boundIDs, err := store.ListServiceModelIDsByOwner(ctx, owner.ID)
+	if err != nil {
+		t.Fatalf("list service model ids by owner: %v", err)
+	}
+	if len(boundIDs) != 0 {
+		t.Errorf("api_key_service_models still references cascade-deleted service model: %v", boundIDs)
+	}
+	rateLimits, err := store.ListAPIKeyModelRateLimits(ctx, key.ID)
+	if err != nil {
+		t.Fatalf("list rate limits: %v", err)
+	}
+	if len(rateLimits) != 0 {
+		t.Errorf("api_key_model_rate_limits survived cascade: %+v", rateLimits)
+	}
+	bindings, err := store.ListGuardrailBindings(ctx, guardrail.ID)
+	if err != nil {
+		t.Fatalf("list guardrail bindings: %v", err)
+	}
+	if len(bindings) != 0 {
+		t.Errorf("scope=model guardrail binding survived cascade: %+v", bindings)
+	}
+}
+
 func TestDeleteAIModelTargetCascadesEmptyAutoServiceModel(t *testing.T) {
 	store := newTestStore(t)
 	ctx := testCtx()

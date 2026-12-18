@@ -273,7 +273,6 @@ func handleUpdateModelGroup(store *model.Store, src *billing.StoreSource) http.H
 }
 
 // handleDeleteModelGroup 实现 DELETE /admin/provider-model-groups/{id}。
-// handleDeleteModelGroup 实现 DELETE /admin/provider-model-groups/{id}。
 //
 // 组删除可能级联清掉自动下游模型的 scope=model 护栏绑定，必须同步 Reload 引擎快照（设计 §6.4）。
 func handleDeleteModelGroup(store *model.Store, src *billing.StoreSource, eng *guardrail.Engine) http.HandlerFunc {

@@ -184,7 +184,7 @@ affected tables) and SQLite picks the schema up through AutoMigrate.
   with the remaining rows and the row attaches to the destination auto-created instance (see
   `docs/API.md`). Manual same-name service models are never hijacked.
 - **Upstream model lifecycle cascade-deletes empty auto service models.** Deleting an upstream
-  model, a model group, or the last candidate edge of an auto-created service model
+  model, a model group, or the last auto-created candidate edge of an auto-created service model
   (`auto_key` non-null) now removes that service model and its dependent rows (key bindings,
   key-level rate limits, `scope=model` guardrail bindings) in the same transaction. Manual
   service models are untouched; an upstream still referenced by manual edges still returns

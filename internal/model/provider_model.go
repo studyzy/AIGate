@@ -314,9 +314,10 @@ func (s *Store) DeleteServiceModel(ctx context.Context, id uint) error {
 // 再统计剩余手工边并返回 ProviderModelTargetRefsError（admin 映射 409）；拒绝时事务回滚，
 // 自动边也不会被改动。这属于引用保护而不是级联。
 //
-// **不清理 guardrail_bindings**：scope=model 的绑定挂在 ai_model 的 down 行上
-// （裁决 37），本方法只删除 up 行（model_type='up' 过滤），down 行的绑定不随之变化；
-// 下游模型删除时的绑定清理属 DeleteServiceModel。
+// **up 行自身不清理 guardrail_bindings**：scope=model 的绑定挂在 ai_model 的 down 行上
+// （裁决 37），本方法只删除 up 行（model_type='up' 过滤），不会改动任意 down 行的绑定本身。
+// 但若删除后某个自动创建的服务模型（auto_key 非空）候选边归零且无入边，同一事务内会级联
+// 删除该 down 行（连同其 scope=model 绑定，口径与 DeleteServiceModel 一致）。
 func (s *Store) DeleteProviderModel(ctx context.Context, id uint) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var affected []uint
