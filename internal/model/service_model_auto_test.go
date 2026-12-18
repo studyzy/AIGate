@@ -354,7 +354,7 @@ func TestEnsureAppendsOnlyMissingAutoEdges(t *testing.T) {
 	if secondTargetID == 0 {
 		t.Fatalf("target for second row not found: %+v", targets)
 	}
-	if err := store.DeleteAIModelTarget(ctx, secondTargetID); err != nil {
+	if _, err := store.DeleteAIModelTarget(ctx, secondTargetID); err != nil {
 		t.Fatalf("delete auto target: %v", err)
 	}
 	manual := &model.AIModelTarget{
@@ -969,5 +969,35 @@ func TestConcurrentCreateProviderModelWithAutoServiceModelSameGroup(t *testing.T
 		if !ids[m.ID] {
 			t.Fatalf("provider model %d missing auto target edge: %v", m.ID, ids)
 		}
+	}
+}
+
+func TestDeleteAIModelTargetCascadesEmptyAutoServiceModel(t *testing.T) {
+	store := newTestStore(t)
+	ctx := testCtx()
+	rows := []model.AIModel{{
+		Provider: "p", ModelID: "m", ModelName: "M", URL: "https://up/v1", CredentialID: 1,
+		ProtocolType: model.ModelTypeOpenAI, QuotaDay: -1, Enabled: true,
+	}}
+	if err := store.CreateProviderModelGroup(ctx, rows, nil); err != nil {
+		t.Fatalf("create group: %v", err)
+	}
+	svc, err := store.GetServiceModelByNameKey(ctx, "p-m")
+	if err != nil {
+		t.Fatalf("get auto service: %v", err)
+	}
+	targets, err := store.ListAIModelTargets(ctx, svc.ID)
+	if err != nil || len(targets) != 1 {
+		t.Fatalf("targets = %+v err=%v", targets, err)
+	}
+	deletedID, err := store.DeleteAIModelTarget(ctx, targets[0].ID)
+	if err != nil {
+		t.Fatalf("DeleteAIModelTarget: %v", err)
+	}
+	if deletedID != svc.ID {
+		t.Fatalf("cascade-deleted service model id = %d, want %d", deletedID, svc.ID)
+	}
+	if _, err := store.GetServiceModel(ctx, svc.ID); err == nil {
+		t.Fatal("empty auto service model should be cascade-deleted")
 	}
 }

@@ -379,7 +379,7 @@ func TestDeleteServiceModelReferencedAsTarget(t *testing.T) {
 	}
 
 	// detach 引用边后删除成功。
-	if err := store.DeleteAIModelTarget(ctx, edge.ID); err != nil {
+	if _, err := store.DeleteAIModelTarget(ctx, edge.ID); err != nil {
 		t.Fatalf("detach target: %v", err)
 	}
 	if err := store.DeleteServiceModel(ctx, downB.ID); err != nil {

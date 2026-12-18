@@ -162,15 +162,31 @@ func deleteAIModelTargetsByScope(db *gorm.DB, scope string, targetID uint) (int6
 }
 
 // DeleteAIModelTarget 删除关联边；不存在时返回 gorm.ErrRecordNotFound。
-func (s *Store) DeleteAIModelTarget(ctx context.Context, id uint) error {
-	res := s.db.WithContext(ctx).Where("id = ?", id).Delete(&AIModelTarget{})
-	if res.Error != nil {
-		return fmt.Errorf("delete ai model target: %w", res.Error)
-	}
-	if res.RowsAffected == 0 {
-		return gorm.ErrRecordNotFound
-	}
-	return nil
+// 删除成功后若 router 是自动创建的下游模型且候选边归零，在同一事务内级联删除该下游模型。
+// 返回被级联删除的自动下游模型 ID（未被删除时为 0）。
+func (s *Store) DeleteAIModelTarget(ctx context.Context, id uint) (deletedServiceModelID uint, err error) {
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var edge AIModelTarget
+		if err := tx.First(&edge, id).Error; err != nil {
+			return err
+		}
+		res := tx.Where("id = ?", id).Delete(&AIModelTarget{})
+		if res.Error != nil {
+			return fmt.Errorf("delete ai model target: %w", res.Error)
+		}
+		if res.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		ids, err := deleteEmptyAutoServiceModelTx(tx, []uint{edge.RouterID})
+		if err != nil {
+			return err
+		}
+		if len(ids) > 0 {
+			deletedServiceModelID = ids[0]
+		}
+		return nil
+	})
+	return deletedServiceModelID, err
 }
 
 // ListAIModelTargets 列出某路由（down 行）的全部关联边，按 (priority, upstream_id) 排序。

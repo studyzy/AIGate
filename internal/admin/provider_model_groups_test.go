@@ -363,10 +363,7 @@ func TestModelGroups_CreateAutoCreatesServiceModelAndDeleteCleansAutoTargets(t *
 	status, raw = doRequest(t, srv, http.MethodDelete, "/admin/provider-model-groups/"+itoa(group[0].ID), adminToken, nil)
 	assertStatus(t, status, http.StatusOK, raw)
 	status, raw = doRequest(t, srv, http.MethodGet, targetsPath, adminToken, nil)
-	assertStatus(t, status, http.StatusOK, raw)
-	if left := mustDecode[serviceModelTargetsResp](t, raw).Targets; len(left) != 0 {
-		t.Fatalf("auto targets after group delete = %+v, want empty", left)
-	}
+	assertStatus(t, status, http.StatusNotFound, raw)
 }
 
 // 模型组的自动候选边不阻塞整组跨族改 model_type；任一行的手工候选边仍阻塞整组变更。

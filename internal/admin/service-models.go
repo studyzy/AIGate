@@ -604,7 +604,7 @@ func handleDeleteServiceModelTarget(store *model.Store) http.HandlerFunc {
 			httpx.WriteError(w, http.StatusNotFound, "target not found")
 			return
 		}
-		if err := store.DeleteAIModelTarget(r.Context(), targetID); err != nil {
+		if _, err := store.DeleteAIModelTarget(r.Context(), targetID); err != nil {
 			writeServiceModelTargetError(w, err)
 			return
 		}
