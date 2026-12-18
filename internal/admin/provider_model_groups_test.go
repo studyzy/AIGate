@@ -900,3 +900,26 @@ func TestModelGroups_PriceCorrection(t *testing.T) {
 		t.Fatalf("upstream usage after correction = %+v err=%v", upstreamRows, err)
 	}
 }
+
+func TestDeleteModelGroupCascadesEmptyAutoServiceModel(t *testing.T) {
+	srv, store, adminToken := newAdminServer(t)
+	c1 := createCredential(t, srv, adminToken, "cascade-c1",
+		[]map[string]any{headerSecret("api_key", "sk-1")}, nil)
+	status, raw := doRequest(t, srv, http.MethodPost, "/admin/provider-model-groups", adminToken,
+		createGroupReqForModel("cascade-group", []uint{c1.ID}))
+	assertStatus(t, status, http.StatusCreated, raw)
+	created := mustDecode[modelGroupResp](t, raw)
+	if len(created.Models) != 1 {
+		t.Fatalf("group models = %+v", created.Models)
+	}
+	svc, err := store.GetServiceModelByNameKey(context.Background(),
+		model.NormalizeServiceModelName("openai/cascade-group"))
+	if err != nil {
+		t.Fatalf("auto service model not created: %v", err)
+	}
+	status, raw = doRequest(t, srv, http.MethodDelete,
+		"/admin/provider-model-groups/"+itoa(created.Models[0].ID), adminToken, nil)
+	assertStatus(t, status, http.StatusOK, raw)
+	status, raw = doRequest(t, srv, http.MethodGet, "/admin/service-models/"+itoa(svc.ID), adminToken, nil)
+	assertStatus(t, status, http.StatusNotFound, raw)
+}

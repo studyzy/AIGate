@@ -754,6 +754,24 @@ func assertExclusiveError(t *testing.T, body []byte) {
 // ---------------------------------------------------------------------------
 
 // 上游模型被关联边引用时删除必须 409，解除引用后才能删。
+func TestDeleteProviderModelCascadesEmptyAutoServiceModel(t *testing.T) {
+	withStrategies(t)
+	srv, store, token := newAdminServer(t)
+	up := createModel(t, srv, token, "cascade-up", model.ModelTypeOpenAI)
+	svc, err := store.GetServiceModelByNameKey(context.Background(),
+		model.NormalizeServiceModelName("mock/cascade-up"))
+	if err != nil {
+		t.Fatalf("auto service model not created: %v", err)
+	}
+	status, body := doRequest(t, srv, http.MethodGet, "/admin/service-models/"+itoa(svc.ID), token, nil)
+	assertStatus(t, status, http.StatusOK, body)
+
+	status, body = doRequest(t, srv, http.MethodDelete, "/admin/provider-models/"+itoa(up), token, nil)
+	assertStatus(t, status, http.StatusOK, body)
+	status, body = doRequest(t, srv, http.MethodGet, "/admin/service-models/"+itoa(svc.ID), token, nil)
+	assertStatus(t, status, http.StatusNotFound, body)
+}
+
 func TestDeleteProviderModelRejectedWhenReferenced(t *testing.T) {
 	withStrategies(t)
 	srv, _, token := newAdminServer(t)
