@@ -83,9 +83,11 @@ func newDBLogger() logger.Interface {
 	})
 }
 
-// sqliteDSNWithPragmas 为 SQLite DSN 追加并发相关 pragma：
+// sqliteDSNWithPragmas 为 SQLite DSN 追加并发相关参数：
 // busy_timeout 让写锁冲突时等待而不是立刻报 SQLITE_BUSY（用量异步写入与请求读并发）；
-// journal_mode=WAL 提升读写并发。调用方已显式配置 _pragma 时保持不变。
+// journal_mode=WAL 提升读写并发；
+// _txlock=immediate 让事务在 BEGIN 时即取写锁，避免 deferred 事务先读后写升级写锁时
+// 因快照冲突立刻失败（busy_timeout 对升级失败不生效）。调用方已显式配置 _pragma 时保持不变。
 func sqliteDSNWithPragmas(dsn string) string {
 	if strings.Contains(dsn, "_pragma=") {
 		return dsn
@@ -94,7 +96,7 @@ func sqliteDSNWithPragmas(dsn string) string {
 	if strings.Contains(dsn, "?") {
 		sep = "&"
 	}
-	return dsn + sep + "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
+	return dsn + sep + "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_txlock=immediate"
 }
 
 // autoMigrateModels 是需要建表的全部 GORM 模型，顺序即建表顺序。

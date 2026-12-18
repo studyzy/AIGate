@@ -31,10 +31,10 @@ func TestSQLiteDSNWithPragmas(t *testing.T) {
 		in   string
 		want string
 	}{
-		{"/tmp/x.db", "/tmp/x.db?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"},
+		{"/tmp/x.db", "/tmp/x.db?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_txlock=immediate"},
 		{
 			"file:/tmp/x.db?cache=shared",
-			"file:/tmp/x.db?cache=shared&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)",
+			"file:/tmp/x.db?cache=shared&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_txlock=immediate",
 		},
 		{"/tmp/x.db?_pragma=busy_timeout(1)", "/tmp/x.db?_pragma=busy_timeout(1)"},
 	}
