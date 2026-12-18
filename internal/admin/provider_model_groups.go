@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"aigate/internal/billing"
+	"aigate/internal/guardrail"
 	"aigate/internal/httpx"
 	"aigate/internal/model"
 	"aigate/internal/provider"
@@ -272,7 +273,10 @@ func handleUpdateModelGroup(store *model.Store, src *billing.StoreSource) http.H
 }
 
 // handleDeleteModelGroup 实现 DELETE /admin/provider-model-groups/{id}。
-func handleDeleteModelGroup(store *model.Store, src *billing.StoreSource) http.HandlerFunc {
+// handleDeleteModelGroup 实现 DELETE /admin/provider-model-groups/{id}。
+//
+// 组删除可能级联清掉自动下游模型的 scope=model 护栏绑定，必须同步 Reload 引擎快照（设计 §6.4）。
+func handleDeleteModelGroup(store *model.Store, src *billing.StoreSource, eng *guardrail.Engine) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := httpx.ParseUintID(r, "id")
 		if !ok {
@@ -299,6 +303,9 @@ func handleDeleteModelGroup(store *model.Store, src *billing.StoreSource) http.H
 		}
 		for _, svcID := range deleted.ServiceModelIDs {
 			invalidateModel(src, svcID)
+		}
+		if !reloadGuardrails(w, r, eng) {
+			return
 		}
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}

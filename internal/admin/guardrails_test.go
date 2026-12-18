@@ -1312,3 +1312,52 @@ func TestDeleteServiceModelReloadsGuardrailSnapshot(t *testing.T) {
 	}
 	_ = store
 }
+
+// TestDeleteProviderModelReloadsGuardrailSnapshot 覆盖删除上游模型级联删掉自动下游模型后
+// 引擎快照同步刷新：级联会清掉 scope=model 的护栏绑定，若不 Reload，本实例的旧快照仍会
+// 让护栏命中一个已不存在的下游名（设计 §6.4 要求所有写路径同步 Reload）。
+func TestDeleteProviderModelReloadsGuardrailSnapshot(t *testing.T) {
+	withStrategies(t)
+	srv, store, token, eng := newGuardrailServer(t)
+
+	created := createGuardrail(t, srv, token, keywordBody("reload-after-upstream-delete"))
+	status, raw := doRequest(t, srv, http.MethodPost, "/admin/provider-models", token, map[string]any{
+		"provider": "mock", "model_id": "reload-up", "model_name": "reload-up",
+		"url": "https://upstream.example/v1", "model_type": model.ModelTypeOpenAI,
+	})
+	assertStatus(t, status, http.StatusCreated, raw)
+	upID := mustDecode[modelResp](t, raw).ID
+	svc, err := store.GetServiceModelByNameKey(context.Background(),
+		model.NormalizeServiceModelName("mock/reload-up"))
+	if err != nil {
+		t.Fatalf("auto service model not created: %v", err)
+	}
+	status, raw = doRequest(t, srv, http.MethodPut, "/admin/guardrails/"+itoa(created.ID)+"/bindings", token,
+		map[string]any{"bindings": []map[string]any{{"scope": "model", "target_id": svc.ID}}})
+	assertStatus(t, status, http.StatusOK, raw)
+
+	meta := guardrail.Meta{RequestID: "reload-up-1", Route: "chat.completions", ServiceModelID: svc.ID}
+	surface := func() guardrail.Surface {
+		return guardrail.NewChatRequestSurface(map[string]any{
+			"messages": []any{map[string]any{"role": "user", "content": "forbidden"}},
+		})
+	}
+	decision, err := eng.Before(context.Background(), surface(), meta)
+	if err != nil {
+		t.Fatalf("engine before delete: %v", err)
+	}
+	if decision.Action != guardrail.ActionBlock {
+		t.Fatalf("before delete action = %q, want block (binding must be live)", decision.Action)
+	}
+
+	status, raw = doRequest(t, srv, http.MethodDelete, "/admin/provider-models/"+itoa(upID), token, nil)
+	assertStatus(t, status, http.StatusOK, raw)
+
+	decision, err = eng.Before(context.Background(), surface(), meta)
+	if err != nil {
+		t.Fatalf("engine after delete: %v", err)
+	}
+	if decision.Action == guardrail.ActionBlock {
+		t.Fatalf("after delete action = %q, want the stale binding to be gone (reload missing)", decision.Action)
+	}
+}

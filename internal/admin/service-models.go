@@ -584,7 +584,10 @@ func handleUpdateServiceModelTarget(store *model.Store) http.HandlerFunc {
 }
 
 // handleDeleteServiceModelTarget 实现 DELETE /admin/service-models/{id}/targets/{targetID}。
-func handleDeleteServiceModelTarget(store *model.Store) http.HandlerFunc {
+//
+// 删边可能使自动下游模型候选边归零并被级联删除（连带 scope=model 护栏绑定），
+// 必须同步 Reload 引擎快照（设计 §6.4）。
+func handleDeleteServiceModelTarget(store *model.Store, eng *guardrail.Engine) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		serviceModelID, ok := parseServiceModelID(w, r)
 		if !ok {
@@ -606,6 +609,9 @@ func handleDeleteServiceModelTarget(store *model.Store) http.HandlerFunc {
 		}
 		if _, err := store.DeleteAIModelTarget(r.Context(), targetID); err != nil {
 			writeServiceModelTargetError(w, err)
+			return
+		}
+		if !reloadGuardrails(w, r, eng) {
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)

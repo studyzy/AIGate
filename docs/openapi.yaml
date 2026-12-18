@@ -907,9 +907,12 @@ paths:
       tags: [admin]
       summary: 删除上游模型
       description: |
-        同一事务内先只清理该行 `auto_created=true` 的候选边；若仍有手工关联边引用，则整体拒绝
+        同一事务内先清理该行 `auto_created=true` 的候选边；若仍有手工关联边引用，则整体拒绝
         并返回 409 `provider model is referenced by N service model target(s); detach them before
-        deleting`。该模型组的自动服务模型保留（不随上游删除而删除）。价目快照与费率行随上游模型在同一事务内
+        deleting`（此情形下上游及其自动服务模型都保留）。否则若某自动创建的服务模型
+        （`auto_key` 非空）的候选边归零且没有其他路由以其为候选目标，则在同一事务内**级联删除**
+        该自动服务模型及其附属数据（密钥绑定、密钥级模型限流、`scope=model` 护栏绑定）；手工创建的
+        服务模型（`auto_key` 为空）不受影响。价目快照与费率行随上游模型在同一事务内
         **级联删除**，即使历史 `llm_usage_logs.price_id` 引用了这些快照；用量明细行与
         `ai_model_price_corrections` 纠错审计行保留。直接调用 `DELETE /admin/model-prices/{id}`
         仍保留 409 已计费用量保护。
@@ -1362,7 +1365,9 @@ paths:
         `DELETE /admin/model-prices/{id}` 或 `DELETE /admin/provider-model-groups/{id}/prices/{price_id}`
         仍保留 409 已计费用量保护。先清理各变体 `auto_created=true` 的自动候选边；若任一变体仍被
         手工关联边引用则整体拒绝，返回 409 `provider model is referenced by N service model
-        target(s); detach them before deleting`。该组的自动服务模型保留。
+        target(s); detach them before deleting`（此情形下组内变体与自动服务模型都保留）。否则若某
+        自动创建的服务模型（`auto_key` 非空）的候选边归零且没有其他路由以其为候选目标，则在同一
+        事务内**级联删除**该自动服务模型及其附属数据。
       security:
         - bearerAuth: []
       responses:
@@ -1831,6 +1836,10 @@ paths:
     delete:
       tags: [admin]
       summary: 删除关联边
+      description: |
+        删除一条关联边。若该边所属的服务模型是自动创建的（`auto_key` 非空）且删边后其候选边
+        归零、没有其他路由以其为候选目标，则在同一事务内级联删除该自动服务模型及其附属数据
+        （密钥绑定、密钥级模型限流、`scope=model` 护栏绑定）。
       security:
         - bearerAuth: []
       responses:

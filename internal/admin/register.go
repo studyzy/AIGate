@@ -53,7 +53,7 @@ func Register(
 	m.HandleFunc("GET /admin/provider-models", handleListModels(store))
 	m.HandleFunc("GET /admin/provider-models/{id}", handleGetModel(store))
 	m.HandleFunc("PUT /admin/provider-models/{id}", handleUpdateModel(store, src))
-	m.HandleFunc("DELETE /admin/provider-models/{id}", handleDeleteModel(store, src))
+	m.HandleFunc("DELETE /admin/provider-models/{id}", handleDeleteModel(store, src, guardrails))
 	m.HandleFunc("POST /admin/provider-models/{id}/connectivity", handleModelConnectivity(store))
 	m.HandleFunc("POST /admin/provider-models/discover", handleDiscoverModels(store))
 
@@ -65,7 +65,7 @@ func Register(
 	// 上游模型组：同一 (provider, model_id) 下按凭据变体成组，模型级字段与价目组级同步。
 	m.HandleFunc("POST /admin/provider-model-groups", handleCreateModelGroup(store, src))
 	m.HandleFunc("PUT /admin/provider-model-groups/{id}", handleUpdateModelGroup(store, src))
-	m.HandleFunc("DELETE /admin/provider-model-groups/{id}", handleDeleteModelGroup(store, src))
+	m.HandleFunc("DELETE /admin/provider-model-groups/{id}", handleDeleteModelGroup(store, src, guardrails))
 	m.HandleFunc("POST /admin/provider-model-groups/{id}/prices", handleCreateModelGroupPrice(store, src))
 	m.HandleFunc("DELETE /admin/provider-model-groups/{id}/prices/{price_id}", handleDeleteModelGroupPrice(store, src))
 	m.HandleFunc("POST /admin/provider-model-groups/{id}/prices/{price_id}/correct", handleCorrectModelGroupPrice(store, src))
@@ -82,7 +82,7 @@ func Register(
 	m.HandleFunc("GET /admin/service-models/{id}/targets", handleListServiceModelTargets(store))
 	m.HandleFunc("POST /admin/service-models/{id}/targets", handleCreateServiceModelTarget(store))
 	m.HandleFunc("PUT /admin/service-models/{id}/targets/{target_id}", handleUpdateServiceModelTarget(store))
-	m.HandleFunc("DELETE /admin/service-models/{id}/targets/{target_id}", handleDeleteServiceModelTarget(store))
+	m.HandleFunc("DELETE /admin/service-models/{id}/targets/{target_id}", handleDeleteServiceModelTarget(store, guardrails))
 
 	m.HandleFunc("GET /admin/billing-calendar", handleListBillingCalendar(store))
 	m.HandleFunc("PUT /admin/billing-calendar", handleUpsertBillingCalendar(store, src))
